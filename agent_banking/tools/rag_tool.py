@@ -235,6 +235,228 @@ def _source_stem(value):
     return name
 
 
+_DOC_CODE_PREFIXES = frozenset(("bc", "bh", "bp", "gd", "hdsd", "ml", "nv", "pl", "td", "the", "vh"))
+
+
+def _extract_explicit_doc_codes(query_key: str) -> list[str]:
+    """Extract normalized 2-token corpus codes like 'bp 08', 'bc 01', 'the 14' from query_key."""
+    words = str(query_key or "").split()
+    codes = []
+    for idx, tok in enumerate(words):
+        if tok in _DOC_CODE_PREFIXES and idx + 1 < len(words):
+            num = words[idx + 1]
+            if num.isascii() and num.isdecimal() and 1 <= len(num) <= 2:
+                if len(num) == 1:
+                    num = "0" + num
+                code = f"{tok} {num}"
+                if code not in codes:
+                    codes.append(code)
+    return codes
+
+
+def _score_explicit_code_chunk(
+    ch: dict,
+    q_words: set[str],
+    q_bigrams: set[str],
+    q_num_tokens: set[str],
+    wants_numbers: bool,
+    code: str,
+    in_candidates: bool = False,
+) -> tuple[int, set[str]]:
+    sec_title = str(ch.get("section_title") or "")
+    content_head = str(ch.get("content") or "")[:900]
+    full_text = sec_title + " " + content_head
+    sec_key = search_key(sec_title)
+    sec_words = set(sec_key.split())
+    c_key = search_key(full_text)
+    c_padded = " " + c_key + " "
+    c_words = set(c_key.split())
+
+    score = len(q_words.intersection(c_words)) + 2 * len(q_words.intersection(sec_words))
+    matched_bgs = set()
+    for bg in q_bigrams:
+        if (" " + bg + " ") in c_padded:
+            score += 4
+            matched_bgs.add(bg)
+    if q_num_tokens:
+        c_nums = set(extract_canonical_numeric_tokens(full_text, max_tokens=24))
+        score += 6 * len(q_num_tokens.intersection(c_nums))
+    if wants_numbers:
+        if any(c.isdigit() for c in full_text):
+            score += 2
+        if ch.get("chunk_type") == "table" or bool(ch.get("table_data")):
+            score += 3
+    if code.startswith("the ") and any(
+        cue in sec_key for cue in ("dieu kien", "bieu phi", "han muc", "phi thuong nien")
+    ):
+        score += 2
+    if in_candidates:
+        score += 1
+    return score, matched_bgs
+
+
+def _pin_explicit_doc_codes(query_key, candidates, ranked, related, seen, policy, labels, exact, reranked=None, top_k: int = 0):
+    """Ensure every explicitly named corpus document code appears in primary retrieved evidence."""
+    explicit_codes = _extract_explicit_doc_codes(query_key)
+    if not explicit_codes:
+        return
+    if reranked is not None:
+        anchor_chunks = ranked
+    else:
+        anchor_chunks = [*ranked, *(it.get("chunk", it) for it in related)]
+    present_stems = []
+    ranked_keys = set()
+    for ch in anchor_chunks:
+        if isinstance(ch, dict) and ch.get("source"):
+            present_stems.append(search_key(_source_stem(str(ch["source"]))))
+            ranked_keys.add((ch.get("source"), payload_index_key(ch)))
+    q_word_seq = [w for w in query_key.split() if len(w) >= 2]
+    q_words = {w for w in query_key.split() if len(w) >= 2 or w.isdecimal()}
+    q_bigrams = {
+        q_word_seq[i] + " " + q_word_seq[i + 1]
+        for i in range(len(q_word_seq) - 1)
+    }
+    q_num_tokens = set(extract_canonical_numeric_tokens(query_key, max_tokens=16))
+    wants_numbers = any(
+        cue in query_key
+        for cue in (" ty ", " trieu ", " % ", " tang ", " giam ", " so sanh ", " chi tieu ", " loi nhuan ", " tong tai san ", " car ", " casa ")
+    )
+
+    def _add_pinned_chunk(picked_ch: dict) -> bool:
+        identity = (picked_ch.get("source"), payload_index_key(picked_ch))
+        if reranked is not None:
+            if identity in ranked_keys:
+                return False
+            new_entry = {
+                "chunk": picked_ch,
+                "relevance_score": 0.85,
+                "rerank_score": 0.85,
+                "rerank_method": "explicit_code_pin",
+            }
+            for r_idx in range(len(related) - 1, -1, -1):
+                r_item = related[r_idx]
+                if isinstance(r_item, dict):
+                    r_ch = r_item.get("chunk", r_item)
+                else:
+                    r_ch = r_item
+                if isinstance(r_ch, dict) and (r_ch.get("source"), payload_index_key(r_ch)) == identity:
+                    related.pop(r_idx)
+            if top_k > 0 and len(reranked) >= top_k:
+                src_counts = {}
+                for it in reranked:
+                    if isinstance(it, dict):
+                        r_ch = it.get("chunk", it)
+                    else:
+                        r_ch = it
+                    if isinstance(r_ch, dict):
+                        r_src = str(r_ch.get("source") or "")
+                        src_counts[r_src] = src_counts.get(r_src, 0) + 1
+                evict_idx = None
+                for idx in range(len(reranked) - 1, -1, -1):
+                    it = reranked[idx]
+                    if isinstance(it, dict):
+                        r_ch = it.get("chunk", it)
+                    else:
+                        r_ch = it
+                    if not isinstance(r_ch, dict):
+                        continue
+                    r_src = str(r_ch.get("source") or "")
+                    if src_counts.get(r_src, 0) >= 2:
+                        evict_idx = idx
+                        break
+                if evict_idx is None:
+                    for idx in range(len(reranked) - 1, 0, -1):
+                        it = reranked[idx]
+                        if isinstance(it, dict):
+                            r_ch = it.get("chunk", it)
+                        else:
+                            r_ch = it
+                        if not isinstance(r_ch, dict):
+                            continue
+                        r_stem = search_key(_source_stem(str(r_ch.get("source") or "")))
+                        if not any(r_stem.startswith(ec + " ") or r_stem == ec for ec in explicit_codes):
+                            evict_idx = idx
+                            break
+                if evict_idx is not None:
+                    evicted = reranked.pop(evict_idx)
+                    if isinstance(evicted, dict):
+                        ev_ch = evicted.get("chunk", evicted)
+                    else:
+                        ev_ch = evicted
+                    if isinstance(ev_ch, dict):
+                        related.append({"chunk": ev_ch})
+            reranked.append(new_entry)
+            ranked_keys.add(identity)
+            seen.add(identity)
+            ranked.append(picked_ch)
+            present_stems.append(search_key(_source_stem(str(picked_ch.get("source") or ""))))
+            return True
+        if identity not in seen:
+            related.append({"chunk": picked_ch})
+            seen.add(identity)
+            present_stems.append(search_key(_source_stem(str(picked_ch.get("source") or ""))))
+            return True
+        return False
+
+    added = 0
+    for code in explicit_codes:
+        if added >= 3:
+            break
+        if any(stem.startswith(code + " ") or stem == code for stem in present_stems):
+            continue
+        best_score = -1
+        picked = None
+        picked_bgs = set()
+        seen_scored = set()
+        for item in candidates:
+            ch = item.get("chunk", item)
+            if not isinstance(ch, dict):
+                continue
+            src = str(ch.get("source") or "")
+            stem = search_key(_source_stem(src))
+            if (stem.startswith(code + " ") or stem == code) and policy.allows(ch, labels):
+                if not exact or matches_exact({"chunk": ch}, exact):
+                    seen_scored.add((src, payload_index_key(ch)))
+                    sc, bgs = _score_explicit_code_chunk(ch, q_words, q_bigrams, q_num_tokens, wants_numbers, code, in_candidates=True)
+                    if sc > best_score:
+                        best_score = sc
+                        picked = ch
+                        picked_bgs = bgs
+        scored_corpus_chunks = []
+        for src, src_chunks in policy.chunks_by_source.items():
+            stem = search_key(_source_stem(str(src)))
+            if not (stem.startswith(code + " ") or stem == code):
+                continue
+            for ch in src_chunks:
+                ch_id = (ch.get("source"), payload_index_key(ch))
+                if ch_id in seen_scored:
+                    continue
+                if not policy.allows(ch, labels):
+                    continue
+                if exact and not matches_exact({"chunk": ch}, exact):
+                    continue
+                sc, bgs = _score_explicit_code_chunk(ch, q_words, q_bigrams, q_num_tokens, wants_numbers, code, in_candidates=False)
+                scored_corpus_chunks.append((sc, bgs, ch))
+                if sc > best_score:
+                    best_score = sc
+                    picked = ch
+                    picked_bgs = bgs
+        if picked is not None and _add_pinned_chunk(picked):
+            added += 1
+            if code == "ml 01" and added < 3 and q_bigrams:
+                best_second_sc = 3
+                picked_second = None
+                for sc, bgs, ch in scored_corpus_chunks:
+                    if ch is picked:
+                        continue
+                    uncovered_bgs = bgs - picked_bgs
+                    if uncovered_bgs and sc > best_second_sc:
+                        best_second_sc = sc
+                        picked_second = ch
+                if picked_second is not None and _add_pinned_chunk(picked_second):
+                    added += 1
+
+
 def _merge_subquery_candidates(primary_items, sub_batches, limit, secondary_weight: float = 0.70):
     """Fuse multi-subquery hybrid pools using weighted RRF without extra rerank calls."""
     if not sub_batches:
@@ -383,7 +605,14 @@ def _exact_excel_fee_evidence(candidates, query_key, policy, labels):
         " cap lai so ", " phong toa ", " chuyen quyen ", " huy lenh ",
         " hoan tra ", " thanh toan ",
     )
-    if not has_fee_trigger and not (has_bp_table_cand and any(cue in query_key for cue in service_tariff_cues)):
+    if not has_fee_trigger and not (
+        has_bp_table_cand
+        and (
+            " dong " in query_key
+            or " hang " in query_key
+            or any(cue in query_key for cue in service_tariff_cues)
+        )
+    ):
         return []
     fee_query = query_key.replace(" chuyen khoan ", " chuyen tien ").replace(
         " chuyen tien lien ngan hang nhanh ", " chuyen tien nhanh lien ngan hang "
@@ -512,8 +741,31 @@ def _exact_excel_fee_evidence(candidates, query_key, policy, labels):
         if f" {qual} " in fee_query:
             qualifiers.append(qual)
 
+    sheet_col_map = {}
+    for s_src, s_tid, s_sh in candidate_tables:
+        if not s_sh or (s_src, s_sh) in sheet_col_map:
+            continue
+        for ch in policy.chunks_by_source.get(s_src, ()):
+            if ch.get("business_metadata", {}).get("excel_table_id") != s_tid or not policy.allows(ch, labels):
+                continue
+            cols_s = ((ch.get("table_data") or {}).get("excel") or {}).get("columns", {})
+            c_names = [col for col, title in cols_s.items() if any(
+                cue in f" {search_key(title)} " for cue in (" khoan muc ", " dich vu ", " loai phi ", " ten phi ")
+            )]
+            c_prices = [col for col, title in cols_s.items()
+                        if col not in c_names and " phi " in f" {search_key(title)} "
+                        and " ma phi " not in f" {search_key(title)} "]
+            if c_names and c_prices:
+                c_stt = ""
+                for col_k, title_v in cols_s.items():
+                    if search_key(title_v) in ("stt", "so thu tu"):
+                        c_stt = col_k
+                        break
+                sheet_col_map[(s_src, s_sh)] = (c_names, c_prices, c_stt, dict(cols_s))
+                break
+
     matches = []
-    for source, table_id, _ in candidate_tables:
+    for source, table_id, tbl_sheet_key in candidate_tables:
         chunks = [chunk for chunk in policy.chunks_by_source.get(source, ())
                   if chunk.get("business_metadata", {}).get("excel_table_id") == table_id
                   and policy.allows(chunk, labels)]
@@ -532,6 +784,7 @@ def _exact_excel_fee_evidence(candidates, query_key, policy, labels):
         ordered_rows.sort(key=lambda entry: entry[0])
 
         sec_stack = {}
+        seeded_subtable = False
         for row_id, chunk, data, row in ordered_rows:
             sheet_name = str(
                 (chunk.get("business_metadata") or {}).get("citation", {}).get("sheet_name")
@@ -562,18 +815,53 @@ def _exact_excel_fee_evidence(candidates, query_key, policy, labels):
             prices = [col for col, title in columns.items()
                       if col not in names and " phi " in f" {search_key(title)} "
                       and " ma phi " not in f" {search_key(title)} "]
-            if not names or not prices:
-                continue
-            if row_id in requested_rows:
-                row_match = 1
-            else:
-                row_match = 0
-            values = row["values"]
             stt_col = ""
             for col_k, title_v in columns.items():
                 if search_key(title_v) in ("stt", "so thu tu"):
                     stt_col = col_k
                     break
+            inherited_headers = False
+            col_titles = dict(columns)
+            if not names or not prices:
+                inherited_headers = True
+                inh = sheet_col_map.get((source, sheet_key or tbl_sheet_key))
+                if inh is not None:
+                    inh_names, inh_prices, inh_stt, inh_titles = inh
+                    if not names:
+                        names = [c for c in inh_names if c in columns]
+                    if not prices:
+                        prices = [c for c in inh_prices if c in columns and c not in names]
+                    if not stt_col and inh_stt in columns:
+                        stt_col = inh_stt
+                    for col_k in columns:
+                        if col_k in inh_titles:
+                            col_titles[col_k] = inh_titles[col_k]
+                if (not names or not prices) and search_key(_source_stem(source)).startswith("bp "):
+                    if not names and "B" in columns:
+                        names = ["B"]
+                    if not prices:
+                        prices = [c for c in ("C", "D", "E", "F") if c in columns and c not in names]
+                    if not stt_col and "A" in columns:
+                        stt_col = "A"
+            if not names or not prices:
+                continue
+            if inherited_headers and not seeded_subtable:
+                seeded_subtable = True
+                sub_title = str(columns.get(names[0]) or "").strip()
+                if sub_title:
+                    sub_marker = ""
+                    if stt_col:
+                        sub_marker = str(columns.get(stt_col) or "").strip()
+                    sub_depth = _excel_marker_depth(sub_marker)
+                    if sub_depth is None:
+                        sub_depth = 2
+                    sec_stack = {lvl: txt for lvl, txt in sec_stack.items() if lvl < sub_depth}
+                    sec_stack[sub_depth] = sub_title
+            if row_id in requested_rows:
+                row_match = 1
+            else:
+                row_match = 0
+            values = row["values"]
             priced = False
             for col in prices:
                 cell = values.get(col)
@@ -662,7 +950,7 @@ def _exact_excel_fee_evidence(candidates, query_key, policy, labels):
                         row_match, sheet_match, sheet_pref, title_match,
                         leaf_hit, best_phrase[0], best_phrase[1], tok_overlap, qual_bonus,
                     )
-                    matches.append((score, leaf_label, chunks, source, table_id, column, value, row_id, sec_path_str))
+                    matches.append((score, leaf_label, chunks, source, table_id, column, value, row_id, sec_path_str, col_titles))
 
     if not matches:
         return []
@@ -675,7 +963,7 @@ def _exact_excel_fee_evidence(candidates, query_key, policy, labels):
     max_pick = 2
     if compare:
         max_pick = 3
-    for score, label, chunks, source, table_id, column, value, matched_row_id, _ in ranked_matches[:8]:
+    for score, label, chunks, source, table_id, column, value, matched_row_id, matched_sec_path, matched_col_titles in ranked_matches[:8]:
         if top_score[0] and score[0] < top_score[0]:
             continue
         if top_score[1] and score[1] < top_score[1]:
@@ -695,23 +983,91 @@ def _exact_excel_fee_evidence(candidates, query_key, policy, labels):
         spec = {"table_id": table_id, "filters": [{"column": column, "op": "eq", "value": value}]}
         if policy.dated:
             spec["as_of"] = policy.day
-        result = lookup_excel_rows(chunks, spec, scope=policy.scope, source=source, limit=8)
-        if result.get("status") == "success":
+        result = lookup_excel_rows(chunks, spec, scope=policy.scope, source=source, limit=25)
+        picked = None
+        row_suffix = f":row:{matched_row_id}"
+        res_status = result.get("status")
+        if res_status == "success":
             docs = result.get("documents") or []
-            picked = None
-            row_suffix = f":row:{matched_row_id}"
             for doc_cand in docs:
                 if str(doc_cand.get("chunk_id") or "").endswith(row_suffix):
                     picked = doc_cand
                     break
             if picked is None and docs and result.get("excel_match_count") == 1:
                 picked = docs[0]
-            if picked is not None:
-                related.append({"chunk": picked})
-                included_rows.add(row_ident)
-                included_labels.add(label)
-                if len(related) >= max_pick:
+        if picked is None and res_status in ("success", "excel_unit_ambiguous"):
+            for ch_item in chunks:
+                td_item = (ch_item.get("table_data") or {}).get("excel") or {}
+                for row_item in td_item.get("rows", ()):
+                    if row_item["row"] != matched_row_id:
+                        continue
+                    cols_item = td_item.get("columns", {})
+                    display = [
+                        f"{cols_item.get(ck, ck)}: {cell.get('text')}"
+                        for ck, cell in row_item["values"].items()
+                        if cell.get("text")
+                    ]
+                    sh_item = str(td_item.get("sheet") or (ch_item.get("business_metadata") or {}).get("citation", {}).get("sheet_name") or "")
+                    areas = [row_item["range"]]
+                    for cell in row_item["values"].values():
+                        if cell.get("origin") and cell["origin"] not in areas:
+                            areas.append(cell["origin"])
+                    meta_item = dict(ch_item.get("business_metadata") or {})
+                    meta_item["citation"] = {**meta_item.get("citation", {}), "sheet_name": sh_item, "cell_ranges": areas}
+                    picked = {
+                        "chunk_id": f"{ch_item['chunk_id']}{row_suffix}",
+                        "source_chunk_id": ch_item["chunk_id"],
+                        "source": ch_item["source"],
+                        "chunk_type": "table",
+                        "content": "\n".join(display),
+                        "section_title": ch_item.get("section_title", ""),
+                        "breadcrumb": ch_item.get("breadcrumb", ""),
+                        "business_metadata": meta_item,
+                    }
                     break
+                if picked is not None:
+                    break
+        if picked is not None:
+            cit_meta = (picked.get("business_metadata") or {}).get("citation") or {}
+            sh_label = str(cit_meta.get("sheet_name") or "").strip()
+            ranges_list = cit_meta.get("cell_ranges") or []
+            if ranges_list:
+                range_label = str(ranges_list[0])
+            else:
+                range_label = f"dòng {matched_row_id}"
+            loc_prefix = f"Vị trí dòng Excel: sheet '{sh_label}', dòng {matched_row_id} ({range_label})"
+            matched_row_dict = None
+            raw_cols = {}
+            for ch_item in chunks:
+                td_item = (ch_item.get("table_data") or {}).get("excel") or {}
+                for row_item in td_item.get("rows", ()):
+                    if row_item["row"] == matched_row_id:
+                        matched_row_dict = row_item
+                        raw_cols = td_item.get("columns", {})
+                        break
+                if matched_row_dict is not None:
+                    break
+            if matched_row_dict is not None and matched_col_titles and matched_col_titles != raw_cols:
+                rebuilt = [loc_prefix]
+                if matched_sec_path:
+                    rebuilt.append(f"Nhóm mục: {matched_sec_path}")
+                for ck, cell in matched_row_dict["values"].items():
+                    c_txt = cell.get("text")
+                    if c_txt:
+                        rebuilt.append(f"{matched_col_titles.get(ck, ck)}: {c_txt}")
+                picked = {**picked, "content": "\n".join(rebuilt)}
+            else:
+                cur_content = str(picked.get("content") or "")
+                if not cur_content.startswith("Vị trí dòng Excel:"):
+                    if matched_sec_path:
+                        picked = {**picked, "content": loc_prefix + "\nNhóm mục: " + matched_sec_path + "\n" + cur_content}
+                    else:
+                        picked = {**picked, "content": loc_prefix + "\n" + cur_content}
+            related.append({"chunk": picked})
+            included_rows.add(row_ident)
+            included_labels.add(label)
+            if len(related) >= max_pick:
+                break
     return related
 
 
@@ -1638,11 +1994,13 @@ class BankingRAGTool:
             return selected
 
         with trace_span("top_k_hybrid_retrieval", run_type="retriever", query=search_query, top_k=top_candidates) as ret_span:
+            decomposed_batches = []
             if reading:
                 candidates = [{"chunk": chunk} for chunk in reading_chunks[start_offset:start_offset + top_k]]
             elif source and not source_chunks:
                 candidates = []
             else:
+                decomposed_batches = []
                 candidates = search(parsed_q)
                 if not source and not exact:
                     sub_queries = []
@@ -1658,6 +2016,7 @@ class BankingRAGTool:
                             sq_items = _retrieve_with_weight(sq_parsed, sub_k, sub_k, filters)
                             if sq_items:
                                 sub_batches.append(sq_items)
+                                decomposed_batches.append(sq_items)
                     track_domains = []
                     if isinstance(llm_plan, dict) and llm_plan.get("method") == "llm_model":
                         if llm_plan.get("needs_app_guide"):
@@ -1739,6 +2098,71 @@ class BankingRAGTool:
                 reranked = self.pipeline.reranker.rerank(query=rerank_query, candidates=candidates, top_k=top_k)
                 if not exact:
                     reranked = [item for item in reranked if _relevant_result(item)]
+                if not source and not exact and len(decomposed_batches) == 2 and top_k >= 3:
+                    def _cand_ident(item):
+                        raw = item.get("chunk", item)
+                        if not isinstance(raw, dict):
+                            return None
+                        return (str(raw.get("source") or ""), payload_index_key(raw))
+
+                    cand_by_ident = {}
+                    for cand_item in candidates:
+                        c_id = _cand_ident(cand_item)
+                        if c_id is not None and c_id not in cand_by_ident:
+                            cand_by_ident[c_id] = cand_item
+
+                    reranked_ids = set()
+                    for item in reranked:
+                        r_id = _cand_ident(item)
+                        if r_id is not None:
+                            reranked_ids.add(r_id)
+
+                    batch_id_sets = []
+                    for batch in decomposed_batches:
+                        id_set = set()
+                        for b_item in batch:
+                            b_id = _cand_ident(b_item)
+                            if b_id is not None:
+                                id_set.add(b_id)
+                        batch_id_sets.append(id_set)
+
+                    for b_idx in (0, 1):
+                        if any(r_id in batch_id_sets[b_idx] for r_id in reranked_ids):
+                            continue
+                        pick_item = None
+                        for b_item in decomposed_batches[b_idx]:
+                            b_id = _cand_ident(b_item)
+                            if b_id is None or b_id in reranked_ids:
+                                continue
+                            candidate_entry = cand_by_ident.get(b_id, b_item)
+                            if _relevant_result(candidate_entry):
+                                pick_item = dict(candidate_entry)
+                                break
+                        if pick_item is None:
+                            for b_item in decomposed_batches[b_idx]:
+                                b_id = _cand_ident(b_item)
+                                if b_id is not None and b_id not in reranked_ids:
+                                    pick_item = dict(cand_by_ident.get(b_id, b_item))
+                                    break
+                        if pick_item is not None:
+                            pick_id = _cand_ident(pick_item)
+                            if len(reranked) < top_k:
+                                reranked.append(pick_item)
+                            else:
+                                other_ids = batch_id_sets[1 - b_idx]
+                                other_count = sum(1 for item in reranked if _cand_ident(item) in other_ids)
+                                replace_pos = len(reranked) - 1
+                                for pos in range(len(reranked) - 1, -1, -1):
+                                    pos_id = _cand_ident(reranked[pos])
+                                    if pos_id not in other_ids or other_count > 1:
+                                        replace_pos = pos
+                                        break
+                                removed_id = _cand_ident(reranked[replace_pos])
+                                if removed_id is not None:
+                                    reranked_ids.discard(removed_id)
+                                reranked[replace_pos] = pick_item
+                            if pick_id is not None:
+                                reranked_ids.add(pick_id)
             rr_span.update(
                 reranked_count=len(reranked),
                 reranked_preview=_summarize_rag_items(reranked, limit=15),
@@ -1819,12 +2243,58 @@ class BankingRAGTool:
                 related_limit = int(_RAG_CFG["app_procedure_related_limit"])
             if top_k >= 3 and related_limit > 1:
                 fee_rows = _exact_excel_fee_evidence(candidates, query_key, policy, all_labels)
+                explicit_row_q = " dong " in query_key or " hang " in query_key
+                promoted_items = []
                 for row in fee_rows:
                     if not exact or matches_exact(row, exact):
-                        related.append(row)
                         row_chunk = row.get("chunk", row)
+                        is_promoted = (
+                            explicit_row_q
+                            and isinstance(row_chunk, dict)
+                            and str(row_chunk.get("content") or "").startswith("Vị trí dòng Excel:")
+                        )
+                        if is_promoted:
+                            promoted_items.append({
+                                "chunk": row_chunk,
+                                "relevance_score": 1.0,
+                                "rerank_score": 1.0,
+                                "rerank_method": "exact_excel_row",
+                            })
+                        else:
+                            related.append(row)
                         if isinstance(row_chunk, dict):
                             seen.add((row_chunk.get("source"), payload_index_key(row_chunk)))
+                if promoted_items:
+                    prom_keys = {
+                        (it["chunk"].get("source"), payload_index_key(it["chunk"]))
+                        for it in promoted_items
+                    }
+                    kept_reranked = []
+                    for it in reranked:
+                        if isinstance(it, dict):
+                            ch = it.get("chunk", it)
+                        else:
+                            ch = it
+                        if isinstance(ch, dict) and (ch.get("source"), payload_index_key(ch)) in prom_keys:
+                            continue
+                        kept_reranked.append(it)
+                    reranked = (promoted_items + kept_reranked)[:top_k]
+                    ranked = [item.get("chunk", item) for item in reranked if isinstance(item, dict)]
+                    ranked = [chunk for chunk in ranked if isinstance(chunk, dict)]
+                    ranked_sources = {chunk.get("source") for chunk in ranked}
+            if top_k >= 3:
+                _pin_explicit_doc_codes(query_key, candidates, ranked, related, seen, policy, all_labels, exact, reranked=reranked, top_k=top_k)
+                primary_count = len(reranked)
+                ranked = [item.get("chunk", item) for item in reranked if isinstance(item, dict)]
+                ranked = [chunk for chunk in ranked if isinstance(chunk, dict)]
+                ranked_sources = {chunk.get("source") for chunk in ranked}
+                for pin_ch in ranked:
+                    pin_src = pin_ch.get("source")
+                    if pin_src and pin_src not in ordered:
+                        pin_passages = self._source_chunks(pin_src, scope)
+                        if policy.enabled:
+                            pin_passages = [p for p in pin_passages if policy.allows(p, all_labels)]
+                        ordered[pin_src] = (pin_passages, {payload_index_key(p): i for i, p in enumerate(pin_passages)})
             if top_k >= 3 and related_limit > 1 and any(cue in query_key for cue in (*_FEE_TABLE_CUES, *_SCHEDULE_TABLE_CUES)):
                 _pin_intra_document_targets(ranked, ordered, seen, clean_query, related, len(related) + 2)
             reserved = []

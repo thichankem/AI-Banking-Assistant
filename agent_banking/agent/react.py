@@ -20,6 +20,7 @@ from agent_banking.core.search_text import search_key
 from agent_banking.guardrails.rag_guardrails import BankingGuardrailManager
 from agent_banking.skills.skill_registry import SkillRegistry, mapped_arguments, resolve_skill
 from agent_banking.tools.extensions.legal_web_search import MAX_SEARCHES_PER_TURN, TOOL_NAME as LEGAL_WEB_SEARCH_TOOL
+from agent_banking.tools.rag_tool import _extract_explicit_doc_codes
 from agent_banking.tools.tool_registry import BankingToolRegistry, ONCE_PER_TURN, is_extension, tool_contract, tool_input_schema
 from agent_banking.tracing.tracer import trace_span
 
@@ -46,6 +47,87 @@ _REACT_MESSAGES = get_messages("react")
 
 def legal_searches_remaining(calls):
     return max(0, MAX_SEARCHES_PER_TURN - sum(call.get("tool") == LEGAL_WEB_SEARCH_TOOL for call in calls))
+
+
+def _strip_attachment_appendix(text: str) -> str:
+    """Return only the customer-authored portion before extracted image OCR context."""
+    raw = str(text or "")
+    marker = "[Thông tin trích xuất từ ảnh đính kèm của khách hàng:"
+    pos = raw.find(marker)
+    if pos < 0:
+        return raw
+    return raw[:pos].strip()
+
+
+def _preserve_explicit_excel_hints(user_query: str, search_query: str) -> str:
+    """Preserve explicit sheet name and Excel row numbers omitted by LLM search queries."""
+    user_only = _strip_attachment_appendix(user_query)
+    if not user_only or not search_query:
+        return search_query
+    u_key = " " + search_key(user_only) + " "
+    q_key = " " + search_key(search_query) + " "
+    words = u_key.split()
+    missing_rows = []
+    for idx, tok in enumerate(words):
+        if tok in ("dong", "hang") and idx + 1 < len(words) and words[idx + 1].isascii() and words[idx + 1].isdecimal():
+            num = words[idx + 1]
+            if f" dong {num} " not in q_key and f" hang {num} " not in q_key and num not in missing_rows:
+                missing_rows.append(num)
+                if len(missing_rows) >= 2:
+                    break
+    if not missing_rows:
+        return search_query
+    extras = []
+    low_u = user_only.casefold()
+    pos_sh = low_u.find("sheet ")
+    if pos_sh >= 0:
+        rest = user_only[pos_sh + 6:].lstrip()
+        if rest and rest[0] in ("'", '"', "“", "‘"):
+            if rest[0] == "“":
+                close_q = "”"
+            elif rest[0] == "‘":
+                close_q = "’"
+            else:
+                close_q = rest[0]
+            end_q = rest.find(close_q, 1)
+            if 2 <= end_q <= 42:
+                sheet_val = rest[1:end_q].strip()
+                sh_key = search_key(sheet_val)
+                if sh_key and f" {sh_key} " not in q_key:
+                    extras.append(f"sheet {sheet_val}")
+    for num in missing_rows:
+        extras.append(f"dòng {num}")
+    if not extras:
+        return search_query
+    return search_query.rstrip() + " " + " ".join(extras)
+
+
+def _preserve_explicit_doc_codes(user_query: str, tool_query: str, search_count: int) -> str:
+    """Preserve explicit doc codes from user_query on the first broad or comparison search."""
+    if search_count != 0 or not isinstance(user_query, str) or not isinstance(tool_query, str):
+        return tool_query
+    user_only = _strip_attachment_appendix(user_query).strip()
+    cleaned_tool = tool_query.strip()
+    if not user_only or not cleaned_tool:
+        return tool_query
+    user_codes = _extract_explicit_doc_codes(search_key(user_only))
+    if not user_codes:
+        return tool_query
+    tool_codes = _extract_explicit_doc_codes(search_key(cleaned_tool))
+    if not tool_codes:
+        code_suffix = " ".join(code.upper() for code in user_codes[:3])
+        return cleaned_tool + " " + code_suffix
+    if len(user_codes) >= 2:
+        tool_key = " " + search_key(cleaned_tool) + " "
+        is_compare_q = any(
+            cue in tool_key
+            for cue in (" so sanh ", " thay doi ", " ket hop ", " giua ", " dong thoi ", " va ")
+        )
+        if is_compare_q:
+            missing = [code.upper() for code in user_codes if code not in tool_codes]
+            if missing:
+                return cleaned_tool + " " + " ".join(missing[:2])
+    return tool_query
 
 
 def verify_calculation(tool_name: str, data: dict, params: dict) -> bool:
@@ -502,8 +584,9 @@ class BankingReActNodes:
             knowledge_search = True
         dated_search = knowledge_search or tool_name == LEGAL_WEB_SEARCH_TOOL
         if not error and dated_search and "as_of" not in params and not (params.get("excel") or {}).get("as_of"):
+            user_text_only = _strip_attachment_appendix(state.get("user_query", ""))
             try:
-                requested_date, _ = policy_query_date(state.get("user_query", ""))
+                requested_date, _ = policy_query_date(user_text_only)
             except ValueError:
                 requested_date = None
             if requested_date is None and state.get("human_replies"):
@@ -518,6 +601,25 @@ class BankingReActNodes:
                         requested_date = None
             if requested_date is not None:
                 params = {**params, "as_of": requested_date.isoformat()}
+        if (
+            not error
+            and knowledge_search
+            and isinstance(params.get("query"), str)
+            and not params.get("excel")
+            and params.get("offset") is None
+            and params.get("page") is None
+        ):
+            enriched_q = _preserve_explicit_excel_hints(state.get("user_query", ""), params["query"])
+            if enriched_q != params["query"]:
+                params = {**params, "query": enriched_q}
+            if not params.get("source"):
+                code_enriched_q = _preserve_explicit_doc_codes(
+                    state.get("user_query", ""),
+                    params["query"],
+                    int(state.get("search_count") or 0),
+                )
+                if code_enriched_q != params["query"]:
+                    params = {**params, "query": code_enriched_q}
         key = ""
         read_fingerprint = None
         calls = list(state.get("tool_outputs", []))

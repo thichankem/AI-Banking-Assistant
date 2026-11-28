@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 import unicodedata
 
 from agent_banking.core.numeric_tokens import extract_canonical_numeric_tokens
+from agent_banking.core.search_text import search_key
 from agent_banking.tools.config.settings import get_query_rules
 
 _RULES = get_query_rules()
@@ -777,6 +778,76 @@ def decompose_subqueries(clean_query: str) -> list:
                     if len(right.split()) < 7 and subj_prefix.lower() not in right.lower():
                         right = f"{subj_prefix} {right}".strip()
                     return [left, right]
+
+    # 3. Cross-domain clauses (loan vs savings/card/insurance) with or without explicit conjunctions
+    if len(words) >= 8:
+        domain_groups = (
+            ("loan", (" vay ", " du no ", " lai vay ", " tin dung ", " giai chap ")),
+            ("savings", (" tiet kiem ", " ky han ", " chung chi tien gui ", " lai suat gui ")),
+            ("card", (" the tin dung ", " the ghi no ", " visa ", " mastercard ", " han muc the ")),
+            ("insurance", (" bao hiem ", " a-life ", " a life ", " boi thuong ")),
+        )
+        for sep in (" và ", ", ", " ; ", " / "):
+            if sep not in low:
+                continue
+            sep_pos = low.find(sep)
+            left = work[:sep_pos].strip(" ,;.")
+            right = work[sep_pos + len(sep):].strip(" ,;.?")
+            if len(left.split()) >= 3 and len(right.split()) >= 3:
+                l_key = " " + search_key(left) + " "
+                r_key = " " + search_key(right) + " "
+                l_doms = {name for name, cues in domain_groups if any(cue in l_key for cue in cues)}
+                r_doms = {name for name, cues in domain_groups if any(cue in r_key for cue in cues)}
+                if l_doms and r_doms and l_doms.isdisjoint(r_doms):
+                    return [left, right]
+
+        full_key = " " + search_key(work) + " "
+        domain_spans = []
+        for dom_name, cues in domain_groups:
+            earliest_pos = -1
+            earliest_cue = ""
+            for cue in cues:
+                c_pos = full_key.find(cue)
+                if c_pos >= 0 and (earliest_pos < 0 or c_pos < earliest_pos):
+                    earliest_pos = c_pos
+                    earliest_cue = cue
+            if earliest_pos >= 0:
+                domain_spans.append((earliest_pos, dom_name, earliest_cue))
+        if len(domain_spans) >= 2:
+            domain_spans.sort(key=lambda item: item[0])
+            second_cue_words = domain_spans[1][2].strip().split()
+            work_tokens = work.split()
+            flat_pairs = []
+            for w_idx, w_tok in enumerate(work_tokens):
+                for f_tok in search_key(w_tok).split():
+                    flat_pairs.append((w_idx, f_tok))
+            split_word_idx = -1
+            n_cue = len(second_cue_words)
+            if n_cue > 0 and len(flat_pairs) >= n_cue:
+                for p_idx in range(len(flat_pairs) - n_cue + 1):
+                    matched = True
+                    for offset in range(n_cue):
+                        if flat_pairs[p_idx + offset][1] != second_cue_words[offset]:
+                            matched = False
+                            break
+                    if matched:
+                        split_word_idx = flat_pairs[p_idx][0]
+                        break
+            if split_word_idx > 0:
+                prev_fold = search_key(work_tokens[split_word_idx - 1])
+                if prev_fold in ("cac", "cua", "ve", "nhung") and split_word_idx - 1 >= 3:
+                    split_word_idx -= 1
+                left_toks = work_tokens[:split_word_idx]
+                right_toks = work_tokens[split_word_idx:]
+                if len(left_toks) >= 3 and len(right_toks) >= 3:
+                    left_text = " ".join(left_toks).strip(" ,;.")
+                    right_text = " ".join(right_toks).strip(" ,;.?")
+                    l_key = " " + search_key(left_text) + " "
+                    r_key = " " + search_key(right_text) + " "
+                    l_doms = {name for name, cues in domain_groups if any(cue in l_key for cue in cues)}
+                    r_doms = {name for name, cues in domain_groups if any(cue in r_key for cue in cues)}
+                    if l_doms and r_doms and l_doms.isdisjoint(r_doms):
+                        return [left_text, right_text]
     return []
 
 

@@ -5,6 +5,7 @@ import math
 import os
 from pathlib import Path
 import sqlite3
+import threading
 import time
 
 from agent_banking.core.config.settings import CoreConfig, get_core_messages
@@ -20,6 +21,33 @@ _POLL_MAX_SLEEP = float(_RATE_CFG["poll_max_sleep_sec"])
 _MAX_RETRY_DELAY = float(_RATE_CFG["max_retry_delay_sec"])
 _ENDPOINT_SUFFIXES = tuple(_RATE_CFG["endpoint_suffixes"])
 _MESSAGES = get_core_messages("cloud_rate_limit", "core_messages.yaml", "CORE_RATE_LIMIT_MESSAGES")
+_INIT_LOCK = threading.Lock()
+_INITIALIZED_DBS: set[tuple[str, int]] = set()
+
+
+def _db_init_key(database: Path) -> tuple[str, int]:
+    return (str(database.resolve()), os.getpid())
+
+
+def _ensure_db_initialized(database: Path) -> None:
+    init_key = _db_init_key(database)
+    if init_key in _INITIALIZED_DBS:
+        return
+    with _INIT_LOCK:
+        if init_key in _INITIALIZED_DBS:
+            return
+        connection = sqlite3.connect(database, timeout=_SQLITE_TIMEOUT)
+        try:
+            connection.execute("PRAGMA journal_mode=WAL;")
+            connection.execute("PRAGMA synchronous=NORMAL;")
+            connection.execute("PRAGMA busy_timeout=5000;")
+            connection.execute(
+                "CREATE TABLE IF NOT EXISTS cloud_slots (identity TEXT PRIMARY KEY, next_at REAL NOT NULL)"
+            )
+            connection.commit()
+        finally:
+            connection.close()
+        _INITIALIZED_DBS.add(init_key)
 
 
 def _default_database_path():
@@ -47,10 +75,11 @@ def acquire_cloud_slot(model, endpoint, *, database=None):
     provider = provider.rstrip("/")
     identity = sha256((provider + "\n" + model).encode("utf-8")).hexdigest()
     interval = 60 / rate
+    _ensure_db_initialized(database)
     while True:
         connection = sqlite3.connect(database, timeout=_SQLITE_TIMEOUT)
         try:
-            connection.execute("CREATE TABLE IF NOT EXISTS cloud_slots (identity TEXT PRIMARY KEY, next_at REAL NOT NULL)")
+            connection.execute("PRAGMA busy_timeout=5000;")
             connection.execute("BEGIN IMMEDIATE")
             row = connection.execute("SELECT next_at FROM cloud_slots WHERE identity=?", (identity,)).fetchone()
             now = time.time()
@@ -62,6 +91,14 @@ def acquire_cloud_slot(model, endpoint, *, database=None):
                 connection.commit()
                 return
             connection.rollback()
+        except sqlite3.OperationalError as exc:
+            if "no such table" in str(exc).lower():
+                with _INIT_LOCK:
+                    _INITIALIZED_DBS.discard(_db_init_key(database))
+                connection.close()
+                _ensure_db_initialized(database)
+                continue
+            raise
         finally:
             connection.close()
         time.sleep(min(_POLL_MAX_SLEEP, max(_POLL_MIN_SLEEP, due - now)))

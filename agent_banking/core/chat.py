@@ -4,7 +4,13 @@ Chat adapter with ordered fallback and bounded retries.
 Complies with 0% Regex Law, Zero Ternary Law.
 """
 
+import atexit
 from contextvars import ContextVar
+from hashlib import sha256
+import threading
+
+import httpx
+from openai import APIConnectionError
 
 from agent_banking.core.cloud_rate_limit import acquire_cloud_slot
 from agent_banking.core.config.settings import CoreConfig, get_core_messages
@@ -19,6 +25,74 @@ _SDK_MAX_RETRIES = int(_CHAT_CFG["openai_sdk_max_retries"])
 _VALID_FINISH_REASONS = tuple([None] + list(_CHAT_CFG["valid_finish_reasons"]))
 _MESSAGES = get_core_messages("chat", "core_messages.yaml", "CORE_CHAT_MESSAGES")
 CHAT_TRACE_METADATA = ContextVar("chat_trace_metadata", default=None)
+
+
+_POOL_LOCK = threading.Lock()
+_CLIENT_POOL: dict[tuple, object] = {}
+_MAX_POOL_SIZE = 16
+
+
+def _close_client_quietly(client) -> None:
+    if client is None:
+        return
+    try:
+        close_fn = getattr(client, "close", None)
+        if callable(close_fn):
+            close_fn()
+    except Exception:
+        pass
+
+
+def _close_all_pooled_clients() -> None:
+    with _POOL_LOCK:
+        clients = list(_CLIENT_POOL.values())
+        _CLIENT_POOL.clear()
+    for client in clients:
+        _close_client_quietly(client)
+
+
+atexit.register(_close_all_pooled_clients)
+
+
+def _evict_pooled_client(pool_key: tuple) -> None:
+    if pool_key is None:
+        return
+    with _POOL_LOCK:
+        client = _CLIENT_POOL.pop(pool_key, None)
+    _close_client_quietly(client)
+
+
+def _get_pooled_openai_client(openai_cls, api_key: str, base_url: str, timeout: float):
+    mod = getattr(openai_cls, "__module__", "") or ""
+    if not mod.startswith("openai"):
+        return None, None
+    pool_key = (
+        sha256(str(api_key).encode("utf-8")).hexdigest(),
+        str(base_url),
+        float(timeout),
+        _SDK_MAX_RETRIES,
+    )
+    with _POOL_LOCK:
+        client = _CLIENT_POOL.get(pool_key)
+        if client is not None:
+            return pool_key, client
+        if len(_CLIENT_POOL) >= _MAX_POOL_SIZE:
+            oldest_key = next(iter(_CLIENT_POOL))
+            oldest_client = _CLIENT_POOL.pop(oldest_key)
+            _close_client_quietly(oldest_client)
+        http_client = httpx.Client(
+            timeout=timeout,
+            limits=httpx.Limits(max_connections=32, max_keepalive_connections=16, keepalive_expiry=60.0),
+        )
+        client = openai_cls(
+            api_key=api_key,
+            base_url=base_url,
+            timeout=timeout,
+            max_retries=_SDK_MAX_RETRIES,
+            http_client=http_client,
+        )
+        _CLIENT_POOL[pool_key] = client
+        return pool_key, client
 
 
 class FallbackChatClient:
@@ -42,13 +116,26 @@ class FallbackChatClient:
             payload["model"] = candidate.model
             acquire_cloud_slot(candidate.model, candidate.url)
             # SDK retries are disabled: the chain owns the complete retry budget.
-            with OpenAI(
-                api_key=candidate.api_key,
-                base_url=candidate.url,
-                timeout=candidate.timeout,
-                max_retries=_SDK_MAX_RETRIES,
-            ) as client:
-                response = client.chat.completions.create(**payload)
+            pool_key, pooled_client = _get_pooled_openai_client(
+                OpenAI,
+                candidate.api_key,
+                candidate.url,
+                candidate.timeout,
+            )
+            if pooled_client is not None:
+                try:
+                    response = pooled_client.chat.completions.create(**payload)
+                except (APIConnectionError, httpx.NetworkError, httpx.TimeoutException, OSError):
+                    _evict_pooled_client(pool_key)
+                    raise
+            else:
+                with OpenAI(
+                    api_key=candidate.api_key,
+                    base_url=candidate.url,
+                    timeout=candidate.timeout,
+                    max_retries=_SDK_MAX_RETRIES,
+                ) as client:
+                    response = client.chat.completions.create(**payload)
             if _usage is not None:
                 _usage(getattr(response, "usage", None))
             if not response.choices:

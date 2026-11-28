@@ -763,6 +763,27 @@ def run_suite(args: argparse.Namespace) -> dict[str, Any]:
         rag = BankingRAGPipeline(config=cfg)
         pipe = BankingAgentPipeline(config=cfg, rag_pipeline=rag, use_memory=True)
 
+    ver_rag = None
+    ver_pipe = None
+    needs_versions_index = any(str(c.get("group", "")) == "G3_as_of_versioning" for c in cases)
+    versions_idx_path = getattr(args, "versions_index", None)
+    if needs_versions_index and versions_idx_path is not None and versions_idx_path.exists():
+        if versions_idx_path.resolve() != args.index.resolve():
+            corpus_chunks = getattr(getattr(rag, "vector_store", None), "_bm25_corpus", ())
+            has_version_fixture = any(
+                "ABank_BieuPhi_PhienBan_2024_v1" in str(ch.get("source") or "")
+                for ch in corpus_chunks
+                if isinstance(ch, dict)
+            )
+            if not has_version_fixture:
+                ver_cfg = Config()
+                ver_cfg.ENABLE_SEMANTIC_GUARDRAIL = True
+                ver_cfg.QDRANT_STORAGE_PATH = str(versions_idx_path)
+                ver_cfg.ABANK_QDRANT_STORAGE_PATH = str(versions_idx_path)
+                ver_cfg.KNOWLEDGE_PUBLICATION_SCOPE = ""
+                ver_rag = BankingRAGPipeline(config=ver_cfg)
+                ver_pipe = BankingAgentPipeline(config=ver_cfg, rag_pipeline=ver_rag, use_memory=True)
+
     judge_client = None
     if not args.no_judge:
         judge_client = FallbackChatClient(module="agent")
@@ -804,6 +825,9 @@ def run_suite(args: argparse.Namespace) -> dict[str, Any]:
         t0 = time.perf_counter()
         turn_results: list[dict[str, Any]] = []
         interaction_records: list[tuple[int, dict[str, Any], dict[str, Any]]] = []
+        active_pipe = pipe
+        if str(case.get("group", "")) == "G3_as_of_versioning" and ver_pipe is not None:
+            active_pipe = ver_pipe
         try:
             for turn_idx, user_msg in enumerate(turns):
                 chat_query = str(user_msg)
@@ -813,10 +837,10 @@ def run_suite(args: argparse.Namespace) -> dict[str, Any]:
                     chat_query, _ = app_main._prepare_query_with_attachments(
                         chat_query.strip(),
                         decoded_items,
-                        agent=pipe,
+                        agent=active_pipe,
                         session_id=session_id,
                     )
-                res = pipe.chat(
+                res = active_pipe.chat(
                     query=chat_query,
                     session_id=session_id,
                     persona=persona,
@@ -837,7 +861,7 @@ def run_suite(args: argparse.Namespace) -> dict[str, Any]:
                         break
                     reply = _select_hitl_reply(interaction, hitl_replies)
                     interaction_records.append((turn_idx + 1, interaction, reply))
-                    res = pipe.resume(
+                    res = active_pipe.resume(
                         session_id=session_id,
                         interaction_id=inter_id,
                         choice_id=reply.get("choice_id"),
@@ -934,6 +958,16 @@ def run_suite(args: argparse.Namespace) -> dict[str, Any]:
             pipe.graph.checkpointer.conn.close()
         except Exception:
             pass
+        if ver_pipe is not None:
+            try:
+                ver_pipe.graph.checkpointer.conn.close()
+            except Exception:
+                pass
+        if ver_rag is not None:
+            try:
+                ver_rag.close()
+            except Exception:
+                pass
         rag.close()
 
     summary = _compute_suite_summary(cases, completed, args.dataset)
@@ -946,6 +980,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Unified evaluator for DS-01..DS-07 suites")
     parser.add_argument("--dataset", type=Path, required=True)
     parser.add_argument("--index", type=Path, default=Path("agent_banking/vector_db/qdrant_full_141"))
+    parser.add_argument("--versions-index", type=Path, default=Path("agent_banking/vector_db/qdrant_excel_versions"))
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--group", type=str, default="")
     parser.add_argument("--offset", type=int, default=0)

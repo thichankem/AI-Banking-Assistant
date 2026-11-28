@@ -7,6 +7,7 @@ from html import unescape
 import json
 import os
 import sqlite3
+import time
 from urllib.error import HTTPError
 from urllib.parse import quote, unquote, urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
@@ -34,6 +35,11 @@ _GAZETTE_SEARCH = "https://api-searchcongbao.chinhphu.vn/search/van-ban"
 _GAZETTE_ORIGIN = "https://congbao.chinhphu.vn"
 _GAZETTE_FILE_HOST = "congbaocdn.chinhphu.vn"
 _GAZETTE_PDF_LIMIT = 12_000_000
+_CACHE_TTL_SECONDS = 7 * 24 * 3600
+_GAZETTE_STOPWORDS = frozenset({
+    "dieu", "thong", "tu", "nghi", "dinh", "luat", "quyet", "cua", "va", "ve",
+    "cho", "cac", "quy", "theo", "trong", "tai", "voi", "nhung", "nay", "nao",
+})
 MAX_SEARCHES_PER_TURN = 2
 
 
@@ -242,6 +248,10 @@ _TVPL_BOILERPLATE_MARKERS = (
     "nhập mật khẩu mới 2 lần",
     "bạn hãy nhập e-mail đã sử dụng",
     "để đăng ký thành viên",
+    "có thể tài khoản của bạn đã bị rò rỉ mật khẩu",
+    "xin vui lòng đổi mật khẩu tại đây",
+    "xem thông tin chi tiết về gói dịch vụ và báo giá",
+    "sơ đồ website thư viện pháp luật",
 )
 
 
@@ -414,10 +424,10 @@ def _article_passages(value, articles):
 def _documents(provider: str, rows: list, query: str) -> list[dict]:
     expected_codes = {search_key(code) for code in _extract_document_codes(query)}
     articles = set(_extract_articles(search_key(query)))
-    documents = []
+    scored_docs = []
     seen = set()
     scan = get_indirect_injection_guardrail().scan_text
-    for row in rows:
+    for row_idx, row in enumerate(rows):
         if not isinstance(row, dict):
             continue
         url = legal_document_url(row.get("url"))
@@ -442,10 +452,27 @@ def _documents(provider: str, rows: list, query: str) -> list[dict]:
             if cleaned not in seen_excerpts:
                 seen_excerpts.add(cleaned)
                 excerpts.append(cleaned)
+        url_path = unquote(urlsplit(url).path)
         if expected_codes:
-            document_text = " " + search_key(title + " " + unquote(urlsplit(url).path)) + " "
+            document_text = " " + search_key(title + " " + url_path) + " "
             if not any(f" {code} " in document_text for code in expected_codes):
                 continue
+        title_codes = [search_key(c) for c in _extract_document_codes(title)]
+        path_codes = [search_key(c) for c in _extract_document_codes(url_path)]
+        if title_codes:
+            first_code = title_codes[0]
+        elif path_codes:
+            first_code = path_codes[0]
+        else:
+            first_code = ""
+        is_primary = bool(expected_codes and first_code in expected_codes)
+        url_low = url.casefold()
+        is_english = (
+            "/circular-" in url_low
+            or "/decree-" in url_low
+            or "/law-" in url_low
+            or "amending-to-" in url_low
+        )
         raw_content = row.get("raw_content")
         passages = _article_passages(raw_content, articles)
         validity = {}
@@ -469,12 +496,123 @@ def _documents(provider: str, rows: list, query: str) -> list[dict]:
                 biz_meta["legal_evidence_kind"] = "article_body"
             if validity.get("effective_from"):
                 biz_meta["legal_validity_window"] = validity
-            documents.append({
-                "chunk_id": "tvpl-" + sha256((document_id + "\n" + content).encode("utf-8")).hexdigest()[:24],
-                "source": url, "content": content, "chunk_type": "text",
-                "business_metadata": biz_meta,
-            })
-    return documents
+            scored_docs.append((
+                is_primary,
+                not is_english,
+                row_idx,
+                {
+                    "chunk_id": "tvpl-" + sha256((document_id + "\n" + content).encode("utf-8")).hexdigest()[:24],
+                    "source": url, "content": content, "chunk_type": "text",
+                    "business_metadata": biz_meta,
+                },
+            ))
+    if expected_codes and any(entry[0] and entry[1] for entry in scored_docs):
+        scored_docs = [entry for entry in scored_docs if entry[0] and entry[1]]
+    elif any(entry[1] for entry in scored_docs):
+        scored_docs = [entry for entry in scored_docs if entry[1]]
+    scored_docs.sort(key=lambda entry: (not entry[0], not entry[1], entry[2]))
+    return [entry[3] for entry in scored_docs]
+
+
+def _cache_get(provider: str, query_key: str) -> list[dict] | None:
+    try:
+        if not _QUOTA_DB.exists():
+            return None
+        with closing(sqlite3.connect(_QUOTA_DB, timeout=3)) as connection:
+            connection.execute("""CREATE TABLE IF NOT EXISTS search_cache (
+                provider TEXT NOT NULL, query_key TEXT NOT NULL,
+                payload TEXT NOT NULL, cached_at INTEGER NOT NULL,
+                PRIMARY KEY (provider, query_key)
+            )""")
+            row = connection.execute(
+                "SELECT payload, cached_at FROM search_cache WHERE provider = ? AND query_key = ?",
+                (provider, query_key),
+            ).fetchone()
+        if not row:
+            return None
+        payload_text, cached_at = row
+        if (time.time() - int(cached_at)) > _CACHE_TTL_SECONDS:
+            return None
+        parsed = json.loads(payload_text)
+        if isinstance(parsed, list) and parsed:
+            return parsed
+        return None
+    except (OSError, sqlite3.Error, ValueError, TypeError):
+        return None
+
+
+def _cache_put(provider: str, query_key: str, documents: list[dict]) -> None:
+    if not documents:
+        return
+    try:
+        _QUOTA_DB.parent.mkdir(parents=True, exist_ok=True)
+        payload_text = json.dumps(documents, ensure_ascii=False)
+        now_ts = int(time.time())
+        with closing(sqlite3.connect(_QUOTA_DB, timeout=3)) as connection, connection:
+            connection.execute("""CREATE TABLE IF NOT EXISTS search_cache (
+                provider TEXT NOT NULL, query_key TEXT NOT NULL,
+                payload TEXT NOT NULL, cached_at INTEGER NOT NULL,
+                PRIMARY KEY (provider, query_key)
+            )""")
+            connection.execute(
+                """INSERT INTO search_cache (provider, query_key, payload, cached_at)
+                   VALUES (?, ?, ?, ?)
+                   ON CONFLICT (provider, query_key) DO UPDATE SET
+                   payload = excluded.payload, cached_at = excluded.cached_at""",
+                (provider, query_key, payload_text, now_ts),
+            )
+    except (OSError, sqlite3.Error, ValueError, TypeError):
+        return
+
+
+def _gazette_cache_get(code_key: str) -> tuple[str, str, str] | None:
+    try:
+        if not _QUOTA_DB.exists():
+            return None
+        with closing(sqlite3.connect(_QUOTA_DB, timeout=3)) as connection:
+            connection.execute("""CREATE TABLE IF NOT EXISTS gazette_cache (
+                code_key TEXT PRIMARY KEY,
+                url TEXT NOT NULL, title TEXT NOT NULL,
+                content TEXT NOT NULL, cached_at INTEGER NOT NULL
+            )""")
+            row = connection.execute(
+                "SELECT url, title, content, cached_at FROM gazette_cache WHERE code_key = ?",
+                (code_key,),
+            ).fetchone()
+        if not row:
+            return None
+        url, title, content, cached_at = row
+        if (time.time() - int(cached_at)) > _CACHE_TTL_SECONDS:
+            return None
+        if isinstance(url, str) and url and isinstance(content, str) and content:
+            return url, str(title or ""), content
+        return None
+    except (OSError, sqlite3.Error, ValueError, TypeError):
+        return None
+
+
+def _gazette_cache_put(code_key: str, url: str, title: str, content: str) -> None:
+    if not url or not content:
+        return
+    try:
+        _QUOTA_DB.parent.mkdir(parents=True, exist_ok=True)
+        now_ts = int(time.time())
+        with closing(sqlite3.connect(_QUOTA_DB, timeout=3)) as connection, connection:
+            connection.execute("""CREATE TABLE IF NOT EXISTS gazette_cache (
+                code_key TEXT PRIMARY KEY,
+                url TEXT NOT NULL, title TEXT NOT NULL,
+                content TEXT NOT NULL, cached_at INTEGER NOT NULL
+            )""")
+            connection.execute(
+                """INSERT INTO gazette_cache (code_key, url, title, content, cached_at)
+                   VALUES (?, ?, ?, ?, ?)
+                   ON CONFLICT (code_key) DO UPDATE SET
+                   url = excluded.url, title = excluded.title,
+                   content = excluded.content, cached_at = excluded.cached_at""",
+                (code_key, url, title, content, now_ts),
+            )
+    except (OSError, sqlite3.Error, ValueError, TypeError):
+        return
 
 
 def search_provider(provider: str, query: str) -> dict:
@@ -488,6 +626,10 @@ def search_provider(provider: str, query: str) -> dict:
     key = provider_key(provider)
     if not key:
         return {**outcome, "status": "not_configured"}
+    cache_key = query.casefold()
+    cached = _cache_get(provider, cache_key)
+    if cached:
+        return {**outcome, "documents": cached, "status": "ok"}
     try:
         if not _reserve_request(provider):
             return {**outcome, "status": "monthly_limit"}
@@ -506,6 +648,7 @@ def search_provider(provider: str, query: str) -> dict:
         return {**outcome, "status": "provider_error"}
     outcome["documents"] = _documents(provider, rows, query)
     if outcome["documents"]:
+        _cache_put(provider, cache_key, outcome["documents"])
         return {**outcome, "status": "ok"}
     return {**outcome, "status": "no_documents"}
 
@@ -544,51 +687,112 @@ def _gazette_page_text(page) -> str:
     return "\n".join(lines)
 
 
-def _gazette_articles(code: str, articles: set[str]) -> tuple[list[dict], str]:
-    """Fetch the exact numbered original from the official gazette's public search."""
+def _gazette_code_key(text: str) -> str:
+    return _clean_text(text, 100).upper().replace(" ", "").replace("Đ", "D")
+
+
+def _gazette_query_variants(code: str) -> list[str]:
+    variants = [code]
+    for src, dst in (("/ND-", "/NĐ-"), ("/QD-", "/QĐ-"), ("/NĐ-", "/ND-"), ("/QĐ-", "/QD-")):
+        if src in code:
+            cand = code.replace(src, dst)
+            if cand not in variants:
+                variants.append(cand)
+    return variants
+
+
+def _fetch_gazette_pdf(code: str) -> tuple[str, str, str, str]:
+    """Fetch and cache the exact numbered official PDF from Công Báo Chính Phủ."""
     import pymupdf
 
+    code_key = "v2:" + _gazette_code_key(code)
+    exact_key = _gazette_code_key(code)
+    cached = _gazette_cache_get(code_key)
+    if cached is not None:
+        return cached[0], cached[1], cached[2], "ok"
+
     opener = build_opener(_NoRedirects())
-    request = Request(_GAZETTE_SEARCH, headers={
-        "Accept": "application/json", "Content-Type": "application/json", "Origin": _GAZETTE_ORIGIN,
-    }, data=json.dumps({
-        "filters": {}, "page": 1, "page_size": 4, "query": code,
-    }).encode("utf-8"))
+    matched_rows = []
     try:
-        with opener.open(request, timeout=5) as response:
-            payload = json.loads(response.read(1_000_000))
-        if not isinstance(payload, dict) or not isinstance(payload.get("data"), list):
-            return [], "provider_error"
-        rows = payload["data"]
-        rows = [row for row in rows[:4] if isinstance(row, dict)
-                and _clean_text(row.get("so_ky_hieu"), 100).upper().replace(" ", "") == code]
-        if len(rows) != 1:
-            return [], "no_documents"
-        row = rows[0]
+        for variant in _gazette_query_variants(code):
+            request = Request(_GAZETTE_SEARCH, headers={
+                "Accept": "application/json", "Content-Type": "application/json", "Origin": _GAZETTE_ORIGIN,
+            }, data=json.dumps({
+                "filters": {}, "page": 1, "page_size": 4, "query": variant,
+            }).encode("utf-8"))
+            with opener.open(request, timeout=5) as response:
+                payload = json.loads(response.read(1_000_000))
+            if not isinstance(payload, dict) or not isinstance(payload.get("data"), list):
+                return "", "", "", "provider_error"
+            rows = payload["data"]
+            matched_rows = [
+                row for row in rows[:4]
+                if isinstance(row, dict) and _gazette_code_key(row.get("so_ky_hieu")) == exact_key
+            ]
+            if len(matched_rows) == 1:
+                break
+        if len(matched_rows) != 1:
+            return "", "", "", "no_documents"
+        row = matched_rows[0]
         files = row.get("danh_sach_tep_van_ban")
         if not isinstance(files, list):
-            return [], "no_documents"
-        urls = [_gazette_pdf_url(file.get("duong_dan"), row.get("id_van_ban"))
-                for file in files[:6] if isinstance(file, dict) and file.get("file_extension") == "pdf"]
-        url = next((url for url in urls if url), "")
-        if not url:
-            return [], "no_documents"
+            return "", "", "", "no_documents"
+        raw_urls = [
+            _gazette_pdf_url(file.get("duong_dan"), row.get("id_van_ban"))
+            for file in files[:6]
+            if isinstance(file, dict) and file.get("file_extension") == "pdf"
+        ]
+        valid_urls = list(dict.fromkeys(u for u in raw_urls if u))
+        if not valid_urls:
+            return "", "", "", "no_documents"
+        url = valid_urls[0]
         with opener.open(Request(url, headers={"Accept": "application/pdf"}), timeout=6) as response:
             data = response.read(_GAZETTE_PDF_LIMIT + 1)
         if len(data) > _GAZETTE_PDF_LIMIT or not data.startswith(b"%PDF-"):
-            return [], "invalid_pdf"
+            return "", "", "", "invalid_pdf"
+        content_parts = []
+        total_pages = 0
+        total_bytes = len(data)
         with pymupdf.open(stream=data, filetype="pdf") as document:
-            if not 0 < len(document) <= 180 or document.needs_pass:
-                return [], "invalid_pdf"
-            content = "\n".join(_gazette_page_text(page) for page in document)
+            total_pages = len(document)
+            if not 0 < total_pages <= 180 or document.needs_pass:
+                return "", "", "", "invalid_pdf"
+            content_parts.append("\n".join(_gazette_page_text(page) for page in document))
+        for extra_url in valid_urls[1:2]:
+            if total_pages >= 180 or total_bytes >= _GAZETTE_PDF_LIMIT:
+                break
+            try:
+                with opener.open(Request(extra_url, headers={"Accept": "application/pdf"}), timeout=6) as response:
+                    extra_data = response.read(_GAZETTE_PDF_LIMIT + 1)
+                if len(extra_data) > _GAZETTE_PDF_LIMIT or not extra_data.startswith(b"%PDF-"):
+                    continue
+                total_bytes += len(extra_data)
+                with pymupdf.open(stream=extra_data, filetype="pdf") as doc2:
+                    pages2 = len(doc2)
+                    if not doc2.needs_pass and 0 < pages2 and (total_pages + pages2) <= 180:
+                        total_pages += pages2
+                        content_parts.append("\n".join(_gazette_page_text(page) for page in doc2))
+            except (HTTPError, OSError, ValueError, RuntimeError):
+                continue
+        content = "\n".join(content_parts)
     except HTTPError as error:
         error.close()
-        return [], f"http_{error.code}"
+        return "", "", "", f"http_{error.code}"
     except (OSError, ValueError, RuntimeError):
-        return [], "provider_error"
+        return "", "", "", "provider_error"
+    display_code = _clean_text(row.get("so_ky_hieu"), 100) or code
     title = " ".join(filter(None, (
-        _clean_text(row.get("loai_van_ban"), 40), code, _clean_text(row.get("trich_yeu"), 240),
+        _clean_text(row.get("loai_van_ban"), 40), display_code, _clean_text(row.get("trich_yeu"), 240),
     )))
+    _gazette_cache_put(code_key, url, title, content)
+    return url, title, content, "ok"
+
+
+def _gazette_articles(code: str, articles: set[str]) -> tuple[list[dict], str]:
+    """Fetch the exact numbered original from the official gazette's public search."""
+    url, title, content, status = _fetch_gazette_pdf(code)
+    if status != "ok":
+        return [], status
     scan = get_indirect_injection_guardrail().scan_text
     documents = [{
         "chunk_id": "congbao-" + sha256(f"{url}\n{article}\n{passage}".encode("utf-8")).hexdigest()[:24],
@@ -604,6 +808,151 @@ def _gazette_articles(code: str, articles: set[str]) -> tuple[list[dict], str]:
     return documents, "incomplete_article_evidence"
 
 
+def _all_article_passages(value: str, limit: int = 3500) -> list[tuple[int, str, str]]:
+    if not isinstance(value, str) or not value:
+        return []
+    clean = unescape(value).replace("**", "")
+    headings = _find_article_headings(clean)
+    by_article = {}
+    for index, (start_pos, article_num) in enumerate(headings):
+        article = "dieu " + article_num.casefold()
+        if index + 1 < len(headings):
+            end = headings[index + 1][0]
+        else:
+            end = len(clean)
+        fragment = clean[start_pos:end].strip().lstrip("# ")
+        if len(fragment.splitlines()) < 2 or len(fragment) < 100:
+            continue
+        bounded = "\n".join(line.strip() for line in fragment.splitlines() if line.strip())[:limit]
+        prev = by_article.get(article)
+        if prev is None or len(bounded) > len(prev[1]):
+            by_article[article] = (index, bounded)
+    items = [(order_idx, art, text) for art, (order_idx, text) in by_article.items()]
+    items.sort(key=lambda entry: entry[0])
+    return items
+
+
+def _gazette_general(code: str, query: str) -> tuple[list[dict], str]:
+    """Fetch official gazette scope articles + top heading/bigram matches for substantive duties."""
+    url, title, content, status = _fetch_gazette_pdf(code)
+    if status != "ok":
+        return [], status
+    all_passages = _all_article_passages(content, limit=3500)
+    chosen = []
+    chosen_articles = set()
+    if all_passages:
+        dieu1_text = ""
+        for _, art, text in all_passages:
+            if art == "dieu 1":
+                dieu1_text = text
+                chosen.append((art, text))
+                chosen_articles.add(art)
+                break
+        dieu1_has_subjects = "doi tuong ap dung" in search_key(dieu1_text)
+        for _, art, text in all_passages:
+            if art == "dieu 2" and art not in chosen_articles:
+                head2_key = search_key(text.splitlines()[0])
+                if "doi tuong ap dung" in head2_key or not dieu1_has_subjects:
+                    chosen_articles.add(art)
+                    if dieu1_text and chosen and (len(dieu1_text) + len(text) <= 2600):
+                        merged_open = (dieu1_text + "\n\n" + text)[:3500]
+                        chosen[0] = ("dieu 1", merged_open)
+                    else:
+                        chosen.append((art, text))
+                break
+
+        raw_q_tokens = [
+            tok for tok in search_key(query).split()
+            if len(tok) >= 2 and tok not in _GAZETTE_STOPWORDS
+        ]
+        query_terms = set(raw_q_tokens)
+        query_bigrams = []
+        for idx in range(len(raw_q_tokens) - 1):
+            bg = raw_q_tokens[idx] + " " + raw_q_tokens[idx + 1]
+            if bg not in query_bigrams:
+                query_bigrams.append(bg)
+
+        admin_skip_headings = (
+            "giai thich tu ngu",
+            "to chuc thuc hien",
+            "hieu luc thi hanh",
+            "trach nhiem thi hanh",
+            "chanh van phong",
+        )
+        scored_rest = []
+        for order_idx, art, text in all_passages:
+            if art in chosen_articles:
+                continue
+            head_raw = text.splitlines()[0]
+            head_key = search_key(head_raw)
+            if any(skip_cue in head_key for skip_cue in admin_skip_headings):
+                continue
+            head_padded = " " + head_key + " "
+            head_terms = set(head_key.split())
+            body_key = search_key(text[:2500])
+            body_padded = " " + body_key + " "
+            body_terms = set(body_key.split())
+
+            score = 0
+            score += 3 * len(query_terms.intersection(head_terms))
+            score += len(query_terms.intersection(body_terms))
+            for bg in query_bigrams:
+                bg_pad = " " + bg + " "
+                if bg_pad in head_padded:
+                    score += 6
+                elif bg_pad in body_padded:
+                    score += 2
+            scored_rest.append((score, order_idx, art, text))
+        scored_rest.sort(key=lambda entry: (-entry[0], entry[1]))
+        for score, _, art, text in scored_rest:
+            if len(chosen) >= 4:
+                break
+            if score > 0:
+                chosen.append((art, text))
+                chosen_articles.add(art)
+        if len(chosen) < 2:
+            for fallback_art in ("dieu 2", "dieu 3", "dieu 4"):
+                if len(chosen) >= 4:
+                    break
+                for _, art, text in all_passages:
+                    if art == fallback_art and art not in chosen_articles:
+                        chosen.append((art, text))
+                        chosen_articles.add(art)
+                        break
+    else:
+        excerpt = content[:3500].strip()
+        if len(excerpt) >= 40:
+            chosen.append(("", excerpt))
+    scan = get_indirect_injection_guardrail().scan_text
+    documents = []
+    for article, passage in chosen:
+        if len(passage) < 40 or not scan(title + "\n" + passage)["is_safe"]:
+            continue
+        if article:
+            evidence_kind = "article_body"
+        else:
+            evidence_kind = "gazette_excerpt"
+        biz_meta = {
+            "document_name": title,
+            "source_url": url,
+            "category": "Công báo Chính phủ",
+            "legal_evidence_kind": evidence_kind,
+            "legal_version": "as_published",
+        }
+        if article:
+            biz_meta["legal_article"] = article
+        documents.append({
+            "chunk_id": "congbao-" + sha256(f"{url}\n{article}\n{passage}".encode("utf-8")).hexdigest()[:24],
+            "source": url,
+            "content": passage,
+            "chunk_type": "text",
+            "business_metadata": biz_meta,
+        })
+    if documents:
+        return documents, "ok"
+    return [], "no_documents"
+
+
 def _select_legal_evidence(pool: list, articles: set[str]) -> tuple[list, set[str]]:
     remaining = pool.copy()
     uncovered = articles.copy()
@@ -616,6 +965,27 @@ def _select_legal_evidence(pool: list, articles: set[str]) -> tuple[list, set[st
         uncovered -= item[1]
         selected.append(item)
     return selected, uncovered
+
+
+def _query_needs_scope_articles(query: str) -> bool:
+    folded = " " + search_key(query) + " "
+    return " pham vi dieu chinh " in folded or " doi tuong ap dung " in folded
+
+
+def _selected_lacks_scope_articles(selected: list) -> bool:
+    for entry in selected:
+        doc = entry[0]
+        meta = doc.get("business_metadata") or {}
+        if meta.get("legal_evidence_kind") == "article_body":
+            return False
+        folded = " " + search_key(str(doc.get("content") or "")) + " "
+        if (
+            " pham vi dieu chinh " in folded
+            or " doi tuong ap dung " in folded
+            or " dieu 1 " in folded
+        ):
+            return False
+    return True
 
 
 def search_legal_web(query: str, as_of=None) -> dict:
@@ -660,6 +1030,24 @@ def search_legal_web(query: str, as_of=None) -> dict:
             article = doc["business_metadata"]["legal_article"]
             pool.append((doc, {article}, {article}, "congbao"))
         selected, uncovered = _select_legal_evidence(pool, articles)
+    elif (
+        not articles
+        and len(codes) == 1
+        and _query_is_public_legal(cleaned_query)
+        and (
+            not selected
+            or (_query_needs_scope_articles(cleaned_query) and _selected_lacks_scope_articles(selected))
+        )
+    ):
+        documents, status = _gazette_general(next(iter(codes)), cleaned_query)
+        attempts.append({"provider": "congbao", "status": status})
+        if documents:
+            gazette_pool = [(doc, set(), set(), "congbao") for doc in documents]
+            if selected:
+                pool = gazette_pool + pool
+            else:
+                pool.extend(gazette_pool)
+            selected, uncovered = _select_legal_evidence(pool, articles)
     if selected:
         providers_used = list(dict.fromkeys(item[3] for item in selected))
         result_status = "ok"

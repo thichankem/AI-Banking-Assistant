@@ -317,6 +317,15 @@ def _repair_minor_json(text: str) -> str:
     return "".join(out)
 
 
+def _non_retryable(error: Exception) -> Exception:
+    """Mark a contract/schema validation error non-retryable without changing its exception type."""
+    try:
+        setattr(error, "retryable", False)
+    except AttributeError:
+        pass
+    return error
+
+
 def _parse(text: str) -> dict:
     text = text.strip()
     while "</think>" in text:
@@ -402,8 +411,8 @@ def _parse(text: str) -> dict:
             pass
 
     if last_error is not None:
-        raise last_error
-    raise ValueError("No valid JSON content found")
+        raise _non_retryable(last_error)
+    raise _non_retryable(ValueError("No valid JSON content found"))
 
 
 class StructuredModel:
@@ -424,10 +433,10 @@ class StructuredModel:
             choice = response.choices[0]
             try:
                 result = _parse(choice.message.content)
-            except ValueError:
+            except ValueError as err:
                 if getattr(choice, "finish_reason", None) == "length":
-                    raise ValueError("Structured response reached the token budget") from None
-                raise
+                    raise _non_retryable(ValueError("Structured response reached the token budget")) from None
+                raise _non_retryable(err)
             if isinstance(result.get("kind"), str):
                 fields = SCHEMAS.get(result["kind"], {}).get("properties")
             else:
@@ -459,9 +468,9 @@ class StructuredModel:
                     if error is not None:
                         path = ".".join(str(part) for part in error.path)
                         issues.append(str(error.validator) + ":" + path)
-                raise ValueError("Model output does not match the response schema (" + ",".join(issues[:2]) + ")")
+                raise _non_retryable(ValueError("Model output does not match the response schema (" + ",".join(issues[:2]) + ")"))
             if len(json.dumps(result, ensure_ascii=False)) > _MAX_STRUCTURED_RESPONSE_CHARS:
-                raise ValueError("Structured response is too large")
+                raise _non_retryable(ValueError("Structured response is too large"))
             parsed.clear()
             parsed.update(result)
 

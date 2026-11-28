@@ -13,13 +13,17 @@ DESIGN PRINCIPLES (GEMINI.md & AGENTS.md):
 4. NO __INIT__.PY: Direct module imports.
 """
 
+import atexit
 import hashlib
 import os
 import json
 import sqlite3
+import threading
 import urllib.request
 import math
 from pathlib import Path
+
+import httpx
 from agent_banking.chunking.universal.enrichment.contextual_enricher import strip_ui_noise_for_context
 from agent_banking.core.environment import ROOT_DIR
 from agent_banking.core.llm_rag_cache import call_rag_llm_json, rag_llm_available
@@ -35,6 +39,54 @@ _CORPORATE_QUERY_CUES = (
     " standby ", " bao lanh ", " chi ho luong ", " lc ", " l c ",
     " hop dong ngoai thuong ",
 )
+
+
+_RERANK_HTTP_LOCK = threading.Lock()
+_RERANK_HTTP_CLIENT = None
+
+
+def _get_rerank_http_client() -> httpx.Client:
+    global _RERANK_HTTP_CLIENT
+    with _RERANK_HTTP_LOCK:
+        if _RERANK_HTTP_CLIENT is None:
+            _RERANK_HTTP_CLIENT = httpx.Client(
+                limits=httpx.Limits(max_connections=16, max_keepalive_connections=8, keepalive_expiry=60.0),
+            )
+        return _RERANK_HTTP_CLIENT
+
+
+def _reset_rerank_http_client() -> None:
+    global _RERANK_HTTP_CLIENT
+    with _RERANK_HTTP_LOCK:
+        client = _RERANK_HTTP_CLIENT
+        _RERANK_HTTP_CLIENT = None
+    if client is not None:
+        try:
+            client.close()
+        except Exception:
+            pass
+
+
+atexit.register(_reset_rerank_http_client)
+
+
+def _post_rerank_json(url: str, data: bytes, headers: dict, timeout: float) -> dict:
+    if getattr(urllib.request.urlopen, "__module__", "") != "urllib.request":
+        req = urllib.request.Request(url, data=data, headers=headers)
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            resp_status = getattr(resp, "status", 200)
+            if resp_status != 200 and isinstance(resp_status, int):
+                raise ValueError("Reranker HTTP status error")
+            return json.loads(resp.read().decode("utf-8"))
+    client = _get_rerank_http_client()
+    try:
+        resp = client.post(url, content=data, headers=headers, timeout=timeout)
+    except (httpx.NetworkError, httpx.TimeoutException, OSError):
+        _reset_rerank_http_client()
+        raise
+    if resp.status_code != 200:
+        raise ValueError("Reranker HTTP status error")
+    return resp.json()
 
 
 class BankingReranker:
@@ -1039,32 +1091,27 @@ class BankingReranker:
                     "top_n": len(batch_docs)
                 }
                 data = json.dumps(payload).encode("utf-8")
-                req = urllib.request.Request(candidate.url, data=data, headers=headers)
-                with urllib.request.urlopen(req, timeout=candidate.timeout) as resp:
-                    resp_status = getattr(resp, "status", 200)
-                    if resp_status != 200 and isinstance(resp_status, int):
-                        raise ValueError("Reranker HTTP status error")
-                    resp_data = json.loads(resp.read().decode("utf-8"))
-                    sub_results = resp_data.get("results", [])
-                    if not isinstance(sub_results, list) or not sub_results:
-                        raise ValueError("Empty reranker response")
-                    seen_sub = set()
-                    for result in sub_results:
-                        index = result.get("index")
-                        score = result.get("relevance_score")
-                        if type(index) is not int or index in seen_sub or not 0 <= index < len(batch_docs):
-                            raise ValueError("Invalid reranker index")
-                        if not isinstance(score, (int, float)) or not math.isfinite(score):
-                            raise ValueError("Invalid reranker score")
-                        seen_sub.add(index)
-                        orig_idx = batch_orig_indices[index]
-                        api_results.append({
-                            "index": orig_idx,
-                            "relevance_score": float(score)
-                        })
-                        to_cache.append((doc_hashes[orig_idx], float(score)))
-                    if len(seen_sub) != len(batch_docs):
-                        raise ValueError("Incomplete reranker response")
+                resp_data = _post_rerank_json(candidate.url, data, headers, candidate.timeout)
+                sub_results = resp_data.get("results", [])
+                if not isinstance(sub_results, list) or not sub_results:
+                    raise ValueError("Empty reranker response")
+                seen_sub = set()
+                for result in sub_results:
+                    index = result.get("index")
+                    score = result.get("relevance_score")
+                    if type(index) is not int or index in seen_sub or not 0 <= index < len(batch_docs):
+                        raise ValueError("Invalid reranker index")
+                    if not isinstance(score, (int, float)) or not math.isfinite(score):
+                        raise ValueError("Invalid reranker score")
+                    seen_sub.add(index)
+                    orig_idx = batch_orig_indices[index]
+                    api_results.append({
+                        "index": orig_idx,
+                        "relevance_score": float(score)
+                    })
+                    to_cache.append((doc_hashes[orig_idx], float(score)))
+                if len(seen_sub) != len(batch_docs):
+                    raise ValueError("Incomplete reranker response")
             if to_cache:
                 self._save_cached_scores_batch(to_cache)
 
