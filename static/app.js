@@ -71,6 +71,8 @@ document.addEventListener("DOMContentLoaded", () => {
     const imageUploadInput = document.getElementById("imageUploadInput");
     const attachImageBtn = document.getElementById("attachImageBtn");
     const voiceInputBtn = document.getElementById("voiceInputBtn");
+    const stopStreamBtn = document.getElementById("stopStreamBtn");
+    let activeStreamAbortController = null;
 
     function newSessionId() {
         return Array.from(window.crypto.getRandomValues(new Uint32Array(4)), value => value.toString(16).padStart(8, "0")).join("");
@@ -259,16 +261,67 @@ document.addEventListener("DOMContentLoaded", () => {
         return safe;
     }
 
+    function isOrderedListLine(trimmed) {
+        if (!trimmed) {
+            return false;
+        }
+        let digitCount = 0;
+        while (digitCount < trimmed.length && digitCount < 3) {
+            const ch = trimmed.charAt(digitCount);
+            if (ch < "0" || ch > "9") {
+                break;
+            }
+            digitCount += 1;
+        }
+        if (digitCount === 0 || digitCount + 1 >= trimmed.length) {
+            return false;
+        }
+        return trimmed.charAt(digitCount) === "." && trimmed.charAt(digitCount + 1) === " ";
+    }
+
+    function stripOrderedListPrefix(trimmed) {
+        const dotIdx = trimmed.indexOf(". ");
+        if (dotIdx > 0) {
+            return trimmed.substring(dotIdx + 2);
+        }
+        return trimmed;
+    }
+
     // Parse Markdown (0% Regex, Zero Ternary)
-    function parseMarkdown(text, citationByIndex = null) {
+    function parseMarkdown(text, citationByIndex = null, options = null) {
         if (!text) {
             return "";
         }
+        const hideMermaidBlocks = Boolean(options && options.hideMermaidBlocks);
         const lines = text.split("\n");
         let htmlParts = [];
-        let inList = false;
+        let listTag = "";
         let inTable = false;
         let tableRows = [];
+        let inCodeFence = false;
+        let codeLang = "";
+        let codeLines = [];
+
+        function closeActiveList() {
+            if (listTag === "ul") {
+                htmlParts.push("</ul>");
+            } else if (listTag === "ol") {
+                htmlParts.push("</ol>");
+            }
+            listTag = "";
+        }
+
+        function flushCodeFence() {
+            if (!inCodeFence) {
+                return;
+            }
+            if (!(hideMermaidBlocks && codeLang === "mermaid")) {
+                htmlParts.push('<pre class="md-code-block"><code>' + escapeHtml(codeLines.join("\n")) + "</code></pre>");
+            }
+            inCodeFence = false;
+            codeLang = "";
+            codeLines = [];
+        }
 
         function flushTable() {
             if (!inTable) {
@@ -309,11 +362,27 @@ document.addEventListener("DOMContentLoaded", () => {
             let line = lines[i];
             let trimmed = line.trim();
 
-            if (trimmed.startsWith("|") && trimmed.endsWith("|")) {
-                if (inList) {
-                    htmlParts.push("</ul>");
-                    inList = false;
+            if (trimmed.startsWith("```")) {
+                if (inCodeFence) {
+                    flushCodeFence();
+                } else {
+                    if (inTable) {
+                        flushTable();
+                    }
+                    closeActiveList();
+                    inCodeFence = true;
+                    codeLang = trimmed.substring(3).trim().toLowerCase();
+                    codeLines = [];
                 }
+                continue;
+            }
+            if (inCodeFence) {
+                codeLines.push(line);
+                continue;
+            }
+
+            if (trimmed.startsWith("|") && trimmed.endsWith("|")) {
+                closeActiveList();
                 let rawCells = trimmed.substring(1, trimmed.length - 1).split("|");
                 let cells = [];
                 for (let cell of rawCells) {
@@ -328,47 +397,57 @@ document.addEventListener("DOMContentLoaded", () => {
                 }
             }
 
+            if (trimmed === "") {
+                continue;
+            }
+
+            if (trimmed === "---" || trimmed === "***") {
+                closeActiveList();
+                htmlParts.push('<hr class="md-divider">');
+                continue;
+            }
+
+            if (trimmed.startsWith("#### ")) {
+                closeActiveList();
+                htmlParts.push("<h5>" + renderInlineFormatting(trimmed.substring(5), citationByIndex) + "</h5>");
+                continue;
+            }
             if (trimmed.startsWith("### ")) {
-                if (inList) {
-                    htmlParts.push("</ul>");
-                    inList = false;
-                }
+                closeActiveList();
                 htmlParts.push("<h4>" + renderInlineFormatting(trimmed.substring(4), citationByIndex) + "</h4>");
                 continue;
             }
             if (trimmed.startsWith("## ")) {
-                if (inList) {
-                    htmlParts.push("</ul>");
-                    inList = false;
-                }
+                closeActiveList();
                 htmlParts.push("<h3>" + renderInlineFormatting(trimmed.substring(3), citationByIndex) + "</h3>");
                 continue;
             }
 
             if (trimmed.startsWith("- ") || trimmed.startsWith("* ")) {
-                if (!inList) {
+                if (listTag !== "ul") {
+                    closeActiveList();
                     htmlParts.push("<ul>");
-                    inList = true;
+                    listTag = "ul";
                 }
                 htmlParts.push("<li>" + renderInlineFormatting(trimmed.substring(2), citationByIndex) + "</li>");
                 continue;
-            } else {
-                if (inList) {
-                    htmlParts.push("</ul>");
-                    inList = false;
-                }
             }
-
-            if (trimmed === "") {
+            if (isOrderedListLine(trimmed)) {
+                if (listTag !== "ol") {
+                    closeActiveList();
+                    htmlParts.push("<ol>");
+                    listTag = "ol";
+                }
+                htmlParts.push("<li>" + renderInlineFormatting(stripOrderedListPrefix(trimmed), citationByIndex) + "</li>");
                 continue;
             }
+            closeActiveList();
 
             htmlParts.push("<p>" + renderInlineFormatting(trimmed, citationByIndex) + "</p>");
         }
 
-        if (inList) {
-            htmlParts.push("</ul>");
-        }
+        flushCodeFence();
+        closeActiveList();
         if (inTable) {
             flushTable();
         }
@@ -3852,7 +3931,8 @@ document.addEventListener("DOMContentLoaded", () => {
 
             const bubbleEl = document.createElement("div");
             bubbleEl.className = "bubble";
-            bubbleEl.innerHTML = parseMarkdown(content, citationByIndex);
+            const hideMermaid = Boolean(meta && meta.visualization && meta.visualization.engine === "mermaid");
+            bubbleEl.innerHTML = parseMarkdown(content, citationByIndex, { hideMermaidBlocks: hideMermaid });
 
             if (meta?.audit_status === "PASS") appendVisualization(bubbleEl, meta.visualization);
 
@@ -4356,21 +4436,110 @@ document.addEventListener("DOMContentLoaded", () => {
         return false;
     }
 
-    function createStreamingBubbleElement(initialText = "Đang kết nối agent...") {
+    function formatLiveStepLabel(eventData) {
+        if (!eventData) {
+            return "Đang xử lý yêu cầu...";
+        }
+        const action = eventData.action;
+        const node = String(eventData.node || "");
+        if (action && action.name) {
+            const name = String(action.name);
+            if (name === "search_banking_knowledge") {
+                return "Đang tra cứu tài liệu nội bộ A-Bank...";
+            }
+            if (name === "search_legal_web") {
+                return "Đang tra cứu văn bản pháp luật chính thức...";
+            }
+            if (name === "vision_ocr" || name === "cloud_vision_ocr") {
+                return "Đang phân tích hình ảnh đính kèm...";
+            }
+            if (name === "calculate_loan_amortization" || name === "calculate_savings_interest") {
+                return "Đang tính toán thông số tài chính...";
+            }
+            if (name === "check_biometric_compliance_qd2345") {
+                return "Đang đối chiếu quy chuẩn QĐ 2345...";
+            }
+            if (name === "present_visualization") {
+                return "Đang dựng biểu đồ / bộ mô phỏng tương tác...";
+            }
+            if (name === "fact_checking_audit") {
+                return "Đang đối soát độ chính xác thông tin...";
+            }
+        }
+        if (node === "input_guardrail") {
+            return "Đang kiểm tra an toàn yêu cầu...";
+        }
+        if (node === "context_prepare") {
+            return "Đang phân tích ngữ cảnh câu hỏi...";
+        }
+        if (node === "deep_decide") {
+            return "Đang lập kế hoạch tra cứu & trả lời...";
+        }
+        if (node === "answer_review") {
+            return "Đang kiểm duyệt tính chính xác & trích dẫn...";
+        }
+        if (node === "output_guardrail") {
+            return "Đang hoàn thiện câu trả lời...";
+        }
+        if (node === "vision_ocr") {
+            return "Đang phân tích hình ảnh đính kèm...";
+        }
+        if (eventData.description) {
+            return String(eventData.description);
+        }
+        return "Đang xử lý yêu cầu...";
+    }
+
+    function createStreamingBubbleElement(initialText = "Đang kết nối trợ lý...") {
         const botMsgDiv = document.createElement("div");
         botMsgDiv.className = "message bot-message";
         const bubbleEl = document.createElement("div");
         bubbleEl.className = "bubble";
-        const statusSpan = document.createElement("span");
-        statusSpan.style.color = "#94a3b8";
-        statusSpan.style.fontStyle = "italic";
-        statusSpan.textContent = initialText;
-        bubbleEl.appendChild(statusSpan);
+
+        const statusBox = document.createElement("div");
+        statusBox.className = "stream-status-box";
+        const statusTop = document.createElement("div");
+        statusTop.className = "stream-status-top";
+        const statusTextEl = document.createElement("span");
+        statusTextEl.className = "stream-status-text";
+        statusTextEl.textContent = initialText;
+        const elapsedEl = document.createElement("span");
+        elapsedEl.className = "stream-elapsed";
+        elapsedEl.textContent = "0.0s";
+        statusTop.append(statusTextEl, elapsedEl);
+
+        const progressEl = document.createElement("progress");
+        progressEl.className = "stream-progress-bar";
+        progressEl.setAttribute("aria-label", "Tiến trình xử lý");
+
+        statusBox.append(statusTop, progressEl);
+        bubbleEl.appendChild(statusBox);
         botMsgDiv.appendChild(bubbleEl);
-        return { botMsgDiv, streamingBubble: bubbleEl };
+
+        const startedPerf = performance.now();
+        let timerId = window.setInterval(() => {
+            const elapsedSec = (performance.now() - startedPerf) / 1000.0;
+            elapsedEl.textContent = elapsedSec.toFixed(1) + "s";
+        }, 200);
+
+        function stopStreamTimer() {
+            if (timerId !== null) {
+                window.clearInterval(timerId);
+                timerId = null;
+            }
+        }
+
+        function updateStreamStatus(text) {
+            if (!statusBox.isConnected || !text) {
+                return;
+            }
+            statusTextEl.textContent = String(text);
+        }
+
+        return { botMsgDiv, streamingBubble: bubbleEl, updateStreamStatus, stopStreamTimer };
     }
 
-    async function consumeAgentSseResponse(response, streamingBubble, onProgressOrToken = null) {
+    async function consumeAgentSseResponse(response, streamingBubble, onProgressOrToken = null, updateStreamStatus = null) {
         const reader = response.body.getReader();
         const decoder = new TextDecoder("utf-8");
         let buffer = "";
@@ -4400,6 +4569,9 @@ document.addEventListener("DOMContentLoaded", () => {
                     if (eventType === "node_progress") {
                         if (onProgressOrToken) {
                             onProgressOrToken(eventType, eventData);
+                        }
+                        if (updateStreamStatus && !accumulatedText) {
+                            updateStreamStatus(formatLiveStepLabel(eventData));
                         }
                         if (eventData.trace_id) {
                             dagUiState.latestTraceId = String(eventData.trace_id);
@@ -4579,8 +4751,10 @@ document.addEventListener("DOMContentLoaded", () => {
                         if (!userBubbleCommitted && (evtType === "node_progress" || evtType === "token")) {
                             commitUserSelectionToChat();
                         }
-                    }
+                    },
+                    streamBubbleRefs.updateStreamStatus
                 );
+                streamBubbleRefs.stopStreamTimer();
 
                 if (streamBubbleRefs && streamBubbleRefs.botMsgDiv.parentNode) {
                     streamBubbleRefs.botMsgDiv.remove();
@@ -5107,11 +5281,15 @@ document.addEventListener("DOMContentLoaded", () => {
         }
 
         // Tạo bubble tạm thời để stream tokens vào
-        const { botMsgDiv, streamingBubble } = createStreamingBubbleElement("Đang kết nối agent...");
+        const { botMsgDiv, streamingBubble, updateStreamStatus, stopStreamTimer } = createStreamingBubbleElement("Đang kết nối trợ lý A-Bank...");
         chatMessages.appendChild(botMsgDiv);
         scrollToBottom();
 
         let streamStarted = false;
+        activeStreamAbortController = new AbortController();
+        if (stopStreamBtn) {
+            stopStreamBtn.hidden = false;
+        }
 
         try {
             const streamBody = {
@@ -5124,10 +5302,12 @@ document.addEventListener("DOMContentLoaded", () => {
             const response = await fetch("/api/agent/stream", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify(streamBody)
+                body: JSON.stringify(streamBody),
+                signal: activeStreamAbortController.signal
             });
 
             if (!response.ok || !response.body) {
+                stopStreamTimer();
                 botMsgDiv.remove();
                 if (!await recoverInteraction() && response.status < 500) {
                     await submitQueryFallback(cleanQuery, attachmentsPayload);
@@ -5141,8 +5321,11 @@ document.addEventListener("DOMContentLoaded", () => {
             streamStarted = true;
             const { finalDoneMeta, accumulatedText, activeStreamTraceId } = await consumeAgentSseResponse(
                 response,
-                streamingBubble
+                streamingBubble,
+                null,
+                updateStreamStatus
             );
+            stopStreamTimer();
 
             if (finalDoneMeta) {
                 botMsgDiv.remove();
@@ -5160,7 +5343,13 @@ document.addEventListener("DOMContentLoaded", () => {
             }
 
         } catch (err) {
+            stopStreamTimer();
             botMsgDiv.remove();
+            if (err && err.name === "AbortError") {
+                finishProgress("Đã dừng tạo phản hồi");
+                appendMessage("bot", "Đã dừng tạo phản hồi theo yêu cầu của Quý khách.");
+                return;
+            }
             if (await recoverInteraction()) {
                 return;
             }
@@ -5171,6 +5360,11 @@ document.addEventListener("DOMContentLoaded", () => {
                 await submitQueryFallback(cleanQuery, attachmentsPayload);
             }
         } finally {
+            stopStreamTimer();
+            activeStreamAbortController = null;
+            if (stopStreamBtn) {
+                stopStreamBtn.hidden = true;
+            }
             setBusy(false);
             userInput.focus();
             scrollToBottom();
@@ -5263,6 +5457,23 @@ document.addEventListener("DOMContentLoaded", () => {
             }, 180);
         });
     }
+
+    if (stopStreamBtn) {
+        stopStreamBtn.addEventListener("click", () => {
+            if (activeStreamAbortController) {
+                activeStreamAbortController.abort();
+            }
+        });
+    }
+
+    document.querySelectorAll(".welcome-starter-chip").forEach((chipBtn) => {
+        chipBtn.addEventListener("click", () => {
+            const promptText = chipBtn.getAttribute("data-prompt");
+            if (promptText && !busy && !pendingCard) {
+                submitQuery(promptText);
+            }
+        });
+    });
 
     initSidebarToggle();
     resetDagState(false);

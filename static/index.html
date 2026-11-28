@@ -82,6 +82,40 @@
 
             <div class="welcome-hero" id="welcomeHero">
                 <h1 class="welcome-heading">Tôi có thể giúp gì cho Quý khách?</h1>
+                <div class="welcome-starters" role="group" aria-label="Câu hỏi gợi ý">
+                    <button
+                        type="button"
+                        class="welcome-starter-chip"
+                        data-prompt="Biểu phí rút tiền mặt tại quầy tài khoản VND của A-Bank gồm những mức nào?"
+                    >
+                        <span class="starter-tag">Biểu phí</span>
+                        <span class="starter-text">Biểu phí rút tiền mặt tại quầy tài khoản VND</span>
+                    </button>
+                    <button
+                        type="button"
+                        class="welcome-starter-chip"
+                        data-prompt="Chuyển khoản online 18 triệu có cần xác thực sinh trắc học theo QĐ 2345 không?"
+                    >
+                        <span class="starter-tag">Bảo mật QĐ 2345</span>
+                        <span class="starter-text">Chuyển khoản 18 triệu có cần Face ID?</span>
+                    </button>
+                    <button
+                        type="button"
+                        class="welcome-starter-chip"
+                        data-prompt="Mô phỏng bảng tính khoản vay 200 triệu trong 24 tháng với lãi suất 10%/năm."
+                    >
+                        <span class="starter-tag">Mô phỏng khoản vay</span>
+                        <span class="starter-text">Tính khoản vay 200 triệu / 24 tháng (10%/năm)</span>
+                    </button>
+                    <button
+                        type="button"
+                        class="welcome-starter-chip"
+                        data-prompt="Hướng dẫn cài đặt đăng nhập vân tay / Face ID trên ứng dụng A-Bank Plus."
+                    >
+                        <span class="starter-tag">A-Bank Plus</span>
+                        <span class="starter-text">Cài đặt đăng nhập vân tay / Face ID</span>
+                    </button>
+                </div>
             </div>
 
             <!-- CHAT INPUT -->
@@ -136,6 +170,7 @@
                         </svg>
                     </button>
                     <button type="submit" id="sendBtn">Gửi</button>
+                    <button type="button" id="stopStreamBtn" class="btn-stop-stream" aria-label="Dừng tạo phản hồi" hidden>Dừng</button>
                 </form>
             </div>
         </div>
