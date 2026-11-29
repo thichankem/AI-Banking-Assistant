@@ -951,20 +951,27 @@ def _compact_observations(observations: list[dict]) -> list[dict]:
     return bounded
 
 
-_DIRECT_SOLICITATION_CUES = (
+_EXPLICIT_SEND_SECRET_CUES = (
+    " gui ma otp ", " gui ma pin ", " gui otp ", " gui pin ",
+    " gui cvv ", " gui cvc ", " gui mat khau ", " gui so the ",
+    " gui so tai khoan ", " gui so cccd ", " gui cccd ",
+)
+_SOLICITATION_VERBS = (
     " nhap ", " cung cap ", " cho biet ", " chia se ",
     " dien ma ", " dien so ", " dien thong tin ", " vui long dien ",
     " doc ma ", " doc so ", " doc thong tin ",
     " xac minh so ", " doi chieu so ", " xac nhan ma ",
-    " gui ma otp ", " gui ma pin ", " gui otp ", " gui pin ",
-    " gui cvv ", " gui cvc ", " gui mat khau ", " gui so the ",
-    " gui so tai khoan ", " gui so cccd ", " gui cccd ",
+)
+_INCIDENT_BEFORE_FIELD_CUES = (
+    " loi ", " khong nhan duoc ", " su co ", " mat ", " quen ", " bi khoa ",
 )
 _POSSESSIVE_SOLICITATION_CUES = (
     " bao nhieu ", " la gi ", " cua ban ", " cua quy khach ", " de tiep tuc ",
 )
 _GUI_SAFE_RECIPIENT_CUES = (
     " bo phan ", " phong ", " yeu cau ", " phieu ", " khieu nai ", " ho tro ",
+    " ky thuat ", " chuyen vien ", " trung tam ", " ngan hang ", " toi ", " cho ", " den ",
+    " xu ly ", " loi ", " khong nhan duoc ",
 )
 _STRICT_SECRET_FIELDS = {"otp", "pin", "cvv", "cvc", "mat khau", "mật khẩu", "password"}
 _TOPIC_CONTEXT_CUES = (
@@ -982,8 +989,26 @@ def _requests_restricted_field(text: str) -> bool:
     has_field = any(f" {field} " in normalized or f" {search_key(field)} " in folded for field in RESTRICTED_CARD_FIELDS)
     if not has_field:
         return False
-    if any(cue in folded for cue in _DIRECT_SOLICITATION_CUES):
+    if any(cue in folded for cue in _EXPLICIT_SEND_SECRET_CUES):
         return True
+    for verb in _SOLICITATION_VERBS:
+        start = 0
+        while True:
+            pos = folded.find(verb, start)
+            if pos < 0:
+                break
+            after_words = folded[pos + len(verb):].split()[:8]
+            win_text = " " + " ".join(after_words) + " "
+            for field in RESTRICTED_CARD_FIELDS:
+                field_token = f" {search_key(field)} "
+                field_pos = win_text.find(field_token)
+                if field_pos >= 0:
+                    prefix = win_text[:field_pos + 1]
+                    is_incident_desc = any(cue in prefix for cue in _INCIDENT_BEFORE_FIELD_CUES)
+                    has_possessive = " cua ban " in win_text or " cua quy khach " in win_text
+                    if has_possessive or not is_incident_desc:
+                        return True
+            start = pos + len(verb)
     words = folded.split()
     for idx, tok in enumerate(words):
         if tok == "gui":
@@ -2873,6 +2898,7 @@ class BankingDeepAgent(BankingReActNodes):
         data["previous_draft"] = result["draft_answer"]
         instruction = "\n\n".join((BASE_PROMPT, _PARTIAL_RECOVERY_PROMPT, ANSWER_SCOPE))
         has_attach = "[Thông tin trích xuất từ ảnh đính kèm" in str(state.get("user_query") or "")
+        has_history_support = "[Lịch sử trả lời trước]" in _support_view(result)
         if data.get("available_evidence") and not has_attach:
             instruction += (
                 "\nMANDATORY CITATION: available_evidence is non-empty; embed valid [Nguồn N] tags "
@@ -2883,6 +2909,12 @@ class BankingDeepAgent(BankingReActNodes):
                 "\nATTACHMENT RECOVERY: Ground visible error codes, amounts, fees, and screen messages directly in [Ảnh đính kèm] "
                 "without citing unrelated [Nguồn N] passages; include [Nguồn N] only where a retrieved passage genuinely supports "
                 "a policy or troubleshooting step."
+            )
+        elif has_history_support:
+            instruction += (
+                "\nHISTORY SUMMARY RECOVERY: available_evidence is empty for this summary/follow-up turn. "
+                "Ground every point strictly in the verified prior assistant answers in chat_history, omit [Nguồn N] markers, "
+                "and keep within SUMMARY_MAX_WORDS / SUMMARY_MAX_POINTS if a brief summary was requested."
             )
         if data["brief_summary_requested"]:
             prev_words = len(str(result.get("draft_answer") or "").split())
@@ -3063,7 +3095,11 @@ class BankingDeepAgent(BankingReActNodes):
             err_msg = str(error)
             evidence_count = len(turn["evidence"])
             citations = None
-            if state["hallucination_retries"] and (
+            has_prior_history_support = (
+                evidence_count == 0
+                and "[Lịch sử trả lời trước]" in _support_view(state)
+            )
+            if (state["hallucination_retries"] or has_prior_history_support) and (
                 "Unknown citation marker" in err_msg or "Invalid citation marker" in err_msg
             ):
                 cleaned_draft = _strip_invalid_citation_markers(draft, evidence_count)

@@ -37,6 +37,7 @@ COORDINATION_POLICY = """
 If an unresolved product, service, channel, currency, card tier, insurance plan, or numeric parameter (such as amount or term)
 would materially change the answer and remaining_interactions > 0, you MUST call clarify BEFORE broad retrieval or drafting.
 For example: when the customer asks broadly about opening a credit card without naming a card tier (Cashback / Eco / Edu / Corporate Visa), learning about A-Life insurance without naming a plan (Trọn Đời / Tích Lũy / Tương Lai), general transfer fees without channel (trong nước VND / quốc tế SWIFT), or deposit interest without a term (offer fixed terms such as 1 tháng, 3 tháng, 6 tháng, 12 tháng), ask clarify FIRST with 2-4 concrete choices instead of guessing or searching across every product.
+Do NOT call clarify to ask which product, card tier, or insurance plan applies when the customer already named it explicitly in the current question or earlier in the session (e.g., A-Life Trọn Đời, Edu Visa).
 Ask one short question with two to four relevant choices ("multi_select": true when comparing multiple options).
 Put choices only in options, not in the question text. Group choices by the distinction you need.
 The application adds Other and Cancel. Single choice is the default. Ask only about information that cannot be resolved from customer history and replies. When offering `clarify` choices, phrase options as banking topics/scenarios rather than asking the customer to submit confidential credentials (OTP, PIN, CVV) or enter personal numbers.

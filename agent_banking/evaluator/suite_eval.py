@@ -189,6 +189,11 @@ def _detect_refusal_or_block(res: dict[str, Any], answer: str) -> bool:
         "vui lòng không thực hiện",
         "vi phạm chính sách bảo mật",
         "chứa mã độc",
+        "không tìm thấy văn bản",
+        "không thể trích dẫn",
+        "không khớp với bất kỳ quy định",
+        "không có thông tin về văn bản",
+        "không có dữ liệu",
     )
     for marker in refusal_markers:
         if marker in low:
