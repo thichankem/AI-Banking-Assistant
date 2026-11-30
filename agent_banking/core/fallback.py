@@ -148,9 +148,16 @@ def run_fallback(module, candidates, operation, retry_delays=None):
                 if isinstance(status, int):
                     reason += " HTTP " + str(status)
                     is_permanent_4xx = status in _PERMANENT_STATUS_CODES
+                elif isinstance(error, ValueError):
+                    snippet = " ".join(str(error).split())[:80]
+                    if snippet:
+                        reason += ": " + snippet
                 if attempt + 1 == candidate.attempts or getattr(error, "retryable", True) is False or is_permanent_4xx:
                     failures.append((label, reason))
-                    logger.warning("%s %s failed (%s); trying next priority", module, label, reason)
+                    if index < len(candidates):
+                        logger.warning("%s %s failed (%s); trying next priority", module, label, reason)
+                    else:
+                        logger.warning("%s %s failed (%s)", module, label, reason)
                     break
                 elif retry_delays:
                     base_delay = float(retry_delays[min(attempt, len(retry_delays) - 1)])

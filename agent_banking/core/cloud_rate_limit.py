@@ -22,11 +22,24 @@ _MAX_RETRY_DELAY = float(_RATE_CFG["max_retry_delay_sec"])
 _ENDPOINT_SUFFIXES = tuple(_RATE_CFG["endpoint_suffixes"])
 _MESSAGES = get_core_messages("cloud_rate_limit", "core_messages.yaml", "CORE_RATE_LIMIT_MESSAGES")
 _INIT_LOCK = threading.Lock()
+_SLOT_LOCK = threading.Lock()
 _INITIALIZED_DBS: set[tuple[str, int]] = set()
 
 
 def _db_init_key(database: Path) -> tuple[str, int]:
     return (str(database.resolve()), os.getpid())
+
+
+def _reset_corrupted_db(database: Path) -> None:
+    with _INIT_LOCK:
+        _INITIALIZED_DBS.discard(_db_init_key(database))
+    for suffix in ("", "-wal", "-shm"):
+        target = Path(str(database) + suffix)
+        try:
+            if target.exists():
+                target.unlink()
+        except OSError:
+            pass
 
 
 def _ensure_db_initialized(database: Path) -> None:
@@ -36,17 +49,34 @@ def _ensure_db_initialized(database: Path) -> None:
     with _INIT_LOCK:
         if init_key in _INITIALIZED_DBS:
             return
-        connection = sqlite3.connect(database, timeout=_SQLITE_TIMEOUT)
-        try:
-            connection.execute("PRAGMA journal_mode=WAL;")
-            connection.execute("PRAGMA synchronous=NORMAL;")
-            connection.execute("PRAGMA busy_timeout=5000;")
-            connection.execute(
-                "CREATE TABLE IF NOT EXISTS cloud_slots (identity TEXT PRIMARY KEY, next_at REAL NOT NULL)"
-            )
-            connection.commit()
-        finally:
-            connection.close()
+        for attempt in range(2):
+            connection = sqlite3.connect(database, timeout=_SQLITE_TIMEOUT)
+            try:
+                connection.execute("PRAGMA journal_mode=WAL;")
+                connection.execute("PRAGMA synchronous=NORMAL;")
+                connection.execute("PRAGMA busy_timeout=5000;")
+                connection.execute(
+                    "CREATE TABLE IF NOT EXISTS cloud_slots (identity TEXT PRIMARY KEY, next_at REAL NOT NULL)"
+                )
+                connection.commit()
+                break
+            except sqlite3.DatabaseError:
+                connection.close()
+                if attempt == 0:
+                    for suffix in ("", "-wal", "-shm"):
+                        target = Path(str(database) + suffix)
+                        try:
+                            if target.exists():
+                                target.unlink()
+                        except OSError:
+                            pass
+                    continue
+                raise
+            finally:
+                try:
+                    connection.close()
+                except Exception:
+                    pass
         _INITIALIZED_DBS.add(init_key)
 
 
@@ -76,32 +106,50 @@ def acquire_cloud_slot(model, endpoint, *, database=None):
     identity = sha256((provider + "\n" + model).encode("utf-8")).hexdigest()
     interval = 60 / rate
     _ensure_db_initialized(database)
+    recoveries = 0
     while True:
-        connection = sqlite3.connect(database, timeout=_SQLITE_TIMEOUT)
-        try:
-            connection.execute("PRAGMA busy_timeout=5000;")
-            connection.execute("BEGIN IMMEDIATE")
-            row = connection.execute("SELECT next_at FROM cloud_slots WHERE identity=?", (identity,)).fetchone()
-            now = time.time()
-            due = now
-            if row:
-                due = min(row[0], now + interval)
-            if due <= now:
-                connection.execute("INSERT OR REPLACE INTO cloud_slots VALUES (?, ?)", (identity, now + interval))
-                connection.commit()
-                return
-            connection.rollback()
-        except sqlite3.OperationalError as exc:
-            if "no such table" in str(exc).lower():
-                with _INIT_LOCK:
-                    _INITIALIZED_DBS.discard(_db_init_key(database))
-                connection.close()
-                _ensure_db_initialized(database)
-                continue
-            raise
-        finally:
-            connection.close()
-        time.sleep(min(_POLL_MAX_SLEEP, max(_POLL_MIN_SLEEP, due - now)))
+        sleep_for = 0.0
+        with _SLOT_LOCK:
+            connection = sqlite3.connect(database, timeout=_SQLITE_TIMEOUT)
+            try:
+                connection.execute("PRAGMA busy_timeout=5000;")
+                connection.execute("BEGIN IMMEDIATE")
+                row = connection.execute("SELECT next_at FROM cloud_slots WHERE identity=?", (identity,)).fetchone()
+                now = time.time()
+                due = now
+                if row:
+                    due = min(row[0], now + interval)
+                if due <= now:
+                    connection.execute("INSERT OR REPLACE INTO cloud_slots VALUES (?, ?)", (identity, now + interval))
+                    connection.commit()
+                    return
+                connection.rollback()
+                sleep_for = min(_POLL_MAX_SLEEP, max(_POLL_MIN_SLEEP, due - now))
+            except sqlite3.DatabaseError as exc:
+                msg = str(exc).lower()
+                if "no such table" in msg:
+                    with _INIT_LOCK:
+                        _INITIALIZED_DBS.discard(_db_init_key(database))
+                    connection.close()
+                    _ensure_db_initialized(database)
+                    continue
+                if "locked" in msg or "busy" in msg:
+                    sleep_for = _POLL_MIN_SLEEP
+                elif recoveries < 3:
+                    recoveries += 1
+                    connection.close()
+                    _reset_corrupted_db(database)
+                    _ensure_db_initialized(database)
+                    continue
+                else:
+                    raise
+            finally:
+                try:
+                    connection.close()
+                except Exception:
+                    pass
+        if sleep_for > 0.0:
+            time.sleep(sleep_for)
 
 
 def retry_delay(error, default):

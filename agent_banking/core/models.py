@@ -196,6 +196,11 @@ def get_model_chain(module, primary=None, *, routed=None):
             base_url = os.getenv(spec["base_url_env"], spec.get("base_url_default", ""))
             if base_url:
                 values["url"] = base_url.rstrip("/") + spec.get("path", "")
+        if "json_mode" in spec and spec.get("json_mode") is not None:
+            json_mode = str(spec["json_mode"]).strip().lower()
+            if json_mode not in _VALID_JSON_MODES:
+                raise ValueError(_MESSAGES["option_error"].format(prefix=module))
+            values["json_mode"] = json_mode
         if config_module == _CHUNKING_CONFIG_MODULE:
             values.update(config.endpoint_options(spec))
         if not result and primary:

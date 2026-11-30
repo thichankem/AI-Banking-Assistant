@@ -29,7 +29,7 @@ CHAT_TRACE_METADATA = ContextVar("chat_trace_metadata", default=None)
 
 _POOL_LOCK = threading.Lock()
 _CLIENT_POOL: dict[tuple, object] = {}
-_MAX_POOL_SIZE = 16
+_MAX_POOL_SIZE = 32
 
 
 def _close_client_quietly(client) -> None:
@@ -67,6 +67,7 @@ def _get_pooled_openai_client(openai_cls, api_key: str, base_url: str, timeout: 
     if not mod.startswith("openai"):
         return None, None
     pool_key = (
+        threading.get_ident(),
         sha256(str(api_key).encode("utf-8")).hexdigest(),
         str(base_url),
         float(timeout),
@@ -82,7 +83,7 @@ def _get_pooled_openai_client(openai_cls, api_key: str, base_url: str, timeout: 
             _close_client_quietly(oldest_client)
         http_client = httpx.Client(
             timeout=timeout,
-            limits=httpx.Limits(max_connections=32, max_keepalive_connections=16, keepalive_expiry=60.0),
+            limits=httpx.Limits(max_connections=32, max_keepalive_connections=16, keepalive_expiry=20.0),
         )
         client = openai_cls(
             api_key=api_key,

@@ -125,10 +125,22 @@ def call_llm_judge(client, question, reference_answer, must_include_list, agent_
         },
     )
     try:
-        resp = client.create(
-            messages=[{"role": "user", "content": prompt}],
-            temperature=float(_J785["judge_temperature"]),
-        )
+        try:
+            resp = client.create(
+                messages=[{"role": "user", "content": prompt}],
+                temperature=float(_J785["judge_temperature"]),
+                extra_body={"chat_template_kwargs": {"enable_thinking": False}},
+            )
+        except Exception as opt_err:
+            cause = getattr(opt_err, "last_error", opt_err)
+            status = getattr(cause, "status_code", getattr(opt_err, "status_code", None))
+            if isinstance(opt_err, TypeError) or status in (400, 422):
+                resp = client.create(
+                    messages=[{"role": "user", "content": prompt}],
+                    temperature=float(_J785["judge_temperature"]),
+                )
+            else:
+                raise
         content = resp.choices[0].message.content
         return parse_judge_output(content)
     except Exception as e:

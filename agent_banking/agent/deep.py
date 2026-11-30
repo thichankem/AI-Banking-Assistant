@@ -392,6 +392,8 @@ def _sanitize_presentation_arguments(arguments):
     """Normalize minor LLM layout/calculation quirks before schema and Pydantic validation."""
     if not isinstance(arguments, dict):
         return arguments
+    if "artifact" not in arguments and arguments.get("engine") in ("echarts", "mermaid", "simulator"):
+        arguments = {"artifact": dict(arguments)}
     artifact = arguments.get("artifact")
     if not isinstance(artifact, dict):
         return arguments
@@ -3235,7 +3237,9 @@ class BankingDeepAgent(BankingReActNodes):
                 review_schema = ARTIFACT_REVIEW_SCHEMA
                 review_prompt += (
                     "\nThe visualization will accompany the customer-facing answer. Count both toward request coverage. "
-                    "Set the required JSON boolean visualization_approved to true only if the visualization matches the request, supplied data, "
+                    "Your JSON object MUST include the required boolean field \"visualization_approved\" "
+                    "(e.g. {\"verdict\":\"approve\",\"feedback\":\"\",\"coverage\":[...],\"claims\":[...],\"visualization_approved\":true}). "
+                    "Set \"visualization_approved\" to true only if the visualization matches the request, supplied data, "
                     "any cited evidence, and prior data that should remain on edits. Check chart values, "
                     "labels, units, diagram relations, and calculator formulas and calculated defaults "
                     "as applicable. Clearly hypothetical data is allowed when labeled. "

@@ -125,6 +125,29 @@ ARTIFACT_REVIEW_SCHEMA = {**REVIEW_SCHEMA, "required": [*REVIEW_SCHEMA["required
 SUMMARY_SCHEMA = object_schema({"summary": text_schema(1800)}, ["summary"])
 
 
+def _coerce_line_int(value):
+    if type(value) is int:
+        return value
+    if isinstance(value, str):
+        s = value.strip()
+        low = s.lower()
+        for prefix in ("line ", "dòng ", "dong "):
+            if low.startswith(prefix):
+                s = s[len(prefix):].strip()
+                break
+        if len(s) >= 2 and s[0] in ("d", "D", "l", "L") and s[1].isdigit():
+            s = s[1:]
+        digits = ""
+        for ch in s:
+            if ch.isdigit():
+                digits += ch
+            else:
+                break
+        if digits:
+            return int(digits)
+    return None
+
+
 def _normalize_review(result):
     # Ignore provider metadata. Preserve required approval fields and grounding checks.
     result = {key: value for key, value in result.items() if key in REVIEW_SCHEMA["properties"]}
@@ -138,8 +161,77 @@ def _normalize_review(result):
     scope_issue = result.pop("scope_issue", None)
     if isinstance(scope_issue, str) and scope_issue.strip():
         result["scope_issue"] = scope_issue.strip()[:_REVIEW_ISSUE_PROBLEM_MAX_CHARS]
-    if isinstance(result.get("feedback"), str):
+    if "feedback" in result and result.get("feedback") is None:
+        result["feedback"] = ""
+    elif isinstance(result.get("feedback"), str):
         result["feedback"] = result["feedback"][:_REVIEW_FEEDBACK_MAX_CHARS]
+    if isinstance(result.get("coverage"), dict):
+        result["coverage"] = [result["coverage"]]
+    coverage = result.get("coverage")
+    if isinstance(coverage, list):
+        default_status = "answered"
+        if result.get("verdict") == "revise":
+            default_status = "missing"
+        item_synonyms = (
+            "requirement", "point", "topic", "criterion", "name", "title", "description",
+            "question", "aspect", "part", "sub_question", "task", "request",
+            "content", "detail", "field", "label", "issue", "subject", "element", "query",
+        )
+        status_map = {
+            "pass": "answered",
+            "ok": "answered",
+            "covered": "answered",
+            "complete": "answered",
+            "completed": "answered",
+            "partial": "limited",
+            "partially_answered": "limited",
+            "fail": "missing",
+            "incomplete": "missing",
+            "unanswered": "missing",
+        }
+        clean_cov = []
+        for item in coverage:
+            if isinstance(item, str):
+                stripped = item.strip()
+                if stripped:
+                    clean_cov.append({"item": stripped[:240], "status": default_status})
+                continue
+            if isinstance(item, dict):
+                normalized_cov = dict(item)
+                raw_item = normalized_cov.get("item")
+                if not isinstance(raw_item, str) or not raw_item.strip():
+                    for alt_key in item_synonyms:
+                        alt_val = normalized_cov.get(alt_key)
+                        if isinstance(alt_val, str) and alt_val.strip():
+                            normalized_cov["item"] = alt_val.strip()
+                            break
+                raw_item = normalized_cov.get("item")
+                if not isinstance(raw_item, str) or not raw_item.strip():
+                    for alt_key, alt_val in normalized_cov.items():
+                        if alt_key != "status" and isinstance(alt_val, str) and alt_val.strip():
+                            normalized_cov["item"] = alt_val.strip()
+                            break
+                raw_item = normalized_cov.get("item")
+                if isinstance(raw_item, str) and not raw_item.strip():
+                    continue
+                if isinstance(normalized_cov.get("status"), str):
+                    st_lower = normalized_cov["status"].strip().lower()
+                    if st_lower in status_map:
+                        normalized_cov["status"] = status_map[st_lower]
+                    elif st_lower in ("answered", "limited", "missing"):
+                        normalized_cov["status"] = st_lower
+                entry = {}
+                for key, value in normalized_cov.items():
+                    if key not in COVERAGE["properties"]:
+                        continue
+                    if key == "item" and isinstance(value, str):
+                        entry[key] = value.strip()[:240]
+                    else:
+                        entry[key] = value
+                clean_cov.append(entry)
+            else:
+                clean_cov.append(item)
+        result["coverage"] = clean_cov[:16]
     if result.get("verdict") == "revise":
         result.setdefault("coverage", [])
         result.setdefault("claims", [])
@@ -159,39 +251,69 @@ def _normalize_review(result):
                     continue
                 if isinstance(issue.get("source"), str) and 1 <= len(issue["source"]) <= 32:
                     advice["source"] = issue["source"]
-                if type(issue.get("draft_line")) is int and 1 <= issue["draft_line"] <= 500:
-                    advice["draft_line"] = issue["draft_line"]
+                d_line = _coerce_line_int(issue.get("draft_line"))
+                if d_line is not None and 1 <= d_line <= 500:
+                    advice["draft_line"] = d_line
                 cleaned.append(advice)
         result["issues"] = cleaned[:4]
-    coverage = result.get("coverage")
-    if isinstance(coverage, list):
-        clean_cov = []
-        for item in coverage:
-            if isinstance(item, dict):
-                entry = {}
-                for key, value in item.items():
-                    if key not in COVERAGE["properties"]:
-                        continue
-                    if key == "item" and isinstance(value, str):
-                        entry[key] = value[:240]
-                    else:
-                        entry[key] = value
-                clean_cov.append(entry)
-            else:
-                clean_cov.append(item)
-        result["coverage"] = clean_cov
     claims = result.get("claims")
     if isinstance(claims, list):
         clean_claims = []
         for item in claims:
             if isinstance(item, dict):
-                clean_claims.append({
-                    key: value for key, value in item.items()
-                    if key in CLAIM["properties"] and value is not None
-                })
+                copied = dict(item)
+                if "quote" not in copied and "line" not in copied:
+                    for alt_key in (
+                        "evidence", "text", "excerpt", "source_quote",
+                        "source_text", "source_excerpt", "snippet", "passage", "evidence_quote",
+                    ):
+                        alt_val = copied.get(alt_key)
+                        if isinstance(alt_val, str) and alt_val.strip():
+                            copied["quote"] = alt_val
+                            break
+                if "line" not in copied:
+                    for alt_key in ("source_line", "evidence_line", "line_number", "src_line"):
+                        if copied.get(alt_key) is not None:
+                            copied["line"] = copied.get(alt_key)
+                            break
+                if "claim" not in copied and "draft_line" not in copied:
+                    for alt_key in (
+                        "statement", "draft_excerpt", "assertion",
+                        "claim_text", "draft_text", "supported_claim",
+                    ):
+                        alt_val = copied.get(alt_key)
+                        if isinstance(alt_val, str) and alt_val.strip():
+                            copied["claim"] = alt_val
+                            break
+                if "draft_line" not in copied:
+                    for alt_key in ("answer_line", "response_line", "d_line"):
+                        if copied.get(alt_key) is not None:
+                            copied["draft_line"] = copied.get(alt_key)
+                            break
+                entry = {}
+                for key, value in copied.items():
+                    if key not in CLAIM["properties"] or value is None:
+                        continue
+                    if key in ("draft_line", "line"):
+                        coerced = _coerce_line_int(value)
+                        if coerced is not None and 1 <= coerced <= 500:
+                            entry[key] = coerced
+                        continue
+                    if isinstance(value, str):
+                        if not value.strip():
+                            continue
+                        if key == "source":
+                            entry[key] = value.strip()[:32]
+                        elif key == "claim":
+                            entry[key] = value.strip()[:600]
+                        else:
+                            entry[key] = value
+                    else:
+                        entry[key] = value
+                clean_claims.append(entry)
             else:
                 clean_claims.append(item)
-        result["claims"] = clean_claims
+        result["claims"] = clean_claims[:40]
     return result
 
 
@@ -452,6 +574,33 @@ class StructuredModel:
                         question.strip() for question in questions
                         if isinstance(question, str) and 1 <= len(question.strip()) <= MAX_FOLLOW_UP_QUESTION_CHARS
                     ][:MAX_FOLLOW_UP_QUESTIONS]
+            elif result.get("kind") == "plan" and isinstance(result.get("items"), list):
+                trimmed_items = []
+                for item in result["items"][:8]:
+                    if isinstance(item, dict):
+                        fixed = dict(item)
+                        if isinstance(fixed.get("task"), str):
+                            fixed["task"] = fixed["task"].strip()[:180]
+                        trimmed_items.append(fixed)
+                    else:
+                        trimmed_items.append(item)
+                result["items"] = trimmed_items
+            elif result.get("kind") == "clarify":
+                if isinstance(result.get("question"), str):
+                    result["question"] = result["question"].strip()[:300]
+                if isinstance(result.get("options"), list):
+                    clean_opts = []
+                    for opt in result["options"]:
+                        if isinstance(opt, str):
+                            stripped = opt.strip()[:120]
+                            if stripped:
+                                clean_opts.append(stripped)
+                        else:
+                            clean_opts.append(opt)
+                    result["options"] = clean_opts[:6]
+            elif result.get("kind") == "confirm":
+                if isinstance(result.get("proposal"), str):
+                    result["proposal"] = result["proposal"].strip()[:480]
             if any(schema is REVIEW_SCHEMA or schema is ARTIFACT_REVIEW_SCHEMA for schema in schemas):
                 result = _normalize_review(result)
             if normalize is not None:
@@ -467,6 +616,13 @@ class StructuredModel:
                     error = next(validator.iter_errors(result), None)
                     if error is not None:
                         path = ".".join(str(part) for part in error.path)
+                        if error.validator == "required":
+                            msg_parts = str(error.message).split("'")
+                            if len(msg_parts) >= 2 and msg_parts[1]:
+                                if path:
+                                    path = path + "." + msg_parts[1]
+                                else:
+                                    path = msg_parts[1]
                         issues.append(str(error.validator) + ":" + path)
                 raise _non_retryable(ValueError("Model output does not match the response schema (" + ",".join(issues[:2]) + ")"))
             if len(json.dumps(result, ensure_ascii=False)) > _MAX_STRUCTURED_RESPONSE_CHARS:
@@ -483,13 +639,21 @@ class StructuredModel:
         input_budget_bytes = max(0, self.context_bytes - reserved)
         payload = pack_context(data, input_budget_bytes, keep_evidence=role == "agent_review")
         messages = [{"role": "system", "content": system}, {"role": "user", "content": payload}]
+        candidates = getattr(self.client, "candidates", None)
+        primary_json_mode = "auto"
+        if isinstance(candidates, (list, tuple)) and candidates:
+            primary_json_mode = str(getattr(candidates[0], "json_mode", "auto") or "auto").strip().lower()
         review_thinking_rejected = False
+        json_mode_rejected = False
         for attempt in range(_MAX_REQUEST_ATTEMPTS):
             options = {}
             keep_review_concise = role == "agent_review" and not review_thinking_rejected
             if concise and (keep_review_concise or role != "agent_review" and attempt < _MAX_REQUEST_ATTEMPTS - 1):
                 options["extra_body"] = {"chat_template_kwargs": {"enable_thinking": False}}
-            if attempt == 1:
+            if primary_json_mode == "on":
+                if not json_mode_rejected and attempt < _MAX_REQUEST_ATTEMPTS - 1:
+                    options["response_format"] = {"type": "json_object"}
+            elif primary_json_mode != "off" and attempt == 1:
                 options["response_format"] = {"type": "json_object"}
             if deep_reason:
                 reason_val = str(deep_reason)
@@ -518,6 +682,8 @@ class StructuredModel:
             except ModelFallbackError as error:
                 cause = getattr(error, "last_error", None)
                 rejected_mode = bool(options) and getattr(cause, "status_code", None) in (400, 422)
+                if rejected_mode and "response_format" in options and primary_json_mode == "on":
+                    json_mode_rejected = True
                 if keep_review_concise and rejected_mode and "response_format" not in options:
                     # This request used only the thinking toggle as an optional provider setting.
                     review_thinking_rejected = True
