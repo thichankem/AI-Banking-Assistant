@@ -6,9 +6,9 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 import unicodedata
 from zipfile import BadZipFile, ZipFile
 
-from agent_banking.chunking.config.settings import get_rules
+from agent_banking.config.settings import settings
 
-_SRC_RULES = get_rules("sources")
+_SRC_RULES = settings.get("chunking.rules.sources")
 SUPPORTED_EXTENSIONS = set(_SRC_RULES["supported_extensions"]) | {".xlsx"}
 UNSUPPORTED_DOCUMENT_EXTENSIONS = set(_SRC_RULES["unsupported_document_extensions"]) - SUPPORTED_EXTENSIONS
 _MAX_LISTED_UNSUPPORTED = _SRC_RULES["max_listed_unsupported"]

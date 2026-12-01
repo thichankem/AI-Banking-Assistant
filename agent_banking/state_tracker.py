@@ -1,26 +1,13 @@
-"""
-Incremental Data State and Deduplication Tracker.
-================================================================================
-Controls input and output state for each module in the AI Banking Assistant system:
-1. Computes SHA-256 hash of input file, text, or dictionary object.
-2. Compares against the state ledger stored in the output directory.
-3. Eliminates duplicate computation and redundant API calls.
-4. Executes processing only for new or modified data.
-
-MANDATORY RULES:
-1. NO __INIT__.PY: Import module files directly.
-3. ZERO TERNARY: Explicit if/else blocks only (no ?: or conditional expressions).
-4. 0% REGEX LAW: Strictly string methods only (in, split, startswith, endswith, strip, lower, replace, find).
-"""
+"""Incremental input/output SHA-256 state tracker and deduplication ledger."""
 
 import json
 import time
 import hashlib
 from pathlib import Path
 
-from agent_banking.core.config.settings import CoreConfig
+from agent_banking.config.settings import settings
 
-_ST_CFG = CoreConfig.CORE_STATE_TRACKER
+_ST_CFG = settings.get("core.state_tracker")
 _READ_CHUNK_BYTES = int(_ST_CFG["read_chunk_bytes"])
 _SCHEMA_VERSION_V2 = str(_ST_CFG["schema_version_v2"])
 _TIMESTAMP_FORMAT = str(_ST_CFG["timestamp_format"])

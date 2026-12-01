@@ -1,18 +1,15 @@
 """Decision-model table headings, titles, and cross-page continuation."""
 from copy import deepcopy
 
-from agent_banking.chunking.config.prompt_config import (
-    TABLE_CONTINUATION_PROMPT,
-    TABLE_STRUCTURE_TITLE_PROMPT,
-    render_prompt,
-)
-from agent_banking.chunking.config.settings import get_config_section
+from agent_banking.config.settings import render_prompt, settings
 from .images import adjacent_source
 from ..image_context import region_key
 from ...planning.source_spans import is_furniture_block
 from ...text.language import project_vietnamese
 
-_TABLE_DECISION_CFG = get_config_section("enrichment")["decisions"]["tables"]
+TABLE_CONTINUATION_PROMPT = settings.prompt_data("chunking.decisions.table_continuation")
+TABLE_STRUCTURE_TITLE_PROMPT = settings.prompt_data("chunking.decisions.table_structure_and_title")
+_TABLE_DECISION_CFG = settings.get("chunking.enrichment.decisions.tables")
 
 
 def resolve_table_structures_and_titles(ir, ask_decisions, cache=None):

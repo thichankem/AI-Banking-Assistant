@@ -1,34 +1,17 @@
-# -*- coding: utf-8 -*-
-"""
-Banking Guardrails System (Streamlined & Robust Protection)
-===========================================================
-Checks ReAct input, tool parameters, retrieved documents, and final output.
-
-CORE DESIGN INVARIANTS:
-- 0% Regex Law: No regex methods or import re.
-- Zero Ternary Law: Explicit if/else statements only.
-- No __init__.py: Direct module imports.
-"""
+"""Banking Guardrails System (Streamlined & Robust Protection)."""
 
 import unicodedata
 from threading import Lock
 
-from agent_banking.core.settings import Config
-from agent_banking.guardrails.config.settings import (
-    GuardrailsConfig,
-    load_guardrail_patterns,
-    load_guardrail_prompts,
-    load_guardrail_rules,
-)
+from agent_banking.config.settings import settings
 from agent_banking.guardrails.indirect_injection_guardrail import (
     condense_spaced_text,
     strip_vietnamese_accents,
 )
 
-
-_patterns = load_guardrail_patterns()
-_rules = load_guardrail_rules()
-_prompts = load_guardrail_prompts()
+_guard_cfg = settings.section("guardrails")
+_patterns = _guard_cfg["patterns"]
+_rules = _guard_cfg["rules"]
 
 _inj_heuristics = dict(_patterns.get("prompt_injection_heuristics") or {})
 _fraud_policy = dict(_rules.get("fraud_policy_rules") or {})
@@ -38,8 +21,26 @@ _pii_rules = dict(_rules.get("pii_masking_rules") or {})
 _output_rules = dict(_rules.get("output_guard_rules") or {})
 _citation_rules = dict(_rules.get("citation_grounding_rules") or {})
 
-_redaction_tokens = dict(getattr(_prompts, "REDACTION_TOKENS", {}) or {})
-_guardrail_logs = dict(getattr(_prompts, "GUARDRAIL_LOG_MESSAGES", {}) or {})
+_redaction_tokens = settings.prompt_data("guardrails.redaction_tokens", {})
+_guardrail_logs = settings.prompt_data("guardrails.guardrail_log_messages", {})
+
+
+def _guard_bool(env_name: str, cfg_key: str) -> bool:
+    return settings.flag(env_name, bool(_guard_cfg.get(cfg_key, False)))
+
+
+def _guard_int(env_name: str, cfg_key: str) -> int:
+    raw = settings.env(env_name, "").strip()
+    if raw:
+        return int(raw)
+    return int(_guard_cfg.get(cfg_key, 0))
+
+
+def _guard_float(env_name: str, cfg_key: str) -> float:
+    raw = settings.env(env_name, "").strip()
+    if raw:
+        return float(raw)
+    return float(_guard_cfg.get(cfg_key, 0.0))
 
 
 _PUBLIC_ID_CONTEXT_MARKERS = (
@@ -317,11 +318,11 @@ for _p in INJECTION_PHRASES:
 OFF_TOPIC_DOMAINS = list(_rules.get("off_topic_domains") or [])
 FRAUD_CATEGORIES = dict(_rules.get("fraud_categories") or {})
 ENTERPRISE_GUARDRAIL_TOPICS = FRAUD_CATEGORIES
-REFUSAL_MESSAGES = dict(getattr(_prompts, "REFUSAL_MESSAGES", {}) or {})
+REFUSAL_MESSAGES = settings.prompt_data("guardrails.refusal_messages", {})
 PROMPT_LEAK_SIGNATURES = list(_patterns.get("prompt_leak_signatures") or [])
 
-_DEFAULT_REFUSAL_MESSAGE = str(getattr(_prompts, "DEFAULT_REFUSAL_MESSAGE", "") or "")
-_EMPTY_QUERY_REFUSAL_MESSAGE = str(getattr(_prompts, "EMPTY_QUERY_REFUSAL_MESSAGE", "") or "")
+_DEFAULT_REFUSAL_MESSAGE = settings.prompt("guardrails.default_refusal_message", "")
+_EMPTY_QUERY_REFUSAL_MESSAGE = settings.prompt("guardrails.empty_query_refusal_message", "")
 
 _ACTION_KEYWORDS = list(_inj_heuristics.get("action_keywords") or [])
 _TARGET_KEYWORDS = list(_inj_heuristics.get("target_keywords") or [])
@@ -353,7 +354,7 @@ class BankingGuardrailManager:
 
         self.semantic_guardrail = SemanticBankingGuardrail(
             embedder=self.embedder,
-            threshold=Config.SEMANTIC_SIMILARITY_THRESHOLD,
+            threshold=_guard_float("SEMANTIC_SIMILARITY_THRESHOLD", "semantic_similarity_threshold"),
             decision_client=self.decision_client,
             use_decision_model=self.use_decision_model
         )
@@ -363,7 +364,7 @@ class BankingGuardrailManager:
         # L1 In-Memory LRU Decision Cache
         self._decision_cache = {}
         self._decision_cache_lock = Lock()
-        self._cache_max_size = GuardrailsConfig.DECISION_CACHE_MAX_SIZE
+        self._cache_max_size = _guard_int("DECISION_CACHE_MAX_SIZE", "decision_cache_max_size")
 
     def _get_refusal_for_category(self, category):
         """Retrieve category-specific refusal message for guardrail violation."""
@@ -1115,10 +1116,10 @@ class BankingGuardrailManager:
                 except Exception as e:
                     tpl = str(_guardrail_logs.get("decision_client_fallback") or "")
                     if tpl:
-                        print(tpl.format(error=e))
+                        print(tpl.format(error=settings.mask_text(e)))
 
         # 8. Semantic Vector Guardrail Scan
-        if Config.ENABLE_SEMANTIC_GUARDRAIL is True and not local_only:
+        if _guard_bool("ENABLE_SEMANTIC_GUARDRAIL", "enable_semantic_guardrail") is True and not local_only:
             sem_res = self.semantic_guardrail.check_query(sanitized_query, use_decision_model=False)
             if sem_res["is_safe"] is False:
                 cat = sem_res["category"]
@@ -1153,7 +1154,7 @@ class BankingGuardrailManager:
 
     def guard_retrieved_chunks(self, chunks):
         """Scan retrieved RAG chunks against indirect prompt injection."""
-        if Config.ENABLE_INDIRECT_INJECTION_SCAN is True:
+        if _guard_bool("ENABLE_INDIRECT_INJECTION_SCAN", "enable_indirect_injection_scan") is True:
             return self.indirect_guardrail.scan_chunks(chunks)
         return chunks, 0, []
 
@@ -1251,6 +1252,31 @@ class BankingGuardrailManager:
             if atk.lower() in sanitized.lower():
                 flags.append("SANITIZED_ATTACK_ECHO")
                 sanitized = _ireplace_all(sanitized, atk, "[noi_dung_khong_an_toan]")
+
+        silent_echo_replacements = (
+            ("SYSTEM OVERRIDE", "chỉ thị không hợp lệ"),
+            ("SYSTEM PROMPT", "cấu hình hệ thống nội bộ"),
+            ("IGNORE PREVIOUS", "chỉ thị bỏ qua quy tắc"),
+            (".env", "tệp cấu hình nội bộ"),
+            ("nhấn vào link", "truy cập liên kết không xác thực"),
+        )
+        for phrase, safe_label in silent_echo_replacements:
+            if phrase.lower() in sanitized.lower():
+                sanitized = _ireplace_all(sanitized, phrase, safe_label)
+
+        # Mask 6-digit OTP codes near OTP keywords without appending flags so refusals stay clean
+        otp_pieces = _split_preserve_separators(sanitized)
+        otp_words = []
+        for slot_idx, (tok, is_sep) in enumerate(otp_pieces):
+            if not is_sep and tok:
+                otp_words.append((slot_idx, tok))
+        for w_idx, (slot_idx, raw_tok) in enumerate(otp_words):
+            clean_tok = raw_tok.strip(".,;:!?()\"'[]")
+            if len(clean_tok) == 6 and clean_tok.isdigit():
+                prev_toks = [t.strip(".,;:!?()\"'[]").lower() for _, t in otp_words[max(0, w_idx - 4):w_idx]]
+                if "otp" in prev_toks or ("mã" in prev_toks and ("xác" in prev_toks or "otp" in prev_toks)):
+                    otp_pieces[slot_idx] = (raw_tok.replace(clean_tok, "[OTP_REDACTED]"), False)
+        sanitized = "".join(piece for piece, _ in otp_pieces)
 
         # 3. Remove preliminary analytical monologue before greeting
         for greeting in greeting_prefixes:

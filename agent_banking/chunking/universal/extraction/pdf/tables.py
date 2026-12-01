@@ -1,10 +1,10 @@
 """Parse and validate lossless cell grids for PDF tables."""
 from html.parser import HTMLParser
 
-from agent_banking.chunking.config.settings import get_config_section, get_rules
+from agent_banking.config.settings import settings
 
-_PDF_RULES = get_rules("pdf")
-_LAYOUT_CFG = get_config_section("extraction")["pdf"]["layout"]
+_PDF_RULES = settings.get("chunking.rules.pdf")
+_LAYOUT_CFG = settings.get("chunking.extraction.pdf.layout")
 _SECTION_TAGS = tuple(_PDF_RULES["table_section_tags"])
 _SCRIPT_TAGS = tuple(_PDF_RULES["table_script_tags"])
 _BLOCK_TAGS = tuple(_PDF_RULES["table_block_tags"])

@@ -2,9 +2,9 @@
 
 import hashlib
 
-from agent_banking.chunking.config.settings import get_rules
+from agent_banking.config.settings import settings
 
-_SCHEMA_RULES = get_rules("schema")
+_SCHEMA_RULES = settings.get("chunking.rules.schema")
 
 REQUIRED_UNIVERSAL_SCHEMA_KEYS = tuple(_SCHEMA_RULES["required_universal_schema_keys"])
 

@@ -1,22 +1,4 @@
-"""
-Hybrid Retriever Module (Dense Vector & Okapi BM25 + Reciprocal Rank Fusion)
-=============================================================================
-Core Capabilities:
-1. Universal Query Contract: Accepts ParsedQuery, dict, or str.
-2. Dual-channel intelligent routing:
-   - Dense Vector channel: expanded_query -> normalized_query -> raw_query.
-   - Sparse Okapi BM25 channel: keywords_str -> normalized_query -> raw_query.
-3. Smart Suggested Filters: Caller filter_dict > suggested_filters.
-4. Resilience & Zero-Result Fallback: Automatically falls back to unconstrained search
-   if initial filters return zero candidates, reusing computed embeddings.
-5. Reciprocal Rank Fusion (RRF k=60, w_dense=0.5, w_bm25=0.5).
-6. Preserves all 13 fields of the Target Universal Schema with outer chunk_id.
-
-DESIGN INVARIANTS:
-1. 0% REGEX LAW: No regex library or regex methods.
-2. ZERO TERNARY: Explicit if/else statements only.
-4. NO __INIT__.PY: Direct module imports.
-"""
+"""Hybrid Retriever Module (Dense Vector & Okapi BM25 + Reciprocal Rank Fusion)."""
 
 import logging
 import time
@@ -25,10 +7,18 @@ from agent_banking.chunking.universal.planning.schema import (
     REQUIRED_UNIVERSAL_SCHEMA_KEYS,
     payload_index_key,
 )
-from agent_banking.retrieval.config.settings import RetrievalConfig
+from agent_banking.config.settings import settings
 from agent_banking.tools.extensions.banking_query import ParsedQuery
 
 _LOGGER = logging.getLogger(__name__)
+_RET_CFG = settings.section("retrieval")
+
+
+def _default_hybrid_top_k() -> int:
+    raw = settings.env("HYBRID_TOP_K", "").strip()
+    if raw:
+        return int(raw)
+    return int(_RET_CFG["hybrid_top_k"])
 
 
 class RetrievalUnavailable(RuntimeError):
@@ -46,13 +36,13 @@ class HybridRetriever:
         vector_store=None,
         embedding_model=None,
         bm25_search=None,
-        rrf_k=RetrievalConfig.RRF_K,
-        dense_weight=RetrievalConfig.DENSE_WEIGHT,
-        bm25_weight=RetrievalConfig.RETRIEVAL_BM25_WEIGHT,
-        top_k=RetrievalConfig.HYBRID_TOP_K,
+        rrf_k=None,
+        dense_weight=None,
+        bm25_weight=None,
+        top_k=None,
         embedder=None,
         candidate_k=None,
-        breadcrumb_boost=RetrievalConfig.BREADCRUMB_BOOST
+        breadcrumb_boost=None,
     ):
         actual_embedder = None
         actual_store = None
@@ -77,24 +67,25 @@ class HybridRetriever:
         if rrf_k is not None:
             self.rrf_k = rrf_k
         else:
-            self.rrf_k = RetrievalConfig.RRF_K
+            self.rrf_k = int(_RET_CFG["rrf_k"])
 
         if dense_weight is not None:
             self.dense_weight = float(dense_weight)
         else:
-            self.dense_weight = RetrievalConfig.DENSE_WEIGHT
+            self.dense_weight = float(_RET_CFG["dense_weight"])
 
+        raw_bm25_weight = _RET_CFG.get("bm25_weight")
         if bm25_weight is not None:
             self.bm25_weight = float(bm25_weight)
-        elif RetrievalConfig.RETRIEVAL_BM25_WEIGHT is not None:
-            self.bm25_weight = float(RetrievalConfig.RETRIEVAL_BM25_WEIGHT)
+        elif raw_bm25_weight is not None:
+            self.bm25_weight = float(raw_bm25_weight)
         else:
             self.bm25_weight = 1.0 - self.dense_weight
 
         if top_k is not None:
             self.top_k = int(top_k)
         else:
-            self.top_k = RetrievalConfig.HYBRID_TOP_K
+            self.top_k = _default_hybrid_top_k()
 
         if candidate_k is not None:
             self.candidate_k = int(candidate_k)
@@ -104,7 +95,7 @@ class HybridRetriever:
         if breadcrumb_boost is not None:
             self.breadcrumb_boost = float(breadcrumb_boost)
         else:
-            self.breadcrumb_boost = RetrievalConfig.BREADCRUMB_BOOST
+            self.breadcrumb_boost = float(_RET_CFG["breadcrumb_boost"])
         self.last_query_vector = None
 
     @staticmethod
@@ -229,7 +220,7 @@ class HybridRetriever:
         if len(filters) == 0:
             return None
 
-        aliases = RetrievalConfig.RETRIEVAL_FILTER_ALIASES
+        aliases = dict(_RET_CFG["filter_aliases"])
         normalized = {}
         for k, v in filters.items():
             if v is not None:
@@ -290,8 +281,8 @@ class HybridRetriever:
         elif self.candidate_k is not None:
             effective_candidate_k = int(self.candidate_k)
         else:
-            candidate_calc = effective_top_k * RetrievalConfig.RETRIEVAL_CANDIDATE_MULTIPLIER
-            min_cand_k = RetrievalConfig.RETRIEVAL_MIN_CANDIDATE_K
+            candidate_calc = effective_top_k * int(_RET_CFG["candidate_multiplier"])
+            min_cand_k = int(_RET_CFG["min_candidate_k"])
             if candidate_calc > min_cand_k:
                 effective_candidate_k = candidate_calc
             else:
@@ -425,7 +416,7 @@ class HybridRetriever:
         if has_source_filter is None:
             has_source_filter = bool(norm_filter and norm_filter.get("source"))
         leg_k = effective_candidate_k
-        min_leg_k = RetrievalConfig.RETRIEVAL_MIN_UNFILTERED_LEG_K
+        min_leg_k = int(_RET_CFG["min_unfiltered_leg_k"])
         if not has_source_filter and leg_k < min_leg_k:
             leg_k = min_leg_k
 
@@ -470,7 +461,7 @@ class HybridRetriever:
 
         # 6. Filter Zero-Result Fallback mechanism
         fallback_unfiltered = False
-        scope_key = RetrievalConfig.RETRIEVAL_PUBLICATION_SCOPE_KEY
+        scope_key = str(_RET_CFG["publication_scope_key"])
         if prefer_query_filters:
             fallback_filter = required_filter
             can_relax = norm_filter != required_filter
@@ -591,8 +582,8 @@ class HybridRetriever:
         sorted_candidates = sorted(candidates.values(), key=lambda x: x["rrf_score"], reverse=True)
 
         # Diversify candidate pool across sources before reranking when fetching candidate pools
-        diversify_min = RetrievalConfig.RETRIEVAL_DIVERSIFY_MIN_TOP_K
-        diversify_max = RetrievalConfig.RETRIEVAL_DIVERSIFY_MAX_PER_SOURCE
+        diversify_min = int(_RET_CFG["diversify_min_top_k"])
+        diversify_max = int(_RET_CFG["diversify_max_per_source"])
         if not has_source_filter and effective_top_k >= diversify_min:
             effective_diversify_max = diversify_max
             if effective_top_k > 10:
@@ -620,9 +611,9 @@ class HybridRetriever:
             chosen_candidates = sorted_candidates[:effective_top_k]
 
         # Extract exact Top-K candidates and format return objects
-        score_decimals = RetrievalConfig.RETRIEVAL_SCORE_ROUND_DECIMALS
-        rrf_decimals = RetrievalConfig.RETRIEVAL_RRF_ROUND_DECIMALS
-        lat_decimals = RetrievalConfig.RETRIEVAL_LATENCY_ROUND_DECIMALS
+        score_decimals = int(_RET_CFG["score_round_decimals"])
+        rrf_decimals = int(_RET_CFG["rrf_round_decimals"])
+        lat_decimals = int(_RET_CFG["latency_round_decimals"])
         top_candidates = []
         for rank, item in enumerate(chosen_candidates, start=1):
             if item["dense_score"] is not None:

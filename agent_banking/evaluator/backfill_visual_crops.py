@@ -22,7 +22,7 @@ from agent_banking.chunking.universal.extraction.pdf.visual_cropper import (
     extract_page_visual_crops,
     match_chunk_visual_assets,
 )
-from agent_banking.vector_db.config.settings import VectorDBConfig
+from agent_banking.config.settings import settings
 
 
 def _preserve_legacy_multimodal_images(images):
@@ -258,7 +258,7 @@ def main():
     parser.add_argument(
         "--collection",
         type=str,
-        default=VectorDBConfig.QDRANT_COLLECTION,
+        default=settings.env("QDRANT_COLLECTION") or settings.get("vector_db.collection_name"),
     )
     args = parser.parse_args()
 

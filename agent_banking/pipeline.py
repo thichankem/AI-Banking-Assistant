@@ -1,9 +1,10 @@
 """Banking knowledge ingestion, indexing, and retrieval services for ReAct."""
 
+from pathlib import Path
+from types import SimpleNamespace
+import json
 import sys
 import time
-import json
-from pathlib import Path
 
 # Ensure UTF-8 on Windows console
 if sys.platform == "win32":
@@ -13,10 +14,8 @@ if sys.platform == "win32":
     except Exception:
         pass
 
-from agent_banking.core.config.settings import CoreConfig, get_core_messages
-from agent_banking.core.environment import ROOT_DIR
+from agent_banking.config.settings import settings
 from agent_banking.core.document_revisions import archive_document, copy_publication_revisions, is_document_version
-from agent_banking.core.settings import Config
 from .chunking.policy_revision import attach_policy_revision, is_policy_source
 from .chunking.run_chunking import load_published_chunks
 from .chunking.universal.extraction.sources import discover_documents, document_source_root, source_key
@@ -33,9 +32,9 @@ from .retrieval.hybrid_retriever import HybridRetriever
 from .reranking.rag_reranker import BankingReranker
 from .tracing.tracer import BankingTracer
 
-_RAG_CFG = CoreConfig.CORE_RAG_PIPELINE
-_PATHS_CFG = CoreConfig.CORE_PATHS
-_MESSAGES = get_core_messages("rag_pipeline", "pipeline_messages.yaml", "RAG_PIPELINE_MESSAGES")
+_RAG_CFG = settings.get("core.rag_pipeline")
+_PATHS_CFG = settings.get("core.paths")
+_MESSAGES = settings.prompt_data("core.pipeline.rag_pipeline")
 
 _DEFAULT_CHUNK_SIZE_TOKENS = int(_RAG_CFG["default_chunk_size_tokens"])
 _DEFAULT_CHUNK_MAX_TOKENS = int(_RAG_CFG["default_chunk_max_tokens"])
@@ -50,11 +49,51 @@ _EXCLUDED_ROLE = str(_RAG_CFG["excluded_retrieval_role"])
 
 
 def _default_chunking_output_dir():
-    target = ROOT_DIR
-    for part in str(_PATHS_CFG["chunking_output_relpath"]).replace("\\", "/").split("/"):
-        if part:
-            target = target / part
-    return target
+    return settings.path(_PATHS_CFG["chunking_output_relpath"])
+
+
+def _default_rag_config():
+    emb = settings.section("embedding")
+    vdb = settings.section("vector_db")
+    ret = settings.section("retrieval")
+    rr = settings.section("reranking")
+    chk = settings.section("chunking")
+    tr = settings.section("tracing")
+    chunk_in = settings.path(_PATHS_CFG["chunking_input_relpath"])
+    chunk_abank = chunk_in / _PATHS_CFG["chunking_abank_subdir"]
+    dataset_dir = settings.path(_PATHS_CFG["dataset_abank_relpath"])
+    if chunk_abank.exists():
+        active_dataset = chunk_abank
+    elif chunk_in.exists():
+        active_dataset = chunk_in
+    else:
+        active_dataset = dataset_dir
+    return SimpleNamespace(
+        EMBEDDING_MODEL_1024=settings.env("EMBEDDING_MODEL"),
+        EMBEDDING_DIM=int(settings.env("EMBEDDING_DIM") or emb["embedding_dim"]),
+        EMBEDDING_URL=settings.env("EMBEDDING_URL") or (settings.env("BASE_URL").rstrip("/") + "/embeddings"),
+        STORAGE_DIR=settings.path(_PATHS_CFG["storage_relpath"]),
+        QDRANT_COLLECTION=settings.env("QDRANT_COLLECTION") or vdb["collection_name"],
+        QDRANT_STORAGE_PATH=settings.env("ABANK_QDRANT_STORAGE_PATH") or str(settings.path(vdb["qdrant_storage_path"])),
+        QDRANT_SERVER_URL=settings.env("ABANK_QDRANT_SERVER_URL"),
+        QDRANT_SERVER_API_KEY=settings.secret("ABANK_QDRANT_SERVER_API_KEY").get_secret_value(),
+        RRF_K=int(ret["rrf_k"]),
+        DENSE_WEIGHT=float(ret["dense_weight"]),
+        HYBRID_TOP_K=int(settings.env("HYBRID_TOP_K") or ret["hybrid_top_k"]),
+        HYBRID_CANDIDATE_K=int(settings.env("HYBRID_CANDIDATE_K") or ret["hybrid_candidate_k"]),
+        RERANKER_MODEL=settings.env("RERANKER_MODEL"),
+        RERANK_TOP_K=int(settings.env("RERANK_TOP_K") or rr["rerank_top_k"]),
+        CHUNKING_INPUT_DIR=chunk_in,
+        CHUNKING_OUTPUT_DIR=_default_chunking_output_dir(),
+        DATASET_DIR=active_dataset,
+        CHUNK_SIZE_TOKENS=int(chk.get("chunk_size_tokens", _DEFAULT_CHUNK_SIZE_TOKENS)),
+        CHUNK_MAX_TOKENS=int(chk.get("chunk_max_tokens", _DEFAULT_CHUNK_MAX_TOKENS)),
+        CHUNK_MIN_TOKENS=int(chk.get("chunk_min_tokens", _DEFAULT_CHUNK_MIN_TOKENS)),
+        CHUNK_SEARCH_LANGUAGE=str(chk.get("search_language", _DEFAULT_CHUNK_SEARCH_LANGUAGE)),
+        ENABLE_TRACING=settings.flag("ENABLE_TRACING", bool(tr.get("enable_tracing", True))),
+        LOCAL_TRACE_EXPORT=settings.flag("LOCAL_TRACE_EXPORT", bool(tr.get("local_trace_export", False))),
+        TRACE_DIR=settings.path(_PATHS_CFG["trace_relpath"]),
+    )
 
 
 class BankingRAGPipeline:
@@ -64,19 +103,17 @@ class BankingRAGPipeline:
         if config is not None:
             self.config = config
         else:
-            self.config = Config()
+            self.config = _default_rag_config()
         self.use_memory = use_memory
 
         print("=" * 70)
         print(_MESSAGES["init_banner"])
         print("=" * 70)
 
-        # 1. Initialize DLA Chunker lazily (avoids ~1.65s cold startup when only querying)
         print("[1/4] Layout-Aware Document Chunker registered (lazy-init on ingest)...")
         self._dla_chunker = None
 
-        # 2. Initialize Dense Embedding Model (integrated SQLite Cache)
-        print(f"[2/4] Initializing Dense Embedding Model ({self.config.EMBEDDING_MODEL_1024})...")
+        print("[2/4] Initializing Dense Embedding Model...")
         self.embedder = BankingEmbedder(
             dimension=self.config.EMBEDDING_DIM,
             model_name=self.config.EMBEDDING_MODEL_1024,
@@ -85,7 +122,6 @@ class BankingRAGPipeline:
         )
         self.embedding_model = self.embedder
 
-        # 3. Initialize Dense Vector Store & BM25 Hybrid Store
         if use_memory:
             store_mode = "In-Memory"
         else:
@@ -98,7 +134,6 @@ class BankingRAGPipeline:
             **configured_qdrant_connection(self.config),
         )
 
-        # 4. Initialize Query Parser, Hybrid Retriever (RRF) & Reranker
         print(f"[4/4] Initializing Hybrid Retriever (RRF k={self.config.RRF_K})...")
         self.retriever = HybridRetriever(
             vector_store=self.vector_store,
@@ -107,7 +142,7 @@ class BankingRAGPipeline:
             dense_weight=self.config.DENSE_WEIGHT
         )
 
-        print(f"[4/4] Initializing Reranker ({self.config.RERANKER_MODEL})...")
+        print("[4/4] Initializing Reranker...")
         self.reranker = BankingReranker(
             model_name=self.config.RERANKER_MODEL
         )

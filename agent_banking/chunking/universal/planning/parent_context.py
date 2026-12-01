@@ -2,12 +2,12 @@
 from bisect import bisect_left, bisect_right
 from collections import defaultdict
 
-from agent_banking.chunking.config.settings import get_config_section
+from agent_banking.config.settings import settings
 from ..text.language import projected_offset, vietnamese_projection
 from .source_spans import find_word_starts
 from .table_rendering import table_markdown
 
-_MAX_CHARS_MULTIPLIER = get_config_section("planning")["parent_context"]["max_chars_multiplier"]
+_MAX_CHARS_MULTIPLIER = settings.get("chunking.planning.parent_context.max_chars_multiplier")
 
 
 def materialize_parents(planner):

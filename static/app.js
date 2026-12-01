@@ -5466,15 +5466,6 @@ document.addEventListener("DOMContentLoaded", () => {
         });
     }
 
-    document.querySelectorAll(".welcome-starter-chip").forEach((chipBtn) => {
-        chipBtn.addEventListener("click", () => {
-            const promptText = chipBtn.getAttribute("data-prompt");
-            if (promptText && !busy && !pendingCard) {
-                submitQuery(promptText);
-            }
-        });
-    });
-
     initSidebarToggle();
     resetDagState(false);
     initVoiceInput();

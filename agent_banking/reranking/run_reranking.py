@@ -1,19 +1,6 @@
-"""
-Auto Reranking Node with Cross-Encoder and Deduplication.
-===================================================================================
-Features:
-1. Reads candidates from reranking/input/candidates.json (or retrieval/output).
-2. Computes SHA-256 hash over query and candidate IDs.
-3. Checks StateTracker: Reuses previously reranked query pairs (SKIP).
-4. Only executes Cross-Encoder reranking for novel queries.
-5. Emits outputs: reranked_chunks.json, latest_reranked.json, reranking_manifest.json.
+"""Auto Reranking Node with Cross-Encoder and Deduplication."""
 
-MANDATORY RULES:
-1. NO __INIT__.PY: Direct module imports.
-3. ZERO TERNARY: Explicit if/else statements only.
-4. 0% REGEX LAW: String methods only.
-"""
-
+import argparse
 import sys
 import json
 import time
@@ -26,25 +13,27 @@ if sys.platform == "win32":
     except Exception:
         pass
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
-if str(PROJECT_ROOT) not in sys.path:
-    sys.path.insert(0, str(PROJECT_ROOT))
-
-from agent_banking.core.settings import Config
+from agent_banking.config.settings import settings
 from agent_banking.chunking.universal.planning.schema import payload_index_key
-from agent_banking.reranking.config.settings import RerankingConfig
 from agent_banking.reranking.rag_reranker import BankingReranker
 from agent_banking.state_tracker import StateTracker
 
+_RR_CFG = settings.section("reranking")
+
+
+def _default_rerank_top_k() -> int:
+    raw = settings.env("RERANK_TOP_K", "").strip()
+    if raw:
+        return int(raw)
+    return int(_RR_CFG["rerank_top_k"])
+
 
 def extract_candidate_ids(candidates):
-    """
-    Extract candidate identification IDs supporting list[dict] and list[str].
-    """
+    """Extract candidate identification IDs supporting list[dict] and list[str]."""
     cand_ids = []
     if not isinstance(candidates, list):
         return cand_ids
-    hash_len = RerankingConfig.RERANKING_CANDIDATE_TEXT_HASH_LEN
+    hash_len = int(_RR_CFG["candidate_text_hash_len"])
     for idx, c in enumerate(candidates):
         if isinstance(c, dict):
             chunk_obj = c.get("chunk")
@@ -83,20 +72,20 @@ def _write_reranking_manifest(
     """
     Emit reranking_manifest.json with execution metrics.
     """
-    manifest_file = out_path / RerankingConfig.RERANKING_MANIFEST_FILENAME
+    manifest_file = out_path / str(_RR_CFG["manifest_filename"])
     manifest_data = {
         "module": "reranking",
         "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
-        "rerank_model": rerank_model,
+        "rerank_model": "configured",
         "top_k": top_k,
         "total_queries": total_queries,
         "processed_queries": processed_queries,
         "skipped_queries": skipped_queries,
         "duration_ms": duration_ms,
         "files": {
-            "reranked_chunks": "output/" + RerankingConfig.RERANKING_OUTPUT_CHUNKS_FILENAME,
-            "latest_reranked": "output/" + RerankingConfig.RERANKING_LATEST_OUTPUT_FILENAME,
-            "state_tracker": "output/" + RerankingConfig.RERANKING_STATE_TRACKER_FILENAME
+            "reranked_chunks": "output/" + str(_RR_CFG["output_chunks_filename"]),
+            "latest_reranked": "output/" + str(_RR_CFG["latest_output_filename"]),
+            "state_tracker": "output/" + str(_RR_CFG["state_tracker_filename"]),
         }
     }
     try:
@@ -104,18 +93,16 @@ def _write_reranking_manifest(
             json.dump(manifest_data, fp, ensure_ascii=False, indent=2)
         print(f"[Manifest] Exported manifest to: {manifest_file.name}")
     except Exception as err:
-        print(f"[Manifest Warning] Failed to write manifest: {err}")
+        print(f"[Manifest Warning] Failed to write manifest: {settings.mask_text(err)}")
 
 
 def sync_downstream_generator(out_file):
-    """
-    Synchronize reranking output to generator/input/top_chunks.json.
-    """
-    downstream_in = PROJECT_ROOT / RerankingConfig.RERANKING_DOWNSTREAM_GENERATOR_INPUT_DIR
+    """Synchronize reranking output to generator/input/top_chunks.json."""
+    downstream_in = settings.path(_RR_CFG["downstream_generator_input_dir"])
     if downstream_in.exists():
         try:
             import shutil
-            shutil.copy2(str(out_file), str(downstream_in / RerankingConfig.RERANKING_DOWNSTREAM_OUTPUT_FILENAME))
+            shutil.copy2(str(out_file), str(downstream_in / str(_RR_CFG["downstream_output_filename"])))
         except Exception:
             pass
 
@@ -126,30 +113,27 @@ def run_auto_reranking(
     top_k=None,
     force=False
 ):
-    """
-    Automatically reranks input candidates to output with deduplication.
-    """
+    """Automatically reranks input candidates to output with deduplication."""
     start_t = time.time()
-    cfg = Config()
     if top_k is None:
-        top_k = getattr(cfg, "RERANK_TOP_K", RerankingConfig.RERANK_TOP_K)
+        top_k = _default_rerank_top_k()
 
-    in_dir = PROJECT_ROOT / RerankingConfig.RERANKING_INPUT_DIR
+    in_dir = settings.path(_RR_CFG["input_dir"])
     in_dir.mkdir(parents=True, exist_ok=True)
 
     if output_dir is not None:
         out_path = Path(output_dir)
     else:
-        out_path = PROJECT_ROOT / RerankingConfig.RERANKING_OUTPUT_DIR
+        out_path = settings.path(_RR_CFG["output_dir"])
     out_path.mkdir(parents=True, exist_ok=True)
 
-    state_file = out_path / RerankingConfig.RERANKING_STATE_TRACKER_FILENAME
+    state_file = out_path / str(_RR_CFG["state_tracker_filename"])
     tracker = StateTracker(state_file)
     if force:
         tracker.clear()
 
     # 1. Locate retrieval candidates source
-    candidates_filename = RerankingConfig.RERANKING_CANDIDATES_FILENAME
+    candidates_filename = str(_RR_CFG["candidates_filename"])
     target_in_file = None
     if input_file is not None:
         target_in_file = Path(input_file)
@@ -158,13 +142,13 @@ def run_auto_reranking(
         if candidates_in.exists():
             target_in_file = candidates_in
         else:
-            ret_out = PROJECT_ROOT / RerankingConfig.RERANKING_RETRIEVAL_OUTPUT_CANDIDATES_PATH
+            ret_out = settings.path(_RR_CFG["retrieval_output_candidates_path"])
             if ret_out.exists():
                 target_in_file = ret_out
 
     if target_in_file is None or not target_in_file.exists():
         print(f"[Warning] {candidates_filename} not found in: {in_dir}")
-        print(f"Please provide '{candidates_filename}' to {RerankingConfig.RERANKING_INPUT_DIR}/")
+        print(f"Please provide '{candidates_filename}' to {_RR_CFG['input_dir']}/")
         return []
 
     print(f"\n{'='*75}")
@@ -195,9 +179,9 @@ def run_auto_reranking(
 
     # 2. Read previous reranked results for deduplication
     prev_results = {}
-    out_chunks_filename = RerankingConfig.RERANKING_OUTPUT_CHUNKS_FILENAME
-    latest_filename = RerankingConfig.RERANKING_LATEST_OUTPUT_FILENAME
-    rerank_model = getattr(cfg, "RERANKER_MODEL", RerankingConfig.RERANKER_MODEL)
+    out_chunks_filename = str(_RR_CFG["output_chunks_filename"])
+    latest_filename = str(_RR_CFG["latest_output_filename"])
+    rerank_model = settings.env("RERANKER_MODEL")
     prev_file = out_path / out_chunks_filename
     if prev_file.exists():
         if not force:
@@ -255,7 +239,7 @@ def run_auto_reranking(
     reranked_results = []
     skipped_count = 0
     new_count = 0
-    preview_chars = RerankingConfig.RERANKING_QUERY_PREVIEW_CHARS
+    preview_chars = int(_RR_CFG["query_preview_chars"])
 
     for idx, item in enumerate(raw_retrieval, start=1):
         if not isinstance(item, dict):
@@ -352,5 +336,20 @@ def run_auto_reranking(
     return reranked_results
 
 
+def main():
+    parser = argparse.ArgumentParser(description="Run Reranking Node (Input -> Output)")
+    parser.add_argument("--force", action="store_true", help="Re-run everything from scratch")
+    parser.add_argument("--top-k", type=int, default=_default_rerank_top_k(), help="Number of reranked candidates to retain")
+    parser.add_argument("--input", type=str, default=None, help="Optional custom input candidates.json path")
+    parser.add_argument("--output", type=str, default=None, help="Optional custom output directory path")
+    args = parser.parse_args()
+    run_auto_reranking(
+        input_file=args.input,
+        output_dir=args.output,
+        top_k=args.top_k,
+        force=args.force,
+    )
+
+
 if __name__ == "__main__":
-    run_auto_reranking()
+    main()

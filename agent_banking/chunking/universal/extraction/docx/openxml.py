@@ -5,10 +5,10 @@ from html import escape
 from docx.oxml.ns import nsmap, qn
 from lxml import etree
 
-from agent_banking.chunking.config.settings import get_config_section, get_rules
+from agent_banking.config.settings import settings
 
-_OPENXML_RULES = get_rules("openxml")
-_TYPO_CFG = get_config_section("extraction")["docx"]["typography"]
+_OPENXML_RULES = settings.get("chunking.rules.openxml")
+_TYPO_CFG = settings.get("chunking.extraction.docx.typography")
 
 MC = _OPENXML_RULES["mc_namespace"]
 SUPPORTED_CHOICE_NAMESPACES = {nsmap[prefix] for prefix in _OPENXML_RULES["supported_choice_prefixes"]}

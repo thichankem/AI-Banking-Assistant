@@ -1,10 +1,10 @@
 """Shared provider options and diagnostic metadata for model routing."""
 
-from agent_banking.core.config.settings import CoreConfig
+from agent_banking.config.settings import settings
 from agent_banking.core.models import model_configured
 
-_MODELS_CFG = CoreConfig.CORE_MODELS
-_ROUTING_CFG = CoreConfig.CORE_MODEL_ROUTING
+_MODELS_CFG = settings.get("core.models")
+_ROUTING_CFG = settings.get("core.model_routing")
 _DEFAULT_PROFILE = _MODELS_CFG["default_profile"]
 _DEEP_PROFILE = _MODELS_CFG["deep_profile"]
 _METADATA_KEYS = tuple(_ROUTING_CFG["metadata_payload_keys"])

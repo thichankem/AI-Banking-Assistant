@@ -1,10 +1,10 @@
 """Associate images with literal surrounding text; never inspect image pixels."""
 import hashlib
 
-from agent_banking.chunking.config.settings import get_config_section, get_rules
+from agent_banking.config.settings import settings
 
-_IMAGE_CFG = get_config_section("enrichment")["image_context"]
-_TRANSIENT_IMAGE_FIELDS = tuple(get_rules("enrichment_rules")["transient_image_fields"])
+_IMAGE_CFG = settings.get("chunking.enrichment.image_context")
+_TRANSIENT_IMAGE_FIELDS = tuple(settings.get("chunking.rules.enrichment_rules.transient_image_fields"))
 
 IMAGE_POLICY = _IMAGE_CFG["policy"]
 CONTEXT_UNAVAILABLE = _IMAGE_CFG["context_unavailable_status"]

@@ -2,16 +2,15 @@
 
 from hashlib import sha256
 import math
-import os
+from os import getpid
 from pathlib import Path
 import sqlite3
 import threading
 import time
 
-from agent_banking.core.config.settings import CoreConfig, get_core_messages
-from agent_banking.core.environment import ROOT_DIR
+from agent_banking.config.settings import settings
 
-_RATE_CFG = CoreConfig.CORE_CLOUD_RATE_LIMIT
+_RATE_CFG = settings.get("core.cloud_rate_limit")
 _RATE_ENV = _RATE_CFG["env_var"]
 _DEFAULT_RPM = float(_RATE_CFG["default_requests_per_minute"])
 _DB_RELPATH = _RATE_CFG["database_relpath"]
@@ -20,14 +19,14 @@ _POLL_MIN_SLEEP = float(_RATE_CFG["poll_min_sleep_sec"])
 _POLL_MAX_SLEEP = float(_RATE_CFG["poll_max_sleep_sec"])
 _MAX_RETRY_DELAY = float(_RATE_CFG["max_retry_delay_sec"])
 _ENDPOINT_SUFFIXES = tuple(_RATE_CFG["endpoint_suffixes"])
-_MESSAGES = get_core_messages("cloud_rate_limit", "core_messages.yaml", "CORE_RATE_LIMIT_MESSAGES")
+_MESSAGES = settings.prompt_data("core.messages.cloud_rate_limit")
 _INIT_LOCK = threading.Lock()
 _SLOT_LOCK = threading.Lock()
 _INITIALIZED_DBS: set[tuple[str, int]] = set()
 
 
 def _db_init_key(database: Path) -> tuple[str, int]:
-    return (str(database.resolve()), os.getpid())
+    return (str(database.resolve()), getpid())
 
 
 def _reset_corrupted_db(database: Path) -> None:
@@ -81,15 +80,11 @@ def _ensure_db_initialized(database: Path) -> None:
 
 
 def _default_database_path():
-    target = ROOT_DIR
-    for part in str(_DB_RELPATH).replace("\\", "/").split("/"):
-        if part:
-            target = target / part
-    return target
+    return settings.path(_DB_RELPATH)
 
 
 def acquire_cloud_slot(model, endpoint, *, database=None):
-    rate = float(os.getenv(_RATE_ENV, str(_DEFAULT_RPM)))
+    rate = float(settings.env(_RATE_ENV, str(_DEFAULT_RPM)))
     if not math.isfinite(rate) or rate < 0:
         raise ValueError(_MESSAGES["invalid_rate_error"])
     if rate == 0:

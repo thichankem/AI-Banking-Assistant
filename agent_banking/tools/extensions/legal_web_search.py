@@ -1022,27 +1022,41 @@ def search_legal_web(query: str, as_of=None) -> dict:
         if status in {"ok", "invalid_legal_query"}:
             break
     cleaned_query = _strip_benign_quotes(query)
-    codes = {"".join(code.split()).upper() for code in _extract_document_codes(cleaned_query)}
-    if uncovered and len(codes) == 1 and _query_is_public_legal(cleaned_query):
-        documents, status = _gazette_articles(next(iter(codes)), uncovered)
-        attempts.append({"provider": "congbao", "status": status})
-        for doc in documents:
-            article = doc["business_metadata"]["legal_article"]
-            pool.append((doc, {article}, {article}, "congbao"))
-        selected, uncovered = _select_legal_evidence(pool, articles)
+    code_list = []
+    for raw_code in _extract_document_codes(cleaned_query):
+        norm_code = "".join(raw_code.split()).upper()
+        if norm_code and norm_code not in code_list:
+            code_list.append(norm_code)
+    if uncovered and 1 <= len(code_list) <= 2 and _query_is_public_legal(cleaned_query):
+        for code in code_list:
+            documents, status = _gazette_articles(code, uncovered)
+            attempts.append({"provider": "congbao", "status": status})
+            for doc in documents:
+                article = doc["business_metadata"]["legal_article"]
+                pool.append((doc, {article}, {article}, "congbao"))
+            selected, uncovered = _select_legal_evidence(pool, articles)
+            if not uncovered:
+                break
     elif (
         not articles
-        and len(codes) == 1
+        and 1 <= len(code_list) <= 2
         and _query_is_public_legal(cleaned_query)
         and (
             not selected
             or (_query_needs_scope_articles(cleaned_query) and _selected_lacks_scope_articles(selected))
         )
     ):
-        documents, status = _gazette_general(next(iter(codes)), cleaned_query)
-        attempts.append({"provider": "congbao", "status": status})
-        if documents:
-            gazette_pool = [(doc, set(), set(), "congbao") for doc in documents]
+        gazette_pool = []
+        for code in code_list:
+            documents, status = _gazette_general(code, cleaned_query)
+            attempts.append({"provider": "congbao", "status": status})
+            if len(code_list) == 2:
+                cap = 2
+            else:
+                cap = len(documents)
+            for doc in documents[:cap]:
+                gazette_pool.append((doc, set(), set(), "congbao"))
+        if gazette_pool:
             if selected:
                 pool = gazette_pool + pool
             else:

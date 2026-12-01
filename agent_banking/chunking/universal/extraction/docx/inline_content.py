@@ -4,7 +4,7 @@ import shlex
 
 from docx.oxml.ns import qn
 
-from agent_banking.chunking.config.settings import get_rules
+from agent_banking.config.settings import settings
 from .openxml import (
     EMBEDDED_CONTENT,
     MC,
@@ -17,7 +17,7 @@ from .openxml import (
     native_text,
 )
 
-_OPENXML_RULES = get_rules("openxml")
+_OPENXML_RULES = settings.get("chunking.rules.openxml")
 TEXT_NODES = set(_OPENXML_RULES["inline_text_nodes"])
 VISUAL_NODES = set(_OPENXML_RULES["inline_visual_nodes"])
 

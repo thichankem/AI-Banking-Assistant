@@ -18,9 +18,9 @@ try:
 except ImportError:
     import fitz
 
-from agent_banking.chunking.config.settings import get_config_section
+from agent_banking.config.settings import settings
 
-_DOCX_CFG = get_config_section("extraction")["docx"]
+_DOCX_CFG = settings.get("chunking.extraction.docx")
 _DEFAULT_DPI = _DOCX_CFG["figure_render_dpi"]
 _WORD_DPI = _DOCX_CFG["word_render_dpi"]
 _WORD_TIMEOUT = _DOCX_CFG["word_timeout"]
@@ -89,7 +89,7 @@ try {
         incoming = Path(directory) / "drawing.docx"
         outgoing = Path(directory) / "drawing.pdf"
         incoming.write_bytes(document_bytes)
-        environment = os.environ.copy()
+        environment = settings.subprocess_env()
         environment["CHUNKING_WORD_INPUT"] = str(incoming)
         environment["CHUNKING_WORD_OUTPUT"] = str(outgoing)
         result = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],

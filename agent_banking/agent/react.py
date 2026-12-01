@@ -4,15 +4,10 @@ import json
 
 from jsonschema import Draft202012Validator
 
-from agent_banking.agent.config.response_profiles import get_messages, get_prompt
-from agent_banking.agent.config.settings import (
-    get_financial_operations,
-    get_int_setting,
-    get_setting,
-)
 from agent_banking.agent.document_context import (
     _format_retrieved_doc_context, _unwrap_doc_dict
 )
+from agent_banking.config.settings import settings
 from agent_banking.core.chat import FallbackChatClient
 from agent_banking.core.models import auto_routing_enabled
 from agent_banking.core.policy_dates import policy_query_date
@@ -24,25 +19,30 @@ from agent_banking.tools.rag_tool import _extract_explicit_doc_codes
 from agent_banking.tools.tool_registry import BankingToolRegistry, ONCE_PER_TURN, is_extension, tool_contract, tool_input_schema
 from agent_banking.tracing.tracer import trace_span
 
+_AGT_CFG = settings.section("agent")
 
-MAX_EVIDENCE = get_int_setting("max_evidence")
-FALLBACK_ANSWER = get_prompt("FALLBACK_ANSWER")
-SIMULATED_TOOLS = set(get_setting("simulated_tools", ()))
-FINANCIAL_OPERATIONS = get_financial_operations()
+MAX_EVIDENCE = int(_AGT_CFG["max_evidence"])
+FALLBACK_ANSWER = settings.prompt("agent.messages.fallback_answer", "")
+SIMULATED_TOOLS = set(_AGT_CFG["simulated_tools"])
+FINANCIAL_OPERATIONS = {
+    op_name: (str(spec["tool"]), dict(spec["arg_mapping"]))
+    for op_name, spec in _AGT_CFG["financial_operations"].items()
+    if isinstance(spec, dict) and spec.get("tool") and isinstance(spec.get("arg_mapping"), dict)
+}
 
-_EVIDENCE_CONTEXT_MAX_CHARS = get_int_setting("evidence_context_max_chars")
-_EVIDENCE_MERGED_MAX_CHARS = get_int_setting("evidence_merged_max_chars")
-_SEARCH_TOP_K_MIN = get_int_setting("search_top_k_min")
-_SEARCH_TOP_K_MAX = get_int_setting("search_top_k_max")
-_SEARCH_TOP_K_DEFAULT = get_int_setting("search_top_k_default")
-_SEARCH_CANDIDATE_K_MAX = get_int_setting("search_candidate_k_max")
-_SEARCH_CANDIDATE_K_DEFAULT = get_int_setting("search_candidate_k_default")
-_CALCULATION_TOLERANCE_VND = get_int_setting("calculation_tolerance_vnd")
-_CALCULATION_MAX_VALUE = float(get_setting("calculation_max_value", 0))
-_MAX_CITATION_DIGITS = get_int_setting("max_citation_number_digits")
-_INTERNAL_THINKING_TAGS = tuple(get_setting("internal_thinking_tags", ()))
-_INCIDENT_DEFAULTS = dict(get_setting("incident_defaults") or {})
-_REACT_MESSAGES = get_messages("react")
+_EVIDENCE_CONTEXT_MAX_CHARS = int(_AGT_CFG["evidence_context_max_chars"])
+_EVIDENCE_MERGED_MAX_CHARS = int(_AGT_CFG["evidence_merged_max_chars"])
+_SEARCH_TOP_K_MIN = int(_AGT_CFG["search_top_k_min"])
+_SEARCH_TOP_K_MAX = int(_AGT_CFG["search_top_k_max"])
+_SEARCH_TOP_K_DEFAULT = int(_AGT_CFG["search_top_k_default"])
+_SEARCH_CANDIDATE_K_MAX = int(_AGT_CFG["search_candidate_k_max"])
+_SEARCH_CANDIDATE_K_DEFAULT = int(_AGT_CFG["search_candidate_k_default"])
+_CALCULATION_TOLERANCE_VND = int(_AGT_CFG["calculation_tolerance_vnd"])
+_CALCULATION_MAX_VALUE = float(_AGT_CFG["calculation_max_value"])
+_MAX_CITATION_DIGITS = int(_AGT_CFG["max_citation_number_digits"])
+_INTERNAL_THINKING_TAGS = tuple(_AGT_CFG["internal_thinking_tags"])
+_INCIDENT_DEFAULTS = dict(_AGT_CFG["incident_defaults"])
+_REACT_MESSAGES = settings.prompt_data("agent.messages.react", {})
 
 
 def legal_searches_remaining(calls):
@@ -518,10 +518,11 @@ class BankingReActNodes:
             sheet_lbl = ""
             if chk_sheet:
                 sheet_lbl = f" | Sheet {chk_sheet}"
-            verify_ctx = (
-                f"[Nguồn dữ liệu]: {chk_src}{sheet_lbl}\n"
-                f"[Kết quả tra cứu Excel có cấu trúc]: Đã kiểm tra toàn bộ {total_rows} dòng dữ liệu trong bảng "
-                "theo điều kiện truy vấn. Số dòng khớp: 0 (không tồn tại bản ghi thỏa mãn điều kiện)."
+            verify_ctx = settings.prompt(
+                "agent.react.excel_lookup_prefix",
+                chk_src=chk_src,
+                sheet_lbl=sheet_lbl,
+                total_rows=total_rows,
             )
             verify_id = (chk_src, f"excel-zero:{chk_sheet}:{total_rows}", "", verify_ctx)
             entry = next((item for item in evidence if tuple(item["identity"]) == verify_id), None)

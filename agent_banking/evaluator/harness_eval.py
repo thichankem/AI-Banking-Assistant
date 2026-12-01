@@ -11,25 +11,25 @@ import os
 import sys
 from time import perf_counter
 
-from agent_banking.evaluator.config.settings import (
-    EvaluatorConfig,
-    get_evaluator_messages,
-    get_evaluator_prompt,
-    resolve_repo_path,
-)
+from agent_banking.config.settings import settings
 
-GROUPS = EvaluatorConfig.DATASET_GROUPS
-_DS_CFG = EvaluatorConfig.DATASETS
-_HARNESS = EvaluatorConfig.HARNESS
-_FEEDBACK = get_evaluator_messages("feedback")
-_JUDGE_PROMPT = get_evaluator_prompt("HARNESS_JUDGE_PROMPT", "harness_judge.md")
+_DS_CFG = settings.get("evaluator.datasets")
+GROUPS = tuple(_DS_CFG["groups"])
+_HARNESS = settings.get("evaluator.harness")
+_FEEDBACK = settings.prompt_data("evaluator.feedback")
+_JUDGE_PROMPT = settings.prompt("evaluator.harness_judge")
+
+
+def _resolve_under(relpath, root=None):
+    base = Path(root) if root is not None else settings.ROOT_DIR
+    return base / str(relpath)
 
 
 def golden_cases(root):
     cases = []
     template = _DS_CFG["group_path_template"]
     for group in GROUPS:
-        path = resolve_repo_path(template.replace("{group}", group), root=root)
+        path = _resolve_under(template.replace("{group}", group), root=root)
         cases.extend({**case, "group": group, "key": f"{group}:{case['id']}"} for case in
                      json.loads(path.read_text(encoding="utf-8-sig")))
     expected_total = int(_DS_CFG["expected_total_cases"])
@@ -131,7 +131,7 @@ def trace_ids(row):
 
 
 def routing_metrics(output, results):
-    path = resolve_repo_path(_HARNESS["trace_relpath"], root=output)
+    path = _resolve_under(_HARNESS["trace_relpath"], root=output)
     wanted = {trace_id for row in results.values() for trace_id in trace_ids(row)}
     latencies = []
     usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
@@ -180,13 +180,11 @@ def routing_metrics(output, results):
 
 def run(args):
     root = Path(__file__).resolve().parents[2]
-    from agent_banking.core.environment import load_environment
-    load_environment()
     if args.code_root:
         # The benchmark runner is shared. All runtime imports below come from the pinned code copy.
         package = sys.modules["agent_banking"]
         package.__path__ = [str(args.code_root.resolve() / "agent_banking")]
-        for name in ("agent_banking.core.environment",):
+        for name in ("agent_banking.config.settings",):
             sys.modules.pop(name, None)
 
     from agent_banking.agent.model_protocol import StructuredModel

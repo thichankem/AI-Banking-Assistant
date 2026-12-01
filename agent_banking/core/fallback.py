@@ -1,4 +1,5 @@
 """Ordered, bounded fallback shared by every model consumer."""
+
 from dataclasses import dataclass, field
 import logging
 import math
@@ -9,16 +10,16 @@ import time
 from httpx import NetworkError, TimeoutException
 from openai import APIConnectionError
 
-from agent_banking.core.config.settings import CoreConfig, get_core_messages
+from agent_banking.config.settings import settings
 
 logger = logging.getLogger(__name__)
 
-_EP_DEFAULTS = CoreConfig.CORE_MODELS["endpoint_defaults"]
-_FALLBACK_CFG = CoreConfig.CORE_FALLBACK
+_EP_DEFAULTS = settings.get("core.models.endpoint_defaults")
+_FALLBACK_CFG = settings.get("core.fallback")
 _DEFAULT_RETRY_DELAYS = tuple(_FALLBACK_CFG["retry_delays"])
 _TEMP_STATUS_CODES = tuple(_FALLBACK_CFG["temporary_status_codes"])
 _PERMANENT_STATUS_CODES = frozenset({400, 401, 403, 404, 422})
-_MESSAGES = get_core_messages("fallback", "core_messages.yaml", "CORE_FALLBACK_MESSAGES")
+_MESSAGES = settings.prompt_data("core.messages.fallback")
 
 _CB_FAILURE_THRESHOLD = 3
 _CB_COOLDOWN_SECONDS = 30.0
@@ -102,7 +103,7 @@ class ModelFallbackError(RuntimeError):
     def __init__(self, module, failures):
         self.module = module
         self.failures = tuple(failures)
-        details = "; ".join(name + ": " + reason for name, reason in failures)
+        details = "; ".join(name + ": " + settings.mask_text(reason) for name, reason in failures)
         super().__init__(module + ": all model candidates failed (" + details + ")")
 
 
@@ -123,7 +124,6 @@ def run_fallback(module, candidates, operation, retry_delays=None):
     now = time.monotonic()
     use_cb = len(candidates) >= 2 and any(not _is_circuit_open(cand, now) for cand in candidates)
     for index, candidate in enumerate(candidates, start=1):
-        # Use positional labels so a misconfigured name cannot leak a secret.
         label = "candidate " + str(index)
         if not candidate.model or not candidate.url or not candidate.api_key:
             failures.append((label, _MESSAGES["missing_credential"]))
@@ -149,7 +149,7 @@ def run_fallback(module, candidates, operation, retry_delays=None):
                     reason += " HTTP " + str(status)
                     is_permanent_4xx = status in _PERMANENT_STATUS_CODES
                 elif isinstance(error, ValueError):
-                    snippet = " ".join(str(error).split())[:80]
+                    snippet = " ".join(settings.mask_text(error).split())[:80]
                     if snippet:
                         reason += ": " + snippet
                 if attempt + 1 == candidate.attempts or getattr(error, "retryable", True) is False or is_permanent_4xx:

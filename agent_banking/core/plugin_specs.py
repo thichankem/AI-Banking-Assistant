@@ -5,10 +5,10 @@ from pathlib import Path
 import yaml
 from jsonschema import Draft202012Validator
 
-from agent_banking.core.config.settings import CoreConfig, get_core_messages
+from agent_banking.config.settings import settings
 
-_SPEC_CFG = CoreConfig.CORE_PLUGIN_SPECS
-_MESSAGES = get_core_messages("plugin_specs", "core_messages.yaml", "CORE_PLUGIN_MESSAGES")
+_SPEC_CFG = settings.get("core.plugin_specs")
+_MESSAGES = settings.prompt_data("core.messages.plugin_specs")
 
 MAX_PACKAGE_FILE = int(_SPEC_CFG["max_package_file_bytes"])
 _MAX_PUBLIC_NAME_LENGTH = int(_SPEC_CFG["max_public_name_length"])

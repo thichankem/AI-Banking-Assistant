@@ -9,9 +9,9 @@ import stat
 import sys
 import tempfile
 
-from .config.settings import get_rules
+from agent_banking.config.settings import settings
 
-_PUB_RULES = get_rules("publication")
+_PUB_RULES = settings.get("chunking.rules.publication")
 _LOCK_FILENAME = _PUB_RULES["lock_filename"]
 _FILE_HASH_BLOCK_SIZE = _PUB_RULES["file_hash_block_size"]
 _CLEANUP_DIRECTORY_SPECS = tuple(

@@ -1,21 +1,4 @@
-"""
-Automated Vector DB & BM25 Indexing Runner (Auto Vector DB Node with Deduplication).
-===================================================================================
-Features:
-1. Ingests from agent_banking/embedding/output/embedded_chunks.json.
-2. Fallback input from agent_banking/vector_db/input/embedded_chunks.json.
-3. Computes SHA-256 hash across chunk content and vector properties.
-4. Checks StateTracker: Skips previously indexed chunks.
-5. Supports clean rebuild with --force flag.
-6. Emits indexing_manifest.json report with canonical fields.
-
-MANDATORY INVARIANTS:
-1. 0% REGEX LAW: No regex library or import re.
-2. ZERO TERNARY LAW: Explicit if/else statements only.
-4. NO __INIT__.PY: Direct module imports.
-5. 100% MERMAID: No draw.io.
-6. ZERO NOTEBOOKLM: No NotebookLM / NLM.
-"""
+"""Automated Vector DB & BM25 Indexing Runner with StateTracker deduplication."""
 
 import sys
 import json
@@ -24,6 +7,7 @@ import shutil
 import argparse
 from math import isfinite
 from pathlib import Path
+from types import SimpleNamespace
 
 if sys.platform == "win32":
     try:
@@ -32,19 +16,41 @@ if sys.platform == "win32":
     except Exception:
         pass
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
-if str(PROJECT_ROOT) not in sys.path:
-    sys.path.insert(0, str(PROJECT_ROOT))
-
-from agent_banking.core.settings import Config
+from agent_banking.config.settings import settings
 from agent_banking.core.document_revisions import copy_publication_revisions
 from agent_banking.chunking.universal.extraction.sources import legacy_source_resolver, source_key
 from agent_banking.chunking.universal.planning.schema import require_index_ready
-from agent_banking.vector_db.config.settings import VectorDBConfig
 from agent_banking.vector_db.qdrant_store import (
     QdrantBankingStore, configured_qdrant_connection, mark_publication_chunks, publication_scope,
 )
 from agent_banking.state_tracker import StateTracker
+
+PROJECT_ROOT = settings.ROOT_DIR
+_VDB_CFG = settings.section("vector_db")
+
+
+def _default_collection() -> str:
+    raw = settings.env("QDRANT_COLLECTION", "").strip()
+    if raw:
+        return raw
+    return str(_VDB_CFG["collection_name"])
+
+
+def _default_embedding_dim() -> int:
+    raw = settings.env("EMBEDDING_DIM", "").strip()
+    if raw:
+        return int(raw)
+    return int(_VDB_CFG["vector_size"])
+
+
+def Config():
+    return SimpleNamespace(
+        QDRANT_COLLECTION=_default_collection(),
+        EMBEDDING_DIM=_default_embedding_dim(),
+        QDRANT_STORAGE_PATH=str(_VDB_CFG["qdrant_storage_path"]),
+        QDRANT_SERVER_URL=settings.env("ABANK_QDRANT_SERVER_URL", "").strip(),
+        QDRANT_SERVER_API_KEY=settings.secret("ABANK_QDRANT_SERVER_API_KEY").get_secret_value(),
+    )
 
 
 def compute_chunk_hash(tracker, chunk, default_idx=0):
@@ -72,16 +78,16 @@ def run_auto_indexing(
         input_file = None
 
     cfg = Config()
-    in_dir = PROJECT_ROOT / VectorDBConfig.VECTOR_DB_INPUT_DIR
+    in_dir = PROJECT_ROOT / str(_VDB_CFG["input_dir"])
     in_dir.mkdir(parents=True, exist_ok=True)
 
     if output_dir is not None:
         out_path = Path(output_dir)
     else:
-        out_path = PROJECT_ROOT / VectorDBConfig.VECTOR_DB_OUTPUT_DIR
+        out_path = PROJECT_ROOT / str(_VDB_CFG["output_dir"])
     out_path.mkdir(parents=True, exist_ok=True)
 
-    state_file = out_path / VectorDBConfig.VECTOR_DB_STATE_TRACKER_FILENAME
+    state_file = out_path / str(_VDB_CFG["state_tracker_filename"])
     tracker = StateTracker(state_file)
     previous_records = tracker._active_records().copy()
     if force and not snapshot:
@@ -89,14 +95,14 @@ def run_auto_indexing(
 
     # 1. Tim nguon va dong bo embedded chunks
     target_in_file = None
-    in_chunks_name = VectorDBConfig.VECTOR_DB_INPUT_CHUNKS_FILENAME
+    in_chunks_name = str(_VDB_CFG["input_chunks_filename"])
     in_copy = in_dir / in_chunks_name
 
     if embedded_chunks is None:
         if input_file is not None:
             target_in_file = Path(input_file)
         else:
-            embed_out = PROJECT_ROOT / VectorDBConfig.VECTOR_DB_EMBEDDING_OUTPUT_CHUNKS_PATH
+            embed_out = PROJECT_ROOT / str(_VDB_CFG["embedding_output_chunks_path"])
             if embed_out.exists():
                 need_copy = not in_copy.exists() or embed_out.read_bytes() != in_copy.read_bytes()
                 if need_copy:
@@ -110,7 +116,7 @@ def run_auto_indexing(
                 target_in_file = in_copy
         if target_in_file is None:
             print(f"⚠️ Khong tim thay tap tin embedded chunks trong: {in_dir}")
-            print(f"Vui long bo file '{in_chunks_name}' vao {VectorDBConfig.VECTOR_DB_INPUT_DIR}/")
+            print(f"Vui long bo file '{in_chunks_name}' vao {_VDB_CFG['input_dir']}/")
             return {}
         if not target_in_file.exists():
             print(f"⚠️ Tap tin embedded chunks khong ton tai: {target_in_file}")
@@ -167,11 +173,11 @@ def run_auto_indexing(
             except Exception:
                 pass
 
-    canonical_payload_indexes = list(VectorDBConfig.VECTOR_DB_PAYLOAD_INDEX_FIELDS)
+    canonical_payload_indexes = list(_VDB_CFG["payload_index_fields"])
 
-    manifest_file = out_path / VectorDBConfig.VECTOR_DB_MANIFEST_FILENAME
-    collection_name = getattr(cfg, "QDRANT_COLLECTION", VectorDBConfig.QDRANT_COLLECTION)
-    embedding_dim = getattr(cfg, "EMBEDDING_DIM", VectorDBConfig.QDRANT_VECTOR_SIZE)
+    manifest_file = out_path / str(_VDB_CFG["manifest_filename"])
+    collection_name = getattr(cfg, "QDRANT_COLLECTION", _default_collection())
+    embedding_dim = getattr(cfg, "EMBEDDING_DIM", _default_embedding_dim())
 
     # Kiem tra nhanh: Neu khong force va khong use_memory, kiem tra xem tat ca chunks da xu ly chua
     if not force and not snapshot and not getattr(cfg, "QDRANT_SERVER_URL", ""):

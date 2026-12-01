@@ -18,11 +18,7 @@ if sys.platform == "win32":
     except Exception:
         pass
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
-if str(PROJECT_ROOT) not in sys.path:
-    sys.path.insert(0, str(PROJECT_ROOT))
-
-from agent_banking.core.config.settings import CoreConfig, get_core_messages
+from agent_banking.config.settings import settings
 from agent_banking.core.model_routing import apply_chat_options, ordered_candidates
 from agent_banking.core.models import model_configured
 from agent_banking.core.settings import Config
@@ -32,8 +28,12 @@ from agent_banking.agent.deep import BankingDeepAgent
 from agent_banking.agent.react import FALLBACK_ANSWER
 from agent_banking.tracing.tracer import LangSmithTraceRun, _sanitize_value, fingerprint, trace_span
 
-_AP_CFG = CoreConfig.CORE_AGENT_PIPELINE
-_MESSAGES = get_core_messages("agent_pipeline", "pipeline_messages.yaml", "AGENT_PIPELINE_MESSAGES")
+PROJECT_ROOT = settings.ROOT_DIR
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+_AP_CFG = settings.section("core")["agent_pipeline"]
+_MESSAGES = settings.prompt_data("core.pipeline.agent_pipeline")
 _NODE_LABELS = dict(_MESSAGES["node_labels"])
 
 _SESSION_LOCK_BUCKETS = int(_AP_CFG["session_lock_buckets"])
@@ -85,11 +85,7 @@ def _utc_now_iso() -> str:
 
 
 def _default_sqlite_db_path():
-    target = PROJECT_ROOT
-    for part in str(_AP_CFG["default_sqlite_relpath"]).replace("\\", "/").split("/"):
-        if part:
-            target = target / part
-    return str(target)
+    return str(settings.path(str(_AP_CFG["default_sqlite_relpath"])))
 
 
 class InteractionError(ValueError):
@@ -2201,7 +2197,7 @@ class BankingAgentPipeline:
     def _derive_session_title(cls, text: str) -> str:
         """Build a concise fallback session title directly from the customer's question."""
         clean, image_context = cls._extract_query_and_image_context(text)
-        default_img_prompt = "Hãy phân tích nội dung hình ảnh đính kèm và tư vấn hướng xử lý theo quy định của A-Bank."
+        default_img_prompt = str(_MESSAGES["attachment_default_query"])
         if not clean or clean == default_img_prompt:
             if image_context:
                 return "Phân tích hình ảnh đính kèm"
@@ -2325,14 +2321,9 @@ class BankingAgentPipeline:
         if client is None:
             return ""
 
-        system_prompt = (
-            "Bạn là trợ lý đặt tiêu đề ngắn cho phiên tư vấn ngân hàng A-Bank.\n"
-            "Hãy tóm tắt ý chính từ câu hỏi của khách hàng thành một tiêu đề tiếng Việt ngắn gọn, rõ nghĩa "
-            "(khoảng 3 đến 8 từ, tối đa 55 ký tự).\n"
-            "Quy tắc: Không dùng dấu ngoặc kép, không dấu chấm cuối câu, không trả lời câu hỏi, "
-            "không chép nguyên văn câu dài dòng, và tuyệt đối không đưa OTP, PIN, mật khẩu, số thẻ, số tài khoản vào tiêu đề.\n"
-            "Chỉ trả về duy nhất chuỗi tiêu đề."
-        )
+        system_prompt = str(_MESSAGES["session_title_system"])
+        title_temp = float(_AP_CFG["session_title_temperature"])
+        title_max_tokens = int(_AP_CFG["session_title_max_tokens"])
         messages = [
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_prompt},
@@ -2344,10 +2335,10 @@ class BankingAgentPipeline:
                 for candidate in candidates:
                     if candidate.protocol != "chat":
                         continue
-                    payload = {"messages": messages, "temperature": 0.2}
-                    apply_chat_options(payload, candidate, 64, sdk=True)
+                    payload = {"messages": messages, "temperature": title_temp}
+                    apply_chat_options(payload, candidate, title_max_tokens, sdk=True)
                     if candidate.send_temperature:
-                        payload["temperature"] = 0.2
+                        payload["temperature"] = title_temp
                     try:
                         response = client.create(_candidate=candidate, **payload)
                         content = str(response.choices[0].message.content or "")
@@ -2361,8 +2352,8 @@ class BankingAgentPipeline:
             response = client.create(
                 model=getattr(runtime, "model", ""),
                 messages=messages,
-                temperature=0.2,
-                max_tokens=64,
+                temperature=title_temp,
+                max_tokens=title_max_tokens,
             )
             content = str(response.choices[0].message.content or "")
             return self._sanitize_summarized_title(content)
@@ -2817,7 +2808,7 @@ class BankingAgentPipeline:
         in_guard_stage = dict(stages.get("input_guardrail") or {})
         out_guard_stage = dict(stages.get("output_guardrail") or {})
 
-        default_model = str(getattr(self.config, "AGENT_LLM_MODEL", "") or "DeepSeek-V4-Flash")
+        default_model = str(getattr(self.config, "AGENT_LLM_MODEL", "") or "agent-llm")
         coord_model = str(coord_stage.get("model") or default_model)
         if coord_model == "deterministic-engine":
             coord_model = default_model
@@ -2980,7 +2971,7 @@ class BankingAgentPipeline:
                     "detected_acronyms": [],
                 },
             )
-            emb_model = str(getattr(self.config, "EMBEDDING_MODEL_1024", "") or "multilingual-e5-large")
+            emb_model = str(getattr(self.config, "EMBEDDING_MODEL_1024", "") or "embedding-1024")
             _add_span(
                 "query_embedding",
                 "embedding",
@@ -2989,7 +2980,7 @@ class BankingAgentPipeline:
                 {"role": "embedding", "model": emb_model, "dimension": 1024, "cache_hit": True},
             )
             previews = []
-            rerank_model = str(getattr(self.config, "RERANKER_MODEL", "") or "bge-reranker-v2-m3")
+            rerank_model = str(getattr(self.config, "RERANKER_MODEL", "") or "reranker")
             for idx, ch in enumerate(chunks[:15]):
                 if not isinstance(ch, dict):
                     continue

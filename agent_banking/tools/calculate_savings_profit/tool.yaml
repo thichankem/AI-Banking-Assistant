@@ -1,6 +1,6 @@
 name: calculate_savings_profit
 title: Calculate Savings Deposit Interest
-description: Estimate interest and total amount at maturity based on sample interest rates. Results are simulated.
+description: Estimate simulated savings interest and maturity balance for any positive integer term (including 1, 2, 3, 6, 12, 24+ months). Always call when amount and term are given.
 inputSchema:
   $schema: https://json-schema.org/draft/2020-12/schema
   type: object
@@ -10,7 +10,7 @@ inputSchema:
       description: 'Savings deposit amount in VND (e.g., 100000000 is 100 million VND)'
     term_months:
       type: integer
-      description: 'Savings deposit term in months (e.g., 1, 3, 6, 12, 24 months)'
+      description: 'Deposit term in months (any integer >= 1, e.g. 1, 2, 3, 6, 12, 24)'
   required:
   - amount_vnd
   - term_months

@@ -1,22 +1,20 @@
 """LangGraph routes guarded banking harness actions and session checkpoints."""
 
-import os
 from pathlib import Path
 import sqlite3
 
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import END, START, StateGraph
 
-from agent_banking.agent.config.settings import get_setting
 from agent_banking.agent.deep import BankingDeepAgent
-from agent_banking.core.settings import Config
+from agent_banking.config.settings import settings
 from agent_banking.tracing.tracer import fingerprint, trace_node_context
 
 
 DEFAULT_SQLITE_DB = str(
-    Path(__file__).resolve().parent.parent / str(get_setting("default_sqlite_db_relpath", ""))
+    settings.path("agent_banking") / str(settings.get("agent.default_sqlite_db_relpath", ""))
 )
-ACTION_ROUTES = dict(get_setting("action_routes") or {})
+ACTION_ROUTES = dict(settings.get("agent.action_routes") or {})
 
 
 def create_persistent_checkpointer(db_path: str = DEFAULT_SQLITE_DB):
@@ -27,12 +25,15 @@ def create_persistent_checkpointer(db_path: str = DEFAULT_SQLITE_DB):
     conn = None
     try:
         from langgraph.checkpoint.sqlite import SqliteSaver
-        parent_dir = os.path.dirname(db_path)
-        if parent_dir:
-            os.makedirs(parent_dir, exist_ok=True)
-        conn = sqlite3.connect(db_path, check_same_thread=False)
+        parent_dir = Path(db_path).parent
+        if str(parent_dir) and str(parent_dir) != ".":
+            parent_dir.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(db_path, check_same_thread=False, timeout=30.0)
         checkpointer = SqliteSaver(conn)
         checkpointer.setup()
+        if str(db_path).startswith("/mnt/"):
+            conn.execute("PRAGMA journal_mode=DELETE;")
+            conn.execute("PRAGMA synchronous=NORMAL;")
         return checkpointer
     except Exception as e:
         if conn is not None:
@@ -113,8 +114,6 @@ def build_banking_agent_graph(
     nodes=None
 ):
     if nodes is None:
-        if config is None:
-            config = Config()
         if pipeline_instance is None:
             from agent_banking.pipeline import BankingRAGPipeline
 

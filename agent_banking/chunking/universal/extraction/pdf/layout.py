@@ -2,11 +2,11 @@
 import io
 import unicodedata
 
-from agent_banking.chunking.config.settings import get_config_section, get_rules
+from agent_banking.config.settings import settings
 from .tables import validate_table
 
-_PDF_RULES = get_rules("pdf")
-_LAYOUT_CFG = get_config_section("extraction")["pdf"]["layout"]
+_PDF_RULES = settings.get("chunking.rules.pdf")
+_LAYOUT_CFG = settings.get("chunking.extraction.pdf.layout")
 
 IGNORED_VISUAL_TYPES = set(_PDF_RULES["ignored_visual_types"])
 _ALLOWED_ELEMENT_TYPES = set(_PDF_RULES["allowed_element_types"])

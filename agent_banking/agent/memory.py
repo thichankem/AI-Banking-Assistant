@@ -1,25 +1,25 @@
 """Session-scoped working memory backed by the graph's SQLite checkpoint."""
 
-from agent_banking.agent.config.response_profiles import get_messages, get_prompt
-from agent_banking.agent.config.settings import get_int_setting, get_setting
 from agent_banking.agent.model_protocol import SUMMARY_SCHEMA
+from agent_banking.config.settings import settings
 from agent_banking.core.fallback import ModelFallbackError
 
+_AGT_CFG = settings.section("agent")
 
-RECENT_MESSAGES = get_int_setting("recent_messages")
-MAX_HISTORY_MESSAGES = get_int_setting("max_history_messages")
-MAX_HISTORY_CHARS = get_int_setting("max_history_chars")
-MAX_NOTES = get_int_setting("max_notes")
-MAX_COMPACT_PER_TURN = get_int_setting("max_compact_per_turn")
-SUMMARY_PROMPT = get_prompt("SUMMARY_PROMPT")
+RECENT_MESSAGES = int(_AGT_CFG["recent_messages"])
+MAX_HISTORY_MESSAGES = int(_AGT_CFG["max_history_messages"])
+MAX_HISTORY_CHARS = int(_AGT_CFG["max_history_chars"])
+MAX_NOTES = int(_AGT_CFG["max_notes"])
+MAX_COMPACT_PER_TURN = int(_AGT_CFG["max_compact_per_turn"])
+SUMMARY_PROMPT = settings.prompt("agent.memory.summary")
 
-_KEY_MAX_LENGTH = get_int_setting("memory_key_max_length")
-_KEY_ALLOWED_CHARS = str(get_setting("memory_key_allowed_chars", ""))
-_OLDER_MESSAGE_MAX_CHARS = get_int_setting("memory_older_message_max_chars")
-_FALLBACK_EXCERPT_CHARS = get_int_setting("memory_fallback_excerpt_chars")
-_SUMMARY_MAX_CHARS = get_int_setting("memory_summary_max_chars")
-_SUMMARY_MAX_TOKENS = get_int_setting("summary_max_tokens")
-_MEM_MESSAGES = get_messages("memory")
+_KEY_MAX_LENGTH = int(_AGT_CFG["memory_key_max_length"])
+_KEY_ALLOWED_CHARS = str(_AGT_CFG["memory_key_allowed_chars"])
+_OLDER_MESSAGE_MAX_CHARS = int(_AGT_CFG["memory_older_message_max_chars"])
+_FALLBACK_EXCERPT_CHARS = int(_AGT_CFG["memory_fallback_excerpt_chars"])
+_SUMMARY_MAX_CHARS = int(_AGT_CFG["memory_summary_max_chars"])
+_SUMMARY_MAX_TOKENS = int(_AGT_CFG["summary_max_tokens"])
+_MEM_MESSAGES = settings.prompt_data("agent.messages.memory", {})
 
 
 def memory_view(state: dict) -> dict:
@@ -48,7 +48,7 @@ def valid_key(key: str) -> bool:
 
 
 def change_note(memory: dict, decision: dict, user_messages: list[str], guard) -> tuple[dict, str]:
-    key = decision["key"].strip().lower()
+    key = decision["key"].strip(" \t\r\n`'\"").lower()
     if not valid_key(key):
         return memory, _MEM_MESSAGES.get("invalid_key", "")
     notes = dict(memory["notes"])
@@ -59,6 +59,10 @@ def change_note(memory: dict, decision: dict, user_messages: list[str], guard) -
     else:
         value = decision["value"].strip()
         # An exact quotation makes the source of a durable fact auditable.
+        if value and not any(value in message for message in user_messages):
+            unquoted = value.strip(" \t\r\n`'\"")
+            if unquoted and any(unquoted in message for message in user_messages):
+                value = unquoted
         if not value or not any(value in message for message in user_messages):
             return memory, _MEM_MESSAGES.get("value_must_quote_user", "")
         if guard(value) != value or "[REDACTED]" in value.upper() or "_REDACTED]" in value.upper():

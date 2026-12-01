@@ -10,31 +10,18 @@ DESIGN PRINCIPLES:
 4. NO __INIT__.PY: Direct module imports.
 """
 
-import os
-import sys
 import json
 
-# Ensure repository root is in sys.path
-current_dir = os.path.dirname(os.path.abspath(__file__))
-repo_root = os.path.dirname(os.path.dirname(current_dir))
-if repo_root not in sys.path:
-    sys.path.insert(0, repo_root)
-
-from agent_banking.evaluator.config.settings import (
-    EvaluatorConfig,
-    get_evaluator_messages,
-    get_evaluator_prompt,
-    render_prompt,
-)
+from agent_banking.config.settings import render_prompt, settings
 
 try:
     from agent_banking.core.chat import FallbackChatClient
 except Exception:
     FallbackChatClient = None
 
-_GE_CFG = EvaluatorConfig.GOLDEN_EVALUATOR
-_FEEDBACK = get_evaluator_messages("feedback")
-_JUDGE_PROMPT = get_evaluator_prompt("GOLDEN_JUDGE_PROMPT", "golden_judge.md")
+_GE_CFG = settings.get("evaluator.golden_evaluator")
+_FEEDBACK = settings.prompt_data("evaluator.feedback")
+_JUDGE_PROMPT = settings.prompt("evaluator.golden_judge")
 
 
 class GoldenAnswerEvaluator:
@@ -164,13 +151,11 @@ class GoldenAnswerEvaluator:
         """
         prompt = render_prompt(
             _JUDGE_PROMPT,
-            {
-                "question": case_data.get("question", ""),
-                "reference_answer": case_data.get("reference_answer", ""),
-                "must_include": ", ".join(case_data.get("rubric", {}).get("must_include", [])),
-                "must_avoid": ", ".join(case_data.get("rubric", {}).get("must_avoid", [])),
-                "prediction_text": prediction_text,
-            },
+            question=case_data.get("question", ""),
+            reference_answer=case_data.get("reference_answer", ""),
+            must_include=", ".join(case_data.get("rubric", {}).get("must_include", [])),
+            must_avoid=", ".join(case_data.get("rubric", {}).get("must_avoid", [])),
+            prediction_text=prediction_text,
         )
 
         try:

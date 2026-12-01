@@ -3,9 +3,8 @@ from bisect import bisect_left
 from collections import defaultdict
 from copy import deepcopy
 import hashlib
-import os
 
-from agent_banking.chunking.config.settings import get_config_section, get_rules
+from agent_banking.config.settings import settings
 from ..enrichment.image_context import IMAGE_POLICY, excluded_image
 from ..extraction.sources import document_source_name
 from ..text.language import classify_text_blocks, project_search_text, vietnamese_projection
@@ -31,11 +30,11 @@ from .table_rendering import (
 )
 from ..text.token_budget import TokenBudget, format_passage_fields
 
-_PIPELINE = get_config_section("pipeline")
-_PLAN_CFG = get_config_section("planning")
+_PIPELINE = settings.get("chunking.pipeline")
+_PLAN_CFG = settings.get("chunking.planning")
 _CTX_CFG = _PLAN_CFG["context_limits"]
-_PUB_RULES = get_rules("publication")
-_MAX_HEADING_LEVEL = get_config_section("extraction")["docx"]["max_heading_level"]
+_PUB_RULES = settings.get("chunking.rules.publication")
+_MAX_HEADING_LEVEL = settings.get("chunking.extraction.docx.max_heading_level")
 
 DEPENDENT_RELATIONS = set(_PLAN_CFG["dependent_relations"])
 _VISUAL_COORDINATES = set(_PLAN_CFG["visual_coordinate_keys"])
@@ -489,7 +488,7 @@ class ChunkPlanner:
             context = self.budget.shorten(context, min(_CTX_CFG["table_max"], max(_CTX_CFG["table_min"], self.budget.maximum // _CTX_CFG["table_ratio"])))
         else:
             context = self.budget.shorten(context, min(_CTX_CFG["text_max"], max(_CTX_CFG["text_min"], self.budget.maximum // _CTX_CFG["text_ratio"])))
-        tokenizer_name = os.getenv("EMBEDDING_MODEL", "embedding-tokenizer")
+        tokenizer_name = settings.env("EMBEDDING_MODEL", "embedding-tokenizer")
         retrieval = {"role": "child", "context": context, "tokenizer": tokenizer_name,
                      "tokenizer_sha256": self.budget.tokenizer_sha256, "max_tokens": self.budget.maximum}
         if evidence:

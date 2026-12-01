@@ -1,12 +1,11 @@
 """Grounded document ingestion, cloud semantics and exact passage budgets."""
 import hashlib
 import json
-import os
 import threading
 import time
 from pathlib import Path
 
-from agent_banking.chunking.config.settings import ChunkingConfig, get_config_section
+from agent_banking.config.settings import settings
 from .models.response_cache import PageVisionCache
 from .extraction.docx.extractor import DocxExtractor
 from .extraction.xlsx.extractor import XlsxExtractor, validate_excel_metadata
@@ -25,8 +24,9 @@ from .planning.schema import (
     generate_chunk_id, REQUIRED_UNIVERSAL_SCHEMA_KEYS, VALID_CHUNK_TYPES,
 )
 
-_PIPELINE = get_config_section("pipeline")
-_ENRICH_IMAGE_CFG = get_config_section("enrichment")["image_context"]
+_CHUNKING = settings.section("chunking")
+_PIPELINE = _CHUNKING["pipeline"]
+_ENRICH_IMAGE_CFG = _CHUNKING["enrichment"]["image_context"]
 
 PIPELINE_VERSION = _PIPELINE["version"]
 MODULE = Path(__file__).resolve().parent.parent
@@ -95,7 +95,7 @@ class UniversalDocxChunker:
             min_section_chars = min_section_size
         self.config = config
         if search_language is None:
-            search_language = getattr(config, "CHUNK_SEARCH_LANGUAGE", ChunkingConfig.CHUNK_SEARCH_LANGUAGE)
+            search_language = getattr(config, "CHUNK_SEARCH_LANGUAGE", _CHUNKING["search_language"])
         self.ocr_docx_images = ocr_docx_images
         self.excel_metadata = validate_excel_metadata(excel_metadata)
         self.include_hidden_sheets = bool(include_hidden_sheets)
@@ -125,7 +125,11 @@ class UniversalDocxChunker:
         if explicit_vision:
             ocr_workers = 1
         else:
-            ocr_workers = max(1, int(os.getenv("CHUNKING_OCR_WORKERS", getattr(config, "OCR_WORKERS", ChunkingConfig.OCR_WORKERS))))
+            raw_ocr = settings.env("CHUNKING_OCR_WORKERS")
+            if raw_ocr:
+                ocr_workers = max(1, int(raw_ocr))
+            else:
+                ocr_workers = max(1, int(getattr(config, "OCR_WORKERS", _CHUNKING["ocr_workers"])))
         try:
             self.pdf_extractor = PdfExtractor(
                 asset_dir or MODULE / _PIPELINE["asset_dir_relpath"], self.cache, vision_client, review_vision_client,

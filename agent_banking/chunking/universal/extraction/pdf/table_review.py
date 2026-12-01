@@ -3,18 +3,15 @@ from copy import deepcopy
 import hashlib
 import json
 
-from agent_banking.chunking.config.prompt_config import (
-    TABLE_ADJUDICATION_QUESTION,
-    TABLE_PIXEL_AUDIT_PROMPT,
-    TABLE_REPAIR_RETRY_PROMPT,
-    TABLE_REPAIR_SYSTEM_PROMPT,
-    render_prompt,
-)
-from agent_banking.chunking.config.settings import get_config_section
+from agent_banking.config.settings import render_prompt, settings
 from .layout import compact
 from .tables import table_from_html, validate_table
 
-_PDF_CFG = get_config_section("extraction")["pdf"]
+TABLE_ADJUDICATION_QUESTION = settings.prompt_data("chunking.table_review.adjudication")
+TABLE_PIXEL_AUDIT_PROMPT = settings.prompt("chunking.table_review.pixel_audit")
+TABLE_REPAIR_RETRY_PROMPT = settings.prompt("chunking.table_review.repair_retry")
+TABLE_REPAIR_SYSTEM_PROMPT = settings.prompt("chunking.table_review.repair_system")
+_PDF_CFG = settings.get("chunking.extraction.pdf")
 
 
 def numeric_signature(text):

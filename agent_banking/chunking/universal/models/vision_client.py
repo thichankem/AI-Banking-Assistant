@@ -2,30 +2,21 @@
 import base64
 import hashlib
 import json
-from agent_banking.chunking.config.models import VISION_CLIENT_SETTINGS
-from agent_banking.chunking.config.prompt_config import (
-    DOCUMENT_VISION_SCHEMA_REPAIR_PROMPT,
-    DOCUMENT_VISION_SYSTEM_PROMPT,
-    QWEN_VISION_SCHEMA_REPAIR_PROMPT,
-    QWEN_VISION_SYSTEM_PROMPT,
-    VISION_DEFAULT_ASK,
-    VISION_DEFAULT_INSTRUCTIONS,
-)
+from agent_banking.config.settings import settings
 from agent_banking.core.models import model_primary
 from agent_banking.core.fallback import ModelFallbackError
 
-_VISION_CFG = VISION_CLIENT_SETTINGS
+_VISION_CFG = settings.get("chunking.models.vision_client")
 _MIN_HEADING_LEVEL = _VISION_CFG["min_heading_level"]
 _MAX_HEADING_LEVEL = _VISION_CFG["max_heading_level"]
 _ALLOWED_IMAGE_DETAILS = tuple(_VISION_CFG["allowed_image_details"])
 
-
-def _ensure_env_loaded():
-    from agent_banking.core.environment import load_environment
-    load_environment()
-
-
-_ensure_env_loaded()
+DOCUMENT_VISION_SYSTEM_PROMPT = settings.prompt("chunking.vision.document_system")
+DOCUMENT_VISION_SCHEMA_REPAIR_PROMPT = settings.prompt("chunking.vision.document_schema_repair")
+VISION_DEFAULT_INSTRUCTIONS = settings.prompt("chunking.vision.default_instructions")
+VISION_DEFAULT_ASK = settings.prompt("chunking.vision.default_ask")
+_STRUCTURED_SYSTEM_PROMPT = settings.prompt("chunking.vision.structured_system")
+_STRUCTURED_SCHEMA_REPAIR_PROMPT = settings.prompt("chunking.vision.structured_schema_repair")
 
 
 class VisionPageOverflow(RuntimeError):
@@ -43,10 +34,10 @@ def _heading_level(value):
     return max(_MIN_HEADING_LEVEL, min(_MAX_HEADING_LEVEL, int(value)))
 
 
-class QwenVisionClient:
+class CloudVisionClient:
     allow_partial_layout = False
-    SCHEMA_REPAIR_PROMPT = "\n" + QWEN_VISION_SCHEMA_REPAIR_PROMPT
-    SYSTEM_PROMPT = QWEN_VISION_SYSTEM_PROMPT
+    SCHEMA_REPAIR_PROMPT = "\n" + _STRUCTURED_SCHEMA_REPAIR_PROMPT
+    SYSTEM_PROMPT = _STRUCTURED_SYSTEM_PROMPT
 
     def __init__(self, base_url=None, api_key=None, model=None, timeout=None,
                  max_retries=None, backoff_factor=_VISION_CFG["backoff_factor"],
@@ -419,7 +410,7 @@ class QwenVisionClient:
         return item
 
 
-class DocumentVisionClient(QwenVisionClient):
+class DocumentVisionClient(CloudVisionClient):
     """Focused extraction schema; interpretation is delegated to the text LLM."""
     allow_partial_layout = True
     SCHEMA_REPAIR_PROMPT = "\n" + DOCUMENT_VISION_SCHEMA_REPAIR_PROMPT
@@ -431,7 +422,3 @@ class DocumentVisionClient(QwenVisionClient):
         layout = super()._parse_and_validate_layout(text)
         place_reported_headings(layout, allow_unlocated=True)
         return layout
-
-
-# Vendor-neutral aliases
-CloudVisionClient = QwenVisionClient

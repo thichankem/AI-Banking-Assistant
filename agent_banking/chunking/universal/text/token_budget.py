@@ -1,19 +1,17 @@
 """Exact embedding token budgeting. Downloads tokenizer data, never model weights."""
 import hashlib
 from bisect import bisect_left, bisect_right
-import os
 from pathlib import Path
 import tempfile
 import threading
 import urllib.request
 
-from agent_banking.chunking.config.settings import get_config_section
-from agent_banking.core.environment import load_environment
+from agent_banking.config.settings import settings
 
 from .boundaries import protected_markup_spans as protected_markup_spans, safe_boundaries as safe_boundaries
 
-_TOK_CFG = get_config_section("tokenizer")
-_PIPELINE_CFG = get_config_section("pipeline")
+_TOK_CFG = settings.get("chunking.tokenizer")
+_PIPELINE_CFG = settings.get("chunking.pipeline")
 TOKENIZER_SHA256 = _TOK_CFG["sha256"]
 DEFAULT_TOKENIZER_URL = _TOK_CFG["default_url"]
 _DEFAULT_RELPATH = _TOK_CFG["default_relpath"]
@@ -53,7 +51,7 @@ def format_passage_fields(content, retrieval):
 
 
 def _expected_tokenizer_sha256():
-    configured = os.getenv("CHUNKING_TOKENIZER_SHA256", "").strip().lower()
+    configured = settings.env("CHUNKING_TOKENIZER_SHA256", "").strip().lower()
     if configured:
         return configured
     return TOKENIZER_SHA256
@@ -94,12 +92,11 @@ def _install_tokenizer(path, data):
 def get_tokenizer(path=None):
     global _TOKENIZER, _TOKENIZER_PATH, _TOKENIZER_DIGEST
     with _LOCK:
-        load_environment()
         from tokenizers import Tokenizer
         implicit = path is None
         legacy_paths = []
         if path is None:
-            configured = os.getenv("CHUNKING_TOKENIZER_PATH")
+            configured = settings.env("CHUNKING_TOKENIZER_PATH")
             if configured:
                 path = Path(configured)
             else:
@@ -118,7 +115,7 @@ def get_tokenizer(path=None):
                     if data is not None:
                         break
             if data is None:
-                url = os.getenv("TOKENIZER_URL") or os.getenv("EMBEDDING_TOKENIZER_URL") or DEFAULT_TOKENIZER_URL
+                url = settings.env("TOKENIZER_URL") or settings.env("EMBEDDING_TOKENIZER_URL") or DEFAULT_TOKENIZER_URL
                 if not url:
                     raise RuntimeError("Tokenizer file missing and TOKENIZER_URL is not configured")
                 with urllib.request.urlopen(url, timeout=_DOWNLOAD_TIMEOUT) as response:
@@ -129,7 +126,7 @@ def get_tokenizer(path=None):
         else:
             data = _verified_data(path)
             if data is None:
-                raise RuntimeError(f"Configured tokenizer is not the audited {os.getenv('EMBEDDING_MODEL', 'embedding')} tokenizer")
+                raise RuntimeError("Configured tokenizer does not match the expected checksum")
         digest = hashlib.sha256(data).hexdigest()
         tokenizer = Tokenizer.from_str(data.decode("utf-8"))
         tokenizer.no_truncation()

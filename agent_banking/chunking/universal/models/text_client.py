@@ -9,12 +9,12 @@ import time
 import urllib.error
 import urllib.request
 
-from agent_banking.chunking.config.models import TEXT_CLIENT_SETTINGS
+from agent_banking.config.settings import settings
 from agent_banking.core.model_routing import apply_chat_options, ordered_candidates, request_metadata, usage_metadata
 from agent_banking.tracing.tracer import annotate_span, trace_span
 
 logger = logging.getLogger("chunking.models")
-_TEXT_CFG = TEXT_CLIENT_SETTINGS
+_TEXT_CFG = settings.get("chunking.models.text_client")
 MAX_CLOUD_ATTEMPTS = _TEXT_CFG["max_cloud_attempts"]
 _DEFAULT_MAX_OUTPUT_TOKENS = _TEXT_CFG["default_max_output_tokens"]
 _CONTEXT_RESERVE_TOKENS = _TEXT_CFG["context_reserve_tokens"]

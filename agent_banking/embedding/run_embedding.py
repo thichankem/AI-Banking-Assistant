@@ -1,24 +1,11 @@
-"""
-Auto Embedding Node with Deduplication.
-==========================================================================
-Features:
-1. Reads chunks from agent_banking/chunking/output/all_chunks.json.
-2. Normalizes 100% of chunks to Target Universal Chunking Schema (13 standard fields).
-3. Strips all legacy fields (stats, location, element_ids, doc_name...).
-4. Formats Type-Aware Virtual Passages for dense retrieval.
-5. Deduplicates via StateTracker and SQLite WAL Cache on Virtual Passages.
-6. Exports results: embedded_chunks.json (13 fields + 'vector' 1024-d).
+"""Auto Embedding Node with Deduplication."""
 
-MANDATORY RULES (GEMINI.md & AGENTS.md):
-1. NO __INIT__.PY: Direct module imports.
-3. ZERO TERNARY: Explicit if/else statements only.
-4. 0% REGEX LAW: String methods only.
-"""
-
+import argparse
 import sys
 import json
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 if sys.platform == "win32":
     try:
@@ -27,12 +14,7 @@ if sys.platform == "win32":
     except Exception:
         pass
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
-if str(PROJECT_ROOT) not in sys.path:
-    sys.path.insert(0, str(PROJECT_ROOT))
-
-from agent_banking.core.settings import Config
-from agent_banking.embedding.config.settings import EmbeddingConfig
+from agent_banking.config.settings import settings
 from agent_banking.embedding.embedder import BankingEmbedder
 from agent_banking.state_tracker import StateTracker
 from agent_banking.chunking.universal.planning.schema import (
@@ -43,6 +25,21 @@ from agent_banking.chunking.universal.planning.schema import (
     infer_business_metadata,
     require_index_ready,
 )
+
+PROJECT_ROOT = settings.ROOT_DIR
+_EMB_CFG = settings.section("embedding")
+
+
+def Config():
+    return SimpleNamespace(
+        BATCH_SIZE=int(_EMB_CFG["batch_size"]),
+        EMBEDDING_INPUT_DIR=str(_EMB_CFG["input_dir"]),
+        EMBEDDING_OUTPUT_DIR=str(_EMB_CFG["output_dir"]),
+        EMBEDDING_DIM=int(settings.env("EMBEDDING_DIM") or _EMB_CFG["embedding_dim"]),
+        EMBEDDING_MODEL_1024=settings.env("EMBEDDING_MODEL"),
+        EMBEDDING_URL=settings.env("EMBEDDING_URL") or (settings.env("BASE_URL").rstrip("/") + "/embeddings"),
+        STORAGE_DIR=settings.path(settings.get("core.paths.storage_relpath")),
+    )
 
 
 def normalize_universal_chunk(chunk, vector=None):
@@ -67,7 +64,7 @@ def normalize_universal_chunk(chunk, vector=None):
     if not source:
         source = chunk.get("doc_name")
     if not source:
-        source = EmbeddingConfig.EMBEDDING_DEFAULT_SOURCE_NAME
+        source = str(_EMB_CFG["default_source_name"])
     else:
         # Published snapshots use the exact source name for indexing ownership.
         metadata = chunk.get("business_metadata")
@@ -203,18 +200,18 @@ def run_auto_embedding(
     """
     cfg = Config()
     if batch_size is None:
-        batch_size = getattr(cfg, "BATCH_SIZE", EmbeddingConfig.BATCH_SIZE)
+        batch_size = getattr(cfg, "BATCH_SIZE", int(_EMB_CFG["batch_size"]))
 
-    in_dir = PROJECT_ROOT / getattr(cfg, "EMBEDDING_INPUT_DIR", EmbeddingConfig.EMBEDDING_INPUT_DIR)
+    in_dir = PROJECT_ROOT / getattr(cfg, "EMBEDDING_INPUT_DIR", str(_EMB_CFG["input_dir"]))
     in_dir.mkdir(parents=True, exist_ok=True)
 
     if output_dir is not None:
         out_path = Path(output_dir)
     else:
-        out_path = PROJECT_ROOT / getattr(cfg, "EMBEDDING_OUTPUT_DIR", EmbeddingConfig.EMBEDDING_OUTPUT_DIR)
+        out_path = PROJECT_ROOT / getattr(cfg, "EMBEDDING_OUTPUT_DIR", str(_EMB_CFG["output_dir"]))
     out_path.mkdir(parents=True, exist_ok=True)
 
-    state_file = out_path / EmbeddingConfig.EMBEDDING_STATE_TRACKER_FILENAME
+    state_file = out_path / str(_EMB_CFG["state_tracker_filename"])
     tracker = StateTracker(state_file)
     if force:
         tracker.clear()
@@ -222,9 +219,9 @@ def run_auto_embedding(
     # 1. Locate input chunks file (prioritizing all_chunks.json with Universal Schema)
     target_in_file = None
     published_input = False
-    manifest_name = EmbeddingConfig.EMBEDDING_CHUNKING_MANIFEST_FILENAME
-    all_chunks_name = EmbeddingConfig.EMBEDDING_ALL_CHUNKS_FILENAME
-    input_chunks_name = EmbeddingConfig.EMBEDDING_INPUT_CHUNKS_FILENAME
+    manifest_name = str(_EMB_CFG["chunking_manifest_filename"])
+    all_chunks_name = str(_EMB_CFG["all_chunks_filename"])
+    input_chunks_name = str(_EMB_CFG["input_chunks_filename"])
     if input_file is not None:
         candidate_path = Path(input_file)
         if candidate_path.is_dir():
@@ -240,7 +237,7 @@ def run_auto_embedding(
         else:
             target_in_file = candidate_path
     else:
-        chunking_out = PROJECT_ROOT / EmbeddingConfig.EMBEDDING_CHUNKING_OUTPUT_DIR / all_chunks_name
+        chunking_out = PROJECT_ROOT / str(_EMB_CFG["chunking_output_dir"]) / all_chunks_name
         publication = chunking_out.parent / manifest_name
         if publication.exists():
             target_in_file = publication
@@ -293,17 +290,18 @@ def run_auto_embedding(
         except Exception:
             pass
 
-    cache_filename = Path(EmbeddingConfig.EMBEDDING_CACHE_DB_PATH).name
+    cache_filename = Path(str(_EMB_CFG["cache_db_path"])).name
     if hasattr(cfg, "STORAGE_DIR"):
-        cache_db_path = str(cfg.STORAGE_DIR / cache_filename)
+        cache_db_path = str(Path(cfg.STORAGE_DIR) / cache_filename)
     else:
-        cache_db_path = str(PROJECT_ROOT / EmbeddingConfig.EMBEDDING_CACHE_DB_PATH)
+        cache_db_path = str(PROJECT_ROOT / str(_EMB_CFG["cache_db_path"]))
 
+    emb_dim = getattr(cfg, "EMBEDDING_DIM", int(settings.env("EMBEDDING_DIM") or _EMB_CFG["embedding_dim"]))
     embedder = BankingEmbedder(
-        dimension=getattr(cfg, "EMBEDDING_DIM", EmbeddingConfig.EMBEDDING_DIM),
-        model_name=getattr(cfg, "EMBEDDING_MODEL_1024", EmbeddingConfig.EMBEDDING_MODEL_1024),
-        embedding_url=getattr(cfg, "EMBEDDING_URL", EmbeddingConfig.EMBEDDING_URL),
-        cache_db_path=cache_db_path
+        dimension=emb_dim,
+        model_name=getattr(cfg, "EMBEDDING_MODEL_1024", None),
+        embedding_url=getattr(cfg, "EMBEDDING_URL", None),
+        cache_db_path=cache_db_path,
     )
 
     # Normalize all raw_chunks to 13 Universal Schema fields and link sequence
@@ -311,7 +309,7 @@ def run_auto_embedding(
 
     # 2. Read existing output file if available for vector reuse
     existing_vectors = {}
-    out_chunks_name = EmbeddingConfig.EMBEDDING_OUTPUT_CHUNKS_FILENAME
+    out_chunks_name = str(_EMB_CFG["output_chunks_filename"])
     prev_out_file = out_path / out_chunks_name
     if prev_out_file.exists():
         if not force:
@@ -400,8 +398,8 @@ def run_auto_embedding(
     atomic_json(out_file, final_embedded_chunks)
 
     # Sample vectors for inspection
-    sample_count = EmbeddingConfig.EMBEDDING_SAMPLE_COUNT
-    preview_dims = EmbeddingConfig.EMBEDDING_SAMPLE_VECTOR_PREVIEW_DIMS
+    sample_count = int(_EMB_CFG["sample_count"])
+    preview_dims = int(_EMB_CFG["sample_vector_preview_dims"])
     sample_vectors = []
     for c in final_embedded_chunks[:sample_count]:
         vec = c.get("vector", [])
@@ -421,16 +419,16 @@ def run_auto_embedding(
             "vector_tail_5": v_tail
         })
 
-    sample_file = out_path / EmbeddingConfig.EMBEDDING_SAMPLE_OUTPUT_FILENAME
+    sample_file = out_path / str(_EMB_CFG["sample_output_filename"])
     with open(sample_file, "w", encoding="utf-8") as fp:
         json.dump(sample_vectors, fp, ensure_ascii=False, indent=2)
 
-    manifest_file = out_path / EmbeddingConfig.EMBEDDING_OUTPUT_MANIFEST_FILENAME
+    manifest_file = out_path / str(_EMB_CFG["output_manifest_filename"])
     manifest_data = {
         "module": "embedding",
         "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
-        "model_name": getattr(cfg, "EMBEDDING_MODEL_1024", EmbeddingConfig.EMBEDDING_MODEL_1024),
-        "dimension": getattr(cfg, "EMBEDDING_DIM", EmbeddingConfig.EMBEDDING_DIM),
+        "model_name": "configured",
+        "dimension": embedder.dimension,
         "total_chunks": len(final_embedded_chunks),
         "skipped_chunks": skipped_count,
         "new_embedded_chunks": new_embedded_count,
@@ -445,5 +443,20 @@ def run_auto_embedding(
     return final_embedded_chunks
 
 
+def main():
+    parser = argparse.ArgumentParser(description="Run Embedding Node (Input -> Output)")
+    parser.add_argument("--force", action="store_true", help="Re-run everything from scratch")
+    parser.add_argument("--batch-size", type=int, default=int(_EMB_CFG["batch_size"]), help="Batch size for embedding calls")
+    parser.add_argument("--input", type=str, default=None, help="Input chunks file path")
+    parser.add_argument("--output", type=str, default=None, help="Output directory path")
+    args = parser.parse_args()
+    run_auto_embedding(
+        input_file=args.input,
+        output_dir=args.output,
+        force=args.force,
+        batch_size=args.batch_size,
+    )
+
+
 if __name__ == "__main__":
-    run_auto_embedding()
+    main()

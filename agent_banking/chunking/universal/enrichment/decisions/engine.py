@@ -6,14 +6,7 @@ import json
 import math
 from pathlib import Path
 
-from agent_banking.chunking.config.prompt_config import (
-    BREADCRUMB_HIERARCHY_PROMPT,
-    DECISION_ENGINE_VERSION,
-    PERIOD_BOUNDARIES_PROMPT,
-    PROMPT_PAIRS_PROMPT,
-    render_prompt,
-)
-from agent_banking.chunking.config.settings import get_config_section
+from agent_banking.config.settings import render_prompt, settings
 from agent_banking.core.models import auto_routing_enabled, chain_fingerprint, model_primary
 from agent_banking.tracing.tracer import annotate_span, trace_stage
 from ...extraction.docx.extractor import MAX_HEADING_LEVEL
@@ -31,8 +24,12 @@ from ...text.language import classify_text_blocks
 from ...models.text_client import cloud_json, ordered_parallel, validate_decisions
 from ...models.response_cache import PageVisionCache
 
-_DECISIONS_CFG = get_config_section("enrichment")["decisions"]
-_CACHE_CFG = get_config_section("cache")
+BREADCRUMB_HIERARCHY_PROMPT = settings.prompt_data("chunking.decisions.breadcrumb_hierarchy")
+DECISION_ENGINE_VERSION = settings.prompt("chunking.versions.decision_engine_version")
+PERIOD_BOUNDARIES_PROMPT = settings.prompt_data("chunking.decisions.period_boundaries")
+PROMPT_PAIRS_PROMPT = settings.prompt_data("chunking.decisions.prompt_pairs")
+_DECISIONS_CFG = settings.get("chunking.enrichment.decisions")
+_CACHE_CFG = settings.get("chunking.cache")
 _BREADCRUMB_CFG = _DECISIONS_CFG["breadcrumb"]
 _PAIR_CFG = _DECISIONS_CFG["prompt_pairs"]
 _PERIOD_CFG = _DECISIONS_CFG["period_boundaries"]

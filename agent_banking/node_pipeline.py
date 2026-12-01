@@ -18,7 +18,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from agent_banking.core.config.settings import CoreConfig, get_core_messages
+from agent_banking.config.settings import settings
 from agent_banking.chunking.run_chunking import atomic_json, run_auto_chunking
 from agent_banking.embedding.run_embedding import run_auto_embedding
 from agent_banking.vector_db.run_vector_db import run_auto_indexing
@@ -29,8 +29,8 @@ from agent_banking.tracing.run_tracing import run_auto_tracing
 from agent_banking.skills.run_skills import run_auto_skills
 from agent_banking.tools.run_tools import run_auto_tools
 
-_NP_CFG = CoreConfig.CORE_NODE_PIPELINE
-_MESSAGES = get_core_messages("node_pipeline", "pipeline_messages.yaml", "NODE_PIPELINE_MESSAGES")
+_NP_CFG = settings.get("core.node_pipeline")
+_MESSAGES = settings.prompt_data("core.pipeline.node_pipeline")
 
 _NODES = list(_NP_CFG["nodes"])
 _NODE_ALIASES = {k: tuple(v) for k, v in _NP_CFG["node_aliases"].items()}

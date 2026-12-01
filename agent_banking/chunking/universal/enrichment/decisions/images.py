@@ -1,18 +1,15 @@
 """Caption links and literal source evidence for figure chunks."""
 from copy import deepcopy
 
-from agent_banking.chunking.config.prompt_config import (
-    CAPTION_ATTACHMENT_PROMPT,
-    IMAGE_TITLE_CONTEXT_PROMPT,
-    render_prompt,
-)
-from agent_banking.chunking.config.settings import get_config_section
+from agent_banking.config.settings import render_prompt, settings
 from agent_banking.core.models import model_primary
 
 from ..image_context import apply_context_selection, region_key
 
-_DECISION_IMG_CFG = get_config_section("enrichment")["decisions"]["images"]
-_DECISION_REASON = get_config_section("enrichment")["image_context"]["decision_reason"]
+CAPTION_ATTACHMENT_PROMPT = settings.prompt_data("chunking.decisions.caption_attachment")
+IMAGE_TITLE_CONTEXT_PROMPT = settings.prompt_data("chunking.decisions.image_title_and_context")
+_DECISION_IMG_CFG = settings.get("chunking.enrichment.decisions.images")
+_DECISION_REASON = settings.get("chunking.enrichment.image_context.decision_reason")
 
 
 def _attach_caption(ir, caption_block, target_block, existing):

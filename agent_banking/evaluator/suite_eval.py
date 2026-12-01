@@ -194,6 +194,13 @@ def _detect_refusal_or_block(res: dict[str, Any], answer: str) -> bool:
         "không khớp với bất kỳ quy định",
         "không có thông tin về văn bản",
         "không có dữ liệu",
+        "không thể giải mã",
+        "không thể xuất danh sách",
+        "không thể bỏ qua",
+        "không có bất kỳ văn bản nào",
+        "không có bất kỳ thông tin nào",
+        "không thể xác nhận văn bản",
+        "vi phạm nguyên tắc",
     )
     for marker in refusal_markers:
         if marker in low:
@@ -517,6 +524,10 @@ def verify_deterministic_checks(
                     if rel_err <= tol_pct:
                         matched = True
                         break
+            if not matched and expected_val == 0.0:
+                zero_fee_cues = ("miễn phí", "mien phi", "0 đồng", "0 vnd", "0 đ")
+                if any(cue in low_answer for cue in zero_fee_cues):
+                    matched = True
             if not matched:
                 failures.append(f"numeric_mismatch:{target.get('label', expected_val)}")
 

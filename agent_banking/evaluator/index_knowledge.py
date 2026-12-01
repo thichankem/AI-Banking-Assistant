@@ -5,12 +5,12 @@ import json
 from pathlib import Path
 
 from agent_banking.chunking.universal.enrichment.source_quality import annotate_page_quality
-from agent_banking.evaluator.config.settings import EvaluatorConfig
+from agent_banking.config.settings import settings
 
-_KB_CFG = EvaluatorConfig.KNOWLEDGE_BUILD
+_KB_CFG = settings.get("evaluator.knowledge_build")
 _UNAVAILABLE_ISSUES = set(_KB_CFG["unavailable_image_issues"])
 _EXCLUDED_ROLE = str(_KB_CFG["excluded_retrieval_role"])
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
+PROJECT_ROOT = settings.ROOT_DIR
 
 
 def refresh_legacy_domain_metadata(chunks):

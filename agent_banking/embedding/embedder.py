@@ -1,36 +1,40 @@
-"""
-Banking Document Embedder Module.
-======================================================================
-Core Responsibilities:
-1. Receives chunk lists from Chunker (13-field Universal Schema).
-2. Formats Type-Aware Virtual Passages for text, table, and multimodal content.
-3. Checks local persistent SQLite WAL cache on formatted Virtual Passages.
-4. Generates dense vectors via configured cloud API or deterministic fallback.
-5. Normalizes L2-norm and attaches vector to each chunk.
+"""Banking Document Embedder with Type-Aware Virtual Passages and SQLite WAL cache."""
 
-DESIGN PRINCIPLES (GEMINI.md & AGENTS.md):
-1. 0% REGEX LAW: String methods only, no regex imports or functions.
-2. ZERO TERNARY LAW: Explicit if/else statements only, no ternary operators.
-4. NO __INIT__.PY: Direct module imports.
-"""
-
-import os
 import math
 import struct
 import sqlite3
 import hashlib
 from pathlib import Path
+
+from agent_banking.config.settings import settings
 from agent_banking.core.models import model_primary
-from agent_banking.embedding.config.settings import EmbeddingConfig
 from agent_banking.tracing.tracer import trace_span
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
+_EMB_CFG = settings.section("embedding")
+
+
+def _default_embedding_dim() -> int:
+    raw = settings.env("EMBEDDING_DIM", "").strip()
+    if raw:
+        return int(raw)
+    return int(_EMB_CFG["embedding_dim"])
+
+
+def _embedding_defaults() -> tuple[str, int, str, str]:
+    try:
+        primary = model_primary("embedding")
+        return primary.model, primary.dimension, primary.api_key, primary.url
+    except Exception:
+        return (
+            settings.env("EMBEDDING_MODEL"),
+            _default_embedding_dim(),
+            "",
+            settings.env("EMBEDDING_URL"),
+        )
 
 
 class BankingEmbedder:
-    """
-    High-performance, lightweight dense embedding pipeline for banking RAG.
-    """
+    """High-performance dense embedding pipeline for banking RAG."""
 
     def __init__(
         self,
@@ -40,31 +44,21 @@ class BankingEmbedder:
         embedding_url=None,
         cache_db_path=None
     ):
-        try:
-            primary = model_primary("embedding")
-            cfg_model = primary.model
-            cfg_dim = primary.dimension
-            cfg_key = primary.api_key
-            cfg_url = primary.url
-        except Exception:
-            cfg_model = EmbeddingConfig.EMBEDDING_MODEL_1024
-            cfg_dim = EmbeddingConfig.EMBEDDING_DIM
-            cfg_key = ""
-            cfg_url = EmbeddingConfig.EMBEDDING_URL
+        cfg_model, cfg_dim, cfg_key, cfg_url = _embedding_defaults()
 
         self.model_name = model_name
         if self.model_name is None:
             if cfg_model:
                 self.model_name = cfg_model
             else:
-                self.model_name = EmbeddingConfig.EMBEDDING_MODEL_1024
+                self.model_name = settings.env("EMBEDDING_MODEL")
 
         self.dimension = dimension
         if self.dimension is None:
             if cfg_dim:
                 self.dimension = cfg_dim
             else:
-                self.dimension = EmbeddingConfig.EMBEDDING_DIM
+                self.dimension = _default_embedding_dim()
 
         self.api_key = api_key
         if self.api_key is None:
@@ -75,19 +69,14 @@ class BankingEmbedder:
             if cfg_url:
                 self.embedding_url = cfg_url
             else:
-                self.embedding_url = EmbeddingConfig.EMBEDDING_URL
+                self.embedding_url = settings.env("EMBEDDING_URL")
 
-        self.cache_enabled = EmbeddingConfig.EMBEDDING_CACHE_ENABLED
+        self.cache_enabled = bool(_EMB_CFG["cache_enabled"])
         effective_cache_path = cache_db_path
         if not effective_cache_path:
-            effective_cache_path = EmbeddingConfig.EMBEDDING_CACHE_DB_PATH
+            effective_cache_path = str(_EMB_CFG["cache_db_path"])
 
-        # Resolve absolute SQLite cache path based on project root
-        raw_path = Path(effective_cache_path)
-        if raw_path.is_absolute():
-            self.cache_path = raw_path
-        else:
-            self.cache_path = (PROJECT_ROOT / raw_path).resolve()
+        self.cache_path = settings.path(effective_cache_path).resolve()
 
         self.last_cache_hits = 0
         self.last_cache_misses = 0
@@ -98,15 +87,19 @@ class BankingEmbedder:
     # -------------------------------------------------------------------------
     # 1. LOCAL SQLITE WAL CACHE LAYER
     # -------------------------------------------------------------------------
+    def _connect_cache(self):
+        conn = sqlite3.connect(self.cache_path, timeout=float(_EMB_CFG["sqlite_timeout_sec"]))
+        conn.execute(f"PRAGMA busy_timeout={int(_EMB_CFG['sqlite_busy_timeout_ms'])};")
+        return conn
+
     def _init_cache(self):
         """Initialize SQLite cache table with WAL PRAGMAs for high throughput."""
-        conn = sqlite3.connect(self.cache_path, timeout=EmbeddingConfig.EMBEDDING_SQLITE_TIMEOUT_SEC)
+        conn = self._connect_cache()
         try:
-            conn.execute(f"PRAGMA journal_mode={EmbeddingConfig.EMBEDDING_SQLITE_JOURNAL_MODE};")
-            conn.execute(f"PRAGMA synchronous={EmbeddingConfig.EMBEDDING_SQLITE_SYNCHRONOUS};")
-            conn.execute(f"PRAGMA busy_timeout={EmbeddingConfig.EMBEDDING_SQLITE_BUSY_TIMEOUT_MS};")
-            conn.execute(f"PRAGMA cache_size={EmbeddingConfig.EMBEDDING_SQLITE_CACHE_SIZE_KB};")
-            conn.execute(f"PRAGMA mmap_size={EmbeddingConfig.EMBEDDING_SQLITE_MMAP_SIZE_BYTES};")
+            conn.execute(f"PRAGMA journal_mode={_EMB_CFG['sqlite_journal_mode']};")
+            conn.execute(f"PRAGMA synchronous={_EMB_CFG['sqlite_synchronous']};")
+            conn.execute(f"PRAGMA cache_size={int(_EMB_CFG['sqlite_cache_size_kb'])};")
+            conn.execute(f"PRAGMA mmap_size={int(_EMB_CFG['sqlite_mmap_size_bytes'])};")
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS cache (
                     hash_key TEXT PRIMARY KEY,
@@ -123,7 +116,7 @@ class BankingEmbedder:
             clean_text = str(virtual_passage).strip()
         else:
             clean_text = ""
-        key_version = EmbeddingConfig.EMBEDDING_CACHE_KEY_VERSION
+        key_version = str(_EMB_CFG["cache_key_version"])
         key_material = f"{key_version}:{self.embedding_url}:{self.model_name}:{self.dimension}:{self._passage_limit()}:{clean_text}"
         return hashlib.sha256(key_material.encode("utf-8")).hexdigest()
 
@@ -141,12 +134,11 @@ class BankingEmbedder:
         if not clean_str:
             return None
 
-        passage_prefix = EmbeddingConfig.EMBEDDING_PASSAGE_PREFIX
+        passage_prefix = str(_EMB_CFG["passage_prefix"])
         prefix_len = len(passage_prefix)
         h = self._get_hash(clean_str)
-        conn = sqlite3.connect(self.cache_path, timeout=EmbeddingConfig.EMBEDDING_SQLITE_TIMEOUT_SEC)
+        conn = self._connect_cache()
         try:
-            conn.execute(f"PRAGMA busy_timeout={EmbeddingConfig.EMBEDDING_SQLITE_BUSY_TIMEOUT_MS};")
             row = conn.execute("SELECT vector FROM cache WHERE hash_key = ?", (h,)).fetchone()
             if row:
                 return list(struct.unpack(f"{self.dimension}f", row[0]))
@@ -174,11 +166,10 @@ class BankingEmbedder:
             return {}
         results = {}
         unique_hashes = list(set(hashes))
-        batch_size = EmbeddingConfig.EMBEDDING_CACHE_QUERY_BATCH_SIZE
+        batch_size = int(_EMB_CFG["cache_query_batch_size"])
 
-        conn = sqlite3.connect(self.cache_path, timeout=EmbeddingConfig.EMBEDDING_SQLITE_TIMEOUT_SEC)
+        conn = self._connect_cache()
         try:
-            conn.execute(f"PRAGMA busy_timeout={EmbeddingConfig.EMBEDDING_SQLITE_BUSY_TIMEOUT_MS};")
             for i in range(0, len(unique_hashes), batch_size):
                 sub_hashes = unique_hashes[i:i + batch_size]
                 placeholders = ",".join("?" for _ in sub_hashes)
@@ -201,9 +192,8 @@ class BankingEmbedder:
             blob = struct.pack(f"{self.dimension}f", *vec)
             records.append((h, blob))
 
-        conn = sqlite3.connect(self.cache_path, timeout=EmbeddingConfig.EMBEDDING_SQLITE_TIMEOUT_SEC)
+        conn = self._connect_cache()
         try:
-            conn.execute(f"PRAGMA busy_timeout={EmbeddingConfig.EMBEDDING_SQLITE_BUSY_TIMEOUT_MS};")
             conn.executemany("INSERT OR REPLACE INTO cache (hash_key, vector) VALUES (?, ?);", records)
             conn.commit()
         finally:
@@ -221,7 +211,7 @@ class BankingEmbedder:
         for img in images:
             if isinstance(img, dict):
                 raw_cap = None
-                for key in EmbeddingConfig.EMBEDDING_IMAGE_CAPTION_FIELDS:
+                for key in _EMB_CFG["image_caption_fields"]:
                     candidate = img.get(key)
                     if candidate is not None and str(candidate).strip():
                         raw_cap = candidate
@@ -276,10 +266,10 @@ class BankingEmbedder:
             raw_content = ""
         raw_content = str(raw_content).strip()
 
-        passage_prefix = EmbeddingConfig.EMBEDDING_PASSAGE_PREFIX
+        passage_prefix = str(_EMB_CFG["passage_prefix"])
         prefix_len = len(passage_prefix)
-        legacy_markers = EmbeddingConfig.EMBEDDING_LEGACY_PREFIX_MARKERS
-        labels = EmbeddingConfig.EMBEDDING_PASSAGE_LABELS
+        legacy_markers = tuple(_EMB_CFG["legacy_prefix_markers"])
+        labels = dict(_EMB_CFG["labels"])
 
         # Clean duplicate prefix markers
         clean_content = raw_content
@@ -412,7 +402,7 @@ class BankingEmbedder:
             if clean_parent.startswith(passage_prefix):
                 clean_parent = clean_parent[prefix_len:].strip()
 
-            max_parent_chars = EmbeddingConfig.EMBEDDING_MAX_PARENT_SUMMARY_CHARS
+            max_parent_chars = int(_EMB_CFG["max_parent_summary_chars"])
             if clean_parent and len(clean_parent) <= max_parent_chars and clean_parent != clean_content:
                 body = f"{clean_content}\n[{labels['parent_summary_tag']}: {clean_parent}]"
             else:
@@ -429,10 +419,10 @@ class BankingEmbedder:
     # -------------------------------------------------------------------------
     @staticmethod
     def _l2_normalize(vec):
-        if not EmbeddingConfig.EMBEDDING_NORMALIZE:
+        if not bool(_EMB_CFG["normalize_embeddings"]):
             return list(vec)
         norm = math.sqrt(sum(x * x for x in vec))
-        if norm > EmbeddingConfig.EMBEDDING_L2_NORM_EPSILON:
+        if norm > float(_EMB_CFG["l2_norm_epsilon"]):
             return [x / norm for x in vec]
         return vec
 
@@ -449,7 +439,7 @@ class BankingEmbedder:
             raise RuntimeError("Cloud embedding model, endpoint and credential are required")
         from agent_banking.chunking.universal.models.text_client import cloud_json
 
-        eps = EmbeddingConfig.EMBEDDING_L2_NORM_EPSILON
+        eps = float(_EMB_CFG["l2_norm_epsilon"])
 
         def validate(body):
             items = sorted(body.get("data", []), key=lambda item: item.get("index", -1))
@@ -470,8 +460,8 @@ class BankingEmbedder:
             "model": self.model_name,
             "input": texts,
             "dimensions": self.dimension,
-            "encoding_format": EmbeddingConfig.EMBEDDING_ENCODING_FORMAT,
-            "input_text_truncate": EmbeddingConfig.EMBEDDING_INPUT_TEXT_TRUNCATE,
+            "encoding_format": str(_EMB_CFG["encoding_format"]),
+            "input_text_truncate": str(_EMB_CFG["input_text_truncate"]),
             "input_type": input_type,
         }
         body = cloud_json(self.embedding_url, self.api_key, payload,
@@ -479,13 +469,13 @@ class BankingEmbedder:
         return validate(body)
 
     def _passage_limit(self):
-        raw_limit = os.getenv("MAX_PASSAGE_TOKENS")
-        if raw_limit is not None and raw_limit.strip() != "":
+        raw_limit = settings.env("MAX_PASSAGE_TOKENS", "")
+        if raw_limit.strip() != "":
             limit = int(raw_limit.strip())
         else:
-            limit = EmbeddingConfig.EMBEDDING_MAX_PASSAGE_TOKENS
-        min_limit = EmbeddingConfig.EMBEDDING_MIN_PASSAGE_TOKENS_LIMIT
-        max_limit = EmbeddingConfig.EMBEDDING_MAX_PASSAGE_TOKENS_LIMIT
+            limit = int(_EMB_CFG["max_passage_tokens"])
+        min_limit = int(_EMB_CFG["min_passage_tokens_limit"])
+        max_limit = int(_EMB_CFG["max_passage_tokens_limit"])
         if not min_limit <= limit <= max_limit:
             raise ValueError(f"MAX_PASSAGE_TOKENS must be between {min_limit} and {max_limit}")
         return limit
@@ -509,7 +499,7 @@ class BankingEmbedder:
         budget = TokenBudget(limit, limit, get_tokenizer())
         if budget.count(passage) <= limit:
             return [(passage, 1)]
-        passage_prefix = EmbeddingConfig.EMBEDDING_PASSAGE_PREFIX
+        passage_prefix = str(_EMB_CFG["passage_prefix"])
         prefix = passage_prefix + "\n"
         text = passage.removeprefix(passage_prefix).lstrip("\n")
         # Embedding windows can split math notation while the original chunk keeps it intact.
@@ -527,7 +517,7 @@ class BankingEmbedder:
 
         if is_query:
             input_type = "query"
-            query_prefix = EmbeddingConfig.EMBEDDING_QUERY_PREFIX
+            query_prefix = str(_EMB_CFG["query_prefix"])
             if text.startswith(query_prefix):
                 virtual_passage = text
             else:
@@ -549,7 +539,7 @@ class BankingEmbedder:
                 cached_long = self._get_cached_vector(virtual_passage)
                 if cached_long:
                     return cached_long
-                query_prefix = EmbeddingConfig.EMBEDDING_QUERY_PREFIX
+                query_prefix = str(_EMB_CFG["query_prefix"])
                 body = virtual_passage.removeprefix(query_prefix).lstrip("\n")
                 spans = budget.split(
                     body,
@@ -612,7 +602,7 @@ class BankingEmbedder:
         """Generate embedding vector for a search query."""
         return self.embed_text(query, is_query=True)
 
-    def embed_chunks(self, chunks, batch_size=EmbeddingConfig.BATCH_SIZE):
+    def embed_chunks(self, chunks, batch_size=int(_EMB_CFG["batch_size"])):
         """
         Embed a list of chunks, attaching dense vector to each chunk.
         Preserves 100% of chunk content in chunk['content'].
@@ -682,7 +672,7 @@ class BankingEmbedder:
 
         return chunks
 
-    def embed_documents(self, texts, batch_size=EmbeddingConfig.BATCH_SIZE):
+    def embed_documents(self, texts, batch_size=int(_EMB_CFG["batch_size"])):
         """Generate vectors for a list of raw text documents."""
         if not texts:
             return []

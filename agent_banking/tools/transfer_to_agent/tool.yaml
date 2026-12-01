@@ -1,6 +1,6 @@
 name: transfer_to_agent
 title: Transfer to Online Human Advisor
-description: Simulate transfer status to human advisors based on sample working hours.
+description: Simulate transfer to human advisor by working hours. Include returned hotline (1900 6688) in reply.
 inputSchema:
   $schema: https://json-schema.org/draft/2020-12/schema
   type: object

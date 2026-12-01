@@ -8,7 +8,7 @@ from docx.enum.style import WD_STYLE_TYPE
 from docx.oxml import parse_xml
 from docx.oxml.ns import qn
 
-from agent_banking.chunking.config.settings import get_config_section
+from agent_banking.config.settings import settings
 from ...enrichment.image_context import IMAGE_POLICY
 from .typography import (
     MAX_HEADING_LEVEL,
@@ -31,9 +31,9 @@ from .openxml import (
     native_math,
 )
 
-_PIPELINE = get_config_section("pipeline")
-_DOCX_CFG = get_config_section("extraction")["docx"]
-_DEFAULT_SEARCH_LANG = get_config_section(None)["search_language"]
+_PIPELINE = settings.get("chunking.pipeline")
+_DOCX_CFG = settings.get("chunking.extraction.docx")
+_DEFAULT_SEARCH_LANG = settings.get("chunking.search_language")
 
 
 def apply_typography_hierarchy(ir, cache=None):

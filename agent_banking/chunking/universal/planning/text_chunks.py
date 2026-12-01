@@ -2,13 +2,13 @@
 from bisect import bisect_left, bisect_right
 from functools import lru_cache
 
-from agent_banking.chunking.config.settings import get_config_section
+from agent_banking.config.settings import settings
 from .partitioning import atoms_for, optimal_partition
 from .source_spans import find_sentence_gap_ends, find_word_starts, has_visible_text
 from ..text.boundaries import safe_boundaries
 from ..text.language import project_search_text
 
-_TEXT_CFG = get_config_section("planning")["text_chunks"]
+_TEXT_CFG = settings.get("chunking.planning.text_chunks")
 _ATOM_BOUNDARY_SCORE = _TEXT_CFG["atom_boundary_score"]
 _BLOCK_END_SCORE = _TEXT_CFG["block_end_score"]
 _SENTENCE_GAP_SCORE = _TEXT_CFG["sentence_gap_score"]

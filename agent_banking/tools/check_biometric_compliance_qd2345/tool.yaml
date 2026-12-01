@@ -10,7 +10,7 @@ inputSchema:
     single_tx_amount_vnd:
       type: number
       default: 0.0
-      description: Amount of the current transaction being initiated (VND)
+      description: "Transaction amount (VND). For 'trên 10 triệu'/'trên 10 củ', pass > 10000000 (e.g. 10000001), not 10000000."
     daily_cumulative_amount_vnd:
       type: number
       default: 0.0

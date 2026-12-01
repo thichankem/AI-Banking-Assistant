@@ -2,10 +2,10 @@
 import math
 from bisect import bisect_right
 
-from agent_banking.chunking.config.settings import get_config_section
+from agent_banking.config.settings import settings
 from ..text.boundaries import safe_boundaries
 
-_PART_CFG = get_config_section("planning")["partitioning"]
+_PART_CFG = settings.get("chunking.planning.partitioning")
 _DEFAULT_STRIDE = _PART_CFG["stride"]
 _MAX_RAW_CHARS_PER_ATOM = _PART_CFG["max_raw_chars_per_atom"]
 _COHESION_WEIGHT = _PART_CFG["cohesion_weight"]

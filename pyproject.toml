@@ -32,3 +32,20 @@ dev = ["pytest>=9.2.0"]
 
 [tool.uv]
 package = false
+
+[tool.pytest.ini_options]
+testpaths = [
+    "agent_banking/agent/tests",
+    "agent_banking/chunking/tests",
+    "agent_banking/evaluator/policy_retrieval_check.py",
+    "agent_banking/evaluator/rag_regression_check.py",
+]
+python_files = ["test_*.py", "*_check.py"]
+norecursedirs = [
+    "dataset",
+    "outputs",
+    "vector_db",
+    ".venv",
+    ".venv-linux",
+    "node_modules",
+]

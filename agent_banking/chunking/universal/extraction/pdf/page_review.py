@@ -5,14 +5,7 @@ from html.parser import HTMLParser
 import io
 import json
 
-from agent_banking.chunking.config.prompt_config import (
-    CLOUD_OCR_PAGE_PROMPT as SCAN_PAGE_PROMPT,
-    PDF_PAGE_REPAIR_PROMPT,
-    PDF_PROMPT_VERSION,
-    PDF_REGION_CROP_INSTRUCTION,
-    PDF_SCHEMA_VERSION,
-)
-from agent_banking.chunking.config.settings import get_config_section, get_rules
+from agent_banking.config.settings import settings
 from agent_banking.core.numeric_tokens import extract_canonical_numeric_tokens
 from agent_banking.core.search_text import search_key
 from agent_banking.tracing.tracer import annotate_span, trace_stage
@@ -22,8 +15,14 @@ from .layout import (
 )
 from .tables import table_from_html, validate_table
 
-_PDF_CFG = get_config_section("extraction")["pdf"]
-_PDF_RULES = get_rules("pdf")
+_PDF_CFG = settings.get("chunking.extraction.pdf")
+_PDF_RULES = settings.get("chunking.rules.pdf")
+
+SCAN_PAGE_PROMPT = settings.prompt("chunking.pdf_extractor.cloud_page")
+PDF_PAGE_REPAIR_PROMPT = settings.prompt("chunking.pdf_extractor.page_repair")
+PDF_PROMPT_VERSION = settings.prompt("chunking.versions.pdf_prompt_version")
+PDF_REGION_CROP_INSTRUCTION = settings.prompt("chunking.pdf_extractor.region_crop_instruction")
+PDF_SCHEMA_VERSION = settings.prompt("chunking.versions.pdf_schema_version")
 
 OCR_MAX_OUTPUT_TOKENS = _PDF_CFG["ocr_max_output_tokens"]
 _SCHEMA_ISSUES = set(_PDF_RULES["schema_issues"])
@@ -112,7 +111,7 @@ class PdfVisualReviewer:
     def read(self, pixels, native, width, height, region_depth=0, *, allow_ocr_additions=False, attempt_budget=None,
              review_incomplete=False, prefer_halves=False):
         from ...models.text_client import CloudAttempts
-        from ...models.vision_client import DocumentVisionClient, QwenVisionClient, VisionPageOverflow
+        from ...models.vision_client import CloudVisionClient, DocumentVisionClient, VisionPageOverflow
         from agent_banking.core.fallback import ModelFallbackError
         from agent_banking.core.models import auto_routing_enabled, chain_fingerprint, get_model_chain
 
@@ -168,7 +167,7 @@ class PdfVisualReviewer:
             reserved = 2
         for index, client in enumerate(clients):
             allowance = max(0, attempt_budget.remaining - reserved)
-            if isinstance(client, QwenVisionClient):
+            if isinstance(client, CloudVisionClient):
                 allowance = min(allowance, client.max_retries + 1)
             for _ in range(allowance):
                 if not attempt_budget.remaining:
@@ -180,7 +179,7 @@ class PdfVisualReviewer:
                 else:
                     prompt = instructions
                 try:
-                    if isinstance(client, QwenVisionClient):
+                    if isinstance(client, CloudVisionClient):
                         routing = {}
                         if routed and (repair or region_depth or index):
                             routing["route_reason"] = "visual_review"

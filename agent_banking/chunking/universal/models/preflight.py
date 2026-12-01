@@ -4,14 +4,13 @@ from io import BytesIO
 
 from PIL import Image, ImageDraw
 
-from agent_banking.chunking.config.models import PREFLIGHT_SETTINGS
-from agent_banking.chunking.config.prompt_config import PREFLIGHT_CANARIES
+from agent_banking.config.settings import settings
 from agent_banking.core.models import auto_routing_enabled, get_model_chain
 from .text_client import _cloud_json, _routed_chat_profile, apply_chat_profile, validate_decisions
 from .vision_client import DocumentVisionClient
 
-_PREFLIGHT = PREFLIGHT_SETTINGS
-_CANARIES = PREFLIGHT_CANARIES
+_PREFLIGHT = settings.get("chunking.models.preflight")
+_CANARIES = settings.prompt_data("chunking.preflight.canaries")
 _CANARY_VALUE = _PREFLIGHT["canary_value"]
 
 

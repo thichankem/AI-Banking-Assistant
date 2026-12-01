@@ -11,19 +11,16 @@ from ..enrichment.model_warnings import optional_model_call, record_model_warnin
 from ..models.text_client import CloudAttempts, MAX_CLOUD_ATTEMPTS, cloud_json, ordered_parallel
 from ..text.language import classify_text_blocks
 from .partitioning import atoms_for as atoms_for, optimal_partition as optimal_partition
+from agent_banking.config.settings import render_prompt, settings
 from agent_banking.core.models import model_primary, chain_fingerprint
-from agent_banking.chunking.config.prompt_config import (
-    ATOM_SCORE_VERSION,
-    BOUNDARY_PROMPT,
-    BOUNDARY_REPAIR_PROMPT,
-    BOUNDARY_VERSION,
-    START_PROMPT,
-    START_REPAIR_PROMPT,
-    render_prompt,
-)
-from agent_banking.chunking.config.settings import get_config_section
 
-_SEM_CFG = get_config_section("planning")["semantic_boundaries"]
+ATOM_SCORE_VERSION = settings.prompt("chunking.versions.atom_score_version")
+BOUNDARY_PROMPT = settings.prompt("chunking.semantic_boundaries.boundary")
+BOUNDARY_REPAIR_PROMPT = settings.prompt("chunking.semantic_boundaries.boundary_repair")
+BOUNDARY_VERSION = settings.prompt("chunking.versions.boundary_version")
+START_PROMPT = settings.prompt("chunking.semantic_boundaries.start")
+START_REPAIR_PROMPT = settings.prompt("chunking.semantic_boundaries.start_repair")
+_SEM_CFG = settings.get("chunking.planning.semantic_boundaries")
 START_SCORE = _SEM_CFG["start_score"]
 UNAVAILABLE_METHOD = _SEM_CFG["unavailable_method"]
 ATOMS_PER_WINDOW = _SEM_CFG["atoms_per_window"]

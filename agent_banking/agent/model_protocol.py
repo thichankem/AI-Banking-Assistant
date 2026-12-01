@@ -2,35 +2,34 @@
 
 import json
 import math
-import os
 import time
 
 from jsonschema import Draft202012Validator
 
-from agent_banking.agent.config.response_profiles import get_prompt
-from agent_banking.agent.config.settings import get_float_setting, get_int_setting, get_setting
+from agent_banking.config.settings import settings
 from agent_banking.core.chat import CHAT_TRACE_METADATA
 from agent_banking.core.cloud_rate_limit import retry_delay
 from agent_banking.core.fallback import ModelFallbackError, is_temporary_error
 from agent_banking.core.model_routing import apply_chat_options, ordered_candidates, request_metadata, usage_metadata
 from agent_banking.tracing.tracer import trace_span
 
+_AGT_CFG = settings.section("agent")
 
-_CONTEXT_BYTES_DEFAULT = get_int_setting("context_bytes_default")
-_PROMPT_OVERHEAD_BYTES = get_int_setting("prompt_overhead_bytes")
-_MAX_STRUCTURED_RESPONSE_CHARS = get_int_setting("max_structured_response_chars")
-_MAX_REQUEST_ATTEMPTS = get_int_setting("max_request_attempts")
-_DEFAULT_REQUEST_MAX_TOKENS = get_int_setting("default_request_max_tokens")
-_DEFAULT_TEMPERATURE = get_float_setting("default_temperature")
-_RETRY_BACKOFF_CAP_SECONDS = get_int_setting("retry_backoff_cap_seconds")
-_PACK_WEIGHTS = dict(get_setting("context_pack_weights") or {})
-_REVIEW_FEEDBACK_MAX_CHARS = get_int_setting("review_feedback_max_chars")
-_REVIEW_ISSUE_ITEM_MAX_CHARS = get_int_setting("review_issue_item_max_chars")
-_REVIEW_ISSUE_PROBLEM_MAX_CHARS = get_int_setting("review_issue_problem_max_chars")
+_CONTEXT_BYTES_DEFAULT = int(_AGT_CFG["context_bytes_default"])
+_PROMPT_OVERHEAD_BYTES = int(_AGT_CFG["prompt_overhead_bytes"])
+_MAX_STRUCTURED_RESPONSE_CHARS = int(_AGT_CFG["max_structured_response_chars"])
+_MAX_REQUEST_ATTEMPTS = int(_AGT_CFG["max_request_attempts"])
+_DEFAULT_REQUEST_MAX_TOKENS = int(_AGT_CFG["default_request_max_tokens"])
+_DEFAULT_TEMPERATURE = float(_AGT_CFG["default_temperature"])
+_RETRY_BACKOFF_CAP_SECONDS = int(_AGT_CFG["retry_backoff_cap_seconds"])
+_PACK_WEIGHTS = dict(_AGT_CFG["context_pack_weights"])
+_REVIEW_FEEDBACK_MAX_CHARS = int(_AGT_CFG["review_feedback_max_chars"])
+_REVIEW_ISSUE_ITEM_MAX_CHARS = int(_AGT_CFG["review_issue_item_max_chars"])
+_REVIEW_ISSUE_PROBLEM_MAX_CHARS = int(_AGT_CFG["review_issue_problem_max_chars"])
 
-_JSON_REPAIR_STRICT_PROMPT = get_prompt("JSON_REPAIR_STRICT_PROMPT")
-_JSON_REPAIR_ROUTED_PROMPT = get_prompt("JSON_REPAIR_ROUTED_PROMPT")
-_ACTION_FIELDS_PREFIX = get_prompt("ACTION_FIELDS_PREFIX")
+_JSON_REPAIR_STRICT_PROMPT = settings.prompt("agent.protocol.json_repair_strict")
+_JSON_REPAIR_ROUTED_PROMPT = settings.prompt("agent.protocol.json_repair_routed")
+_ACTION_FIELDS_PREFIX = settings.prompt("agent.protocol.action_fields_header")
 
 
 def object_schema(properties: dict, required: list[str]) -> dict:
@@ -542,7 +541,7 @@ class StructuredModel:
         self.client = client
         self.review_client = review_client
         self.model = model
-        self.context_bytes = int(os.getenv("AGENT_CONTEXT_BYTES", str(_CONTEXT_BYTES_DEFAULT)))
+        self.context_bytes = int(settings.env("AGENT_CONTEXT_BYTES", str(_CONTEXT_BYTES_DEFAULT)))
 
     def request(self, system: str, data: dict, schemas: list[dict], max_tokens=None, *, concise=False,
                 role="agent", deep_reason=None, normalize=None) -> dict:
@@ -601,6 +600,9 @@ class StructuredModel:
             elif result.get("kind") == "confirm":
                 if isinstance(result.get("proposal"), str):
                     result["proposal"] = result["proposal"].strip()[:480]
+            elif result.get("kind") in ("tool", "skill"):
+                if result.get("arguments") is None:
+                    result["arguments"] = {}
             if any(schema is REVIEW_SCHEMA or schema is ARTIFACT_REVIEW_SCHEMA for schema in schemas):
                 result = _normalize_review(result)
             if normalize is not None:

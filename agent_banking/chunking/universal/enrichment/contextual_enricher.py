@@ -1,9 +1,9 @@
 # -*- coding: utf-8 -*-
-"""LLM Contextual Retrieval Enricher (DeepSeek-V4-Flash + SQLite WAL Cache).
+"""LLM Contextual Retrieval Enricher (Cloud LLM + SQLite WAL Cache).
 
 Generates clean, UI-noise-free `situated_context` summaries for chunks that lack
 document-level context (especially digital app PDF guides and split tables),
-improving both Dense Embedding (multilingual-e5-large) and Cross-Encoder ranking.
+improving both Dense Embedding (1024-dim) and Cross-Encoder ranking.
 
 COMPLIANCE WITH GEMINI.md:
 - 0% REGEX LAW: Pure string methods only.
@@ -14,9 +14,11 @@ COMPLIANCE WITH GEMINI.md:
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import json
 
+from agent_banking.config.settings import settings
 from agent_banking.core.llm_rag_cache import call_rag_llm_json, rag_llm_available
 
-_CTX_CACHE_NAMESPACE = "contextual_retrieval_v2"
+_CTX_CFG = settings.get("chunking.contextual_enrichment")
+_CTX_CACHE_NAMESPACE = str(_CTX_CFG["cache_namespace"])
 _UI_EXACT_LINES = (
     "09:41",
     "5g 100%",
@@ -42,14 +44,7 @@ _UI_INLINE_NOISE = (
     "5G 100%",
 )
 
-_ENRICH_SYSTEM_PROMPT = (
-    "Ban la chuyen gia lap chi muc tri thuc ngan hang (Contextual Retrieval). "
-    "Nhiem vu: Cho biet ten tai lieu va danh sach cac doan (chunks) trong cung 1 tai lieu, "
-    "hay viet cho MOI chunk 1 cau ngan gon (25-45 tu tieng Viet ro rang, tu nhien) trong truong 'contexts' "
-    "giai thich chunk do nam o phan nao, phuc vu tinh nang/nghiep vu/san pham gi cua A-Bank va tra loi duoc kieu cau hoi nao. "
-    "Bo qua hoan toan chu giao dien gia lap (09:41, 5G 100%, Xin chao Nguyen Van An, so the/tai khoan mau 1029 3847 5689). "
-    "Tra ve DUNG JSON object dang: {\"contexts\": {\"chunk_id_1\": \"...\", \"chunk_id_2\": \"...\"}}."
-)
+_ENRICH_SYSTEM_PROMPT = settings.prompt("chunking.enrichment.contextual_system")
 
 
 def strip_ui_noise_for_context(text: str) -> str:
@@ -138,8 +133,8 @@ def _enrich_doc_batch(source: str, batch_chunks: list, doc_outline: str, cache_d
         seed_key=seed_str,
         system_prompt=_ENRICH_SYSTEM_PROMPT,
         user_prompt=user_prompt,
-        max_tokens=2200,
-        temperature=0.0,
+        max_tokens=int(_CTX_CFG["max_tokens"]),
+        temperature=float(_CTX_CFG["temperature"]),
         cache_db_path=cache_db_path,
         chat_client=chat_client,
         validator=lambda d: isinstance(d.get("contexts"), dict) and len(d["contexts"]) > 0,
@@ -160,7 +155,7 @@ def _enrich_doc_batch(source: str, batch_chunks: list, doc_outline: str, cache_d
 def enrich_chunks_contextual(
     chunks: list,
     target_domains=None,
-    batch_size: int = 8,
+    batch_size: int = int(_CTX_CFG["batch_size"]),
     workers: int = 6,
     cache_db_path=None,
     chat_client=None,

@@ -1,30 +1,21 @@
-# -*- coding: utf-8 -*-
-"""
-Resolve per-module model lists, with secrets referenced by environment name.
-Loads model definitions from module-level config/models.py.
-Complies with 0% Regex Law, Zero Ternary Law.
-"""
+"""Resolve per-module model chains from central app.yaml and environment settings."""
 
 from dataclasses import replace
-from importlib import import_module
+from hashlib import sha256
+import json
 import math
-import os
 
-from agent_banking.core.config.settings import CoreConfig, get_core_messages
-from agent_banking.core.environment import load_environment
+from agent_banking.config.settings import settings
 from agent_banking.core.fallback import ModelEndpoint, ModelFallbackError
 
-_MODELS_CFG = CoreConfig.CORE_MODELS
-_MESSAGES = get_core_messages("models", "core_messages.yaml", "CORE_MODEL_MESSAGES")
+_MODELS_CFG = settings.get("core.models")
+_MESSAGES = settings.prompt_data("core.messages.models")
 
 ROUTING_VERSION = _MODELS_CFG["routing_version"]
-ROUTED_MODULES = {
-    key: tuple(value) for key, value in _MODELS_CFG["routed_modules"].items()
-}
+ROUTED_MODULES = {key: tuple(value) for key, value in _MODELS_CFG["routed_modules"].items()}
 _MODULE_ALIASES = dict(_MODELS_CFG["module_aliases"])
 _CHUNKING_PREFIX = _MODELS_CFG["chunking_module_prefix"]
 _CHUNKING_CONFIG_MODULE = _MODELS_CFG["chunking_config_module"]
-_DEFAULT_CHAIN_ATTR = _MODELS_CFG["default_chain_attr"]
 _AUTO_ROUTING_ENV = _MODELS_CFG["auto_routing_env"]
 _TRUTHY = tuple(_MODELS_CFG["truthy_values"])
 _FALSY = tuple(_MODELS_CFG["falsy_values"])
@@ -42,7 +33,7 @@ _DEEP_PROFILE = _MODELS_CFG["deep_profile"]
 
 
 def auto_routing_enabled():
-    return os.getenv(_AUTO_ROUTING_ENV, "").strip().lower() in _TRUTHY
+    return settings.env(_AUTO_ROUTING_ENV, "").strip().lower() in _TRUTHY
 
 
 def model_configured(candidate):
@@ -51,7 +42,7 @@ def model_configured(candidate):
 
 def _profile(endpoint, prefix, profile, protocol):
     def setting(name, default):
-        return os.getenv(prefix + "_" + name, str(default)).strip()
+        return settings.env(prefix + "_" + name, str(default)).strip()
 
     def enabled(name, default):
         value = setting(name, str(default).lower()).lower()
@@ -121,10 +112,9 @@ def _routed_chain(module, chain):
     base = ModelEndpoint(_DEFAULT_PROFILE, "", "", "", protocol=protocol)
     if chain:
         base = chain[0]
-    # Named profiles are applied after legacy primary overrides from existing callers.
     standard = _profile(base, prefix + "_" + _DEFAULT_PROFILE.upper(), _DEFAULT_PROFILE, protocol)
     result = [standard, *(replace(item, protocol=protocol) for item in chain[1:])]
-    if os.getenv(prefix + "_" + _DEEP_PROFILE.upper() + "_MODEL", "").strip():
+    if settings.env(prefix + "_" + _DEEP_PROFILE.upper() + "_MODEL", "").strip():
         deep = replace(
             base,
             name=_DEEP_PROFILE,
@@ -148,38 +138,132 @@ def _value(spec, name, default=""):
     if isinstance(names, str):
         names = (names,)
     for env_name in names:
-        value = os.getenv(env_name)
+        value = settings.env(env_name)
         if value:
             return value
     return spec.get(name + "_default", default)
 
 
+def _chunking_specs(role_name: str) -> tuple[list[dict], dict]:
+    chunk_models = settings.get("chunking.models", {})
+    defaults = chunk_models["endpoint_defaults"]
+    role_key = role_name.lower() + "_models"
+    entries = chunk_models["endpoints"].get(role_key, ())
+    specs = []
+    for entry in entries:
+        prefix = entry["prefix"]
+        legacy_model = tuple(entry.get("legacy_model", defaults["legacy_model"]))
+        legacy_url = tuple(entry.get("legacy_url", defaults["legacy_url"]))
+        legacy_key = tuple(entry.get("legacy_key", defaults["legacy_key"]))
+        specs.append({
+            "name": entry.get("name", defaults["name"]),
+            "prefix": prefix,
+            "model_env": (prefix + "_MODEL", *legacy_model),
+            "url_env": (prefix + "_BASE_URL", *legacy_url, "BASE_URL"),
+            "api_key_env": (prefix + "_API_KEY", *legacy_key, "API_KEY"),
+            "attempts": int(entry.get("attempts", defaults["attempts"])),
+            "timeout": float(entry.get("timeout", defaults["timeout"])),
+            "output_tokens": int(entry.get("output_tokens", defaults["output_tokens"])),
+            "json_mode": entry.get("json_mode", defaults["json_mode"]),
+            "token_parameter": entry.get("token_parameter", defaults["token_parameter"]),
+            "temperature": bool(entry.get("temperature", defaults["temperature"])),
+            "image_detail": entry.get("image_detail", defaults["image_detail"]),
+        })
+    return specs, chunk_models["validation"]
+
+
+def _chunking_endpoint_enabled(spec: dict, validation: dict) -> bool:
+    variable = spec["prefix"] + "_ENABLED"
+    allowed = tuple(validation["boolean_true"]) + tuple(validation["boolean_false"])
+    value = settings.env(variable, "true").strip().lower()
+    if value not in allowed:
+        raise ValueError(variable + " must be true or false")
+    return value in tuple(validation["boolean_true"])
+
+
+def _chunking_endpoint_options(spec: dict, validation: dict) -> dict:
+    prefix = spec["prefix"]
+    bool_true = tuple(validation["boolean_true"])
+    allowed_bools = bool_true + tuple(validation["boolean_false"])
+
+    def option(suffix, default):
+        return settings.env(prefix + "_" + suffix, str(default)).strip()
+
+    def boolean(suffix, default):
+        value = option(suffix, str(default).lower()).lower()
+        if value not in allowed_bools:
+            raise ValueError(prefix + "_" + suffix + " must be true or false")
+        return value in bool_true
+
+    timeout = float(option("TIMEOUT", spec["timeout"]))
+    attempts = int(option("ATTEMPTS", spec["attempts"]))
+    if prefix == "CHUNKING_TEXT":
+        legacy_cap = settings.env("CHUNKING_LLM_MAX_TOKENS")
+    else:
+        legacy_cap = ""
+    cap = int(option("MAX_OUTPUT_TOKENS", legacy_cap or spec["output_tokens"]))
+    if not math.isfinite(timeout) or timeout <= 0 or attempts < 1 or cap < 0:
+        raise ValueError(prefix + " requires a positive timeout, positive attempts and nonnegative output limit")
+    if prefix not in tuple(validation["zero_output_allowed_prefixes"]) and not cap:
+        raise ValueError(prefix + " requires a positive output limit")
+    token_parameter = option("TOKEN_PARAMETER", spec["token_parameter"])
+    json_mode = option("JSON_MODE", spec["json_mode"])
+    detail = option("IMAGE_DETAIL", spec["image_detail"])
+    if token_parameter not in tuple(validation["token_parameters"]):
+        raise ValueError(prefix + "_TOKEN_PARAMETER must be max_tokens or max_completion_tokens")
+    if json_mode not in tuple(validation["json_modes"]) or detail not in tuple(validation["image_details"]):
+        raise ValueError(prefix + " has unsupported JSON_MODE or IMAGE_DETAIL")
+    legacy_text = prefix == "CHUNKING_TEXT" and not settings.env("CHUNKING_TEXT_MODEL") and bool(settings.env("MODEL"))
+    raw_temperature = option("TEMPERATURE", "")
+    if raw_temperature:
+        temperature = float(raw_temperature)
+    else:
+        temperature = None
+    min_temp = float(validation["min_temperature"])
+    max_temp = float(validation["max_temperature"])
+    if temperature is not None and (not math.isfinite(temperature) or not min_temp <= temperature <= max_temp):
+        raise ValueError(prefix + "_TEMPERATURE must be between 0 and 2")
+    return {
+        "temperature": temperature,
+        "timeout": timeout,
+        "attempts": attempts,
+        "max_output_tokens": cap,
+        "token_parameter": token_parameter,
+        "json_mode": json_mode,
+        "image_detail": detail,
+        "send_temperature": boolean("SEND_TEMPERATURE", spec["temperature"]),
+        "disable_thinking": boolean("DISABLE_THINKING", legacy_text),
+    }
+
+
 def get_model_chain(module, primary=None, *, routed=None):
-    load_environment()
     if routed is None:
         routed = auto_routing_enabled()
     config_module = module
-    chain_name = _DEFAULT_CHAIN_ATTR
+    role_name = ""
     if module in _MODULE_ALIASES:
         canonical_alias = _MODULE_ALIASES[module]
         config_module = _CHUNKING_CONFIG_MODULE
-        chain_name = canonical_alias.split(".", 1)[1].upper() + "_" + _DEFAULT_CHAIN_ATTR
+        role_name = canonical_alias.split(".", 1)[1]
     elif module.startswith(_CHUNKING_PREFIX):
         config_module = _CHUNKING_CONFIG_MODULE
-        chain_name = module.split(".", 1)[1].upper() + "_" + _DEFAULT_CHAIN_ATTR
+        role_name = module.split(".", 1)[1]
     elif module == "agent_review":
         if not routed:
             return []
         return _routed_chain(module, [])
 
-    module_path = "agent_banking." + config_module + ".config.models"
-    config = import_module(module_path)
-    specs = getattr(config, chain_name)
+    validation = {}
+    if config_module == _CHUNKING_CONFIG_MODULE:
+        specs, validation = _chunking_specs(role_name)
+    else:
+        specs = settings.section(config_module).get("models", ())
+
     result = []
     for index, spec in enumerate(specs):
         if not spec.get("enabled", True):
             continue
-        if config_module == _CHUNKING_CONFIG_MODULE and not config.endpoint_enabled(spec):
+        if config_module == _CHUNKING_CONFIG_MODULE and not _chunking_endpoint_enabled(spec, validation):
             continue
         values = {
             "name": spec.get("name", "candidate-" + str(index + 1)),
@@ -193,7 +277,7 @@ def get_model_chain(module, primary=None, *, routed=None):
         if spec.get("append_path") and values["url"]:
             values["url"] = values["url"].rstrip("/") + spec["append_path"]
         if not values["url"] and spec.get("base_url_env"):
-            base_url = os.getenv(spec["base_url_env"], spec.get("base_url_default", ""))
+            base_url = settings.env(spec["base_url_env"], spec.get("base_url_default", ""))
             if base_url:
                 values["url"] = base_url.rstrip("/") + spec.get("path", "")
         if "json_mode" in spec and spec.get("json_mode") is not None:
@@ -202,7 +286,7 @@ def get_model_chain(module, primary=None, *, routed=None):
                 raise ValueError(_MESSAGES["option_error"].format(prefix=module))
             values["json_mode"] = json_mode
         if config_module == _CHUNKING_CONFIG_MODULE:
-            values.update(config.endpoint_options(spec))
+            values.update(_chunking_endpoint_options(spec, validation))
         if not result and primary:
             values.update({key: value for key, value in primary.items() if value is not None})
         result.append(ModelEndpoint(**values))
@@ -214,7 +298,7 @@ def get_model_chain(module, primary=None, *, routed=None):
     canonical = _MODULE_ALIASES.get(module, module)
     if routed and canonical in ROUTED_MODULES:
         if config_module == _CHUNKING_CONFIG_MODULE and not any(
-            spec.get("enabled", True) and config.endpoint_enabled(spec) for spec in specs
+            spec.get("enabled", True) and _chunking_endpoint_enabled(spec, validation) for spec in specs
         ):
             return []
         return _routed_chain(canonical, result)
@@ -223,8 +307,6 @@ def get_model_chain(module, primary=None, *, routed=None):
 
 def chain_fingerprint(module, primary=None, *, routed=None):
     """Non-secret identity for cache invalidation after changing model priority."""
-    from hashlib import sha256
-    import json
     if routed is None:
         routed = auto_routing_enabled()
     chain = get_model_chain(module, primary, routed=routed)

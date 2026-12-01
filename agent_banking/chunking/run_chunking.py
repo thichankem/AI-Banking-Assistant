@@ -9,7 +9,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from agent_banking.chunking.config.settings import ChunkingConfig, get_config_section
+from agent_banking.config.settings import settings
 from agent_banking.chunking.policy_revision import (
     attach_policy_revision,
     is_policy_source,
@@ -43,7 +43,8 @@ from agent_banking.chunking.universal.extraction.xlsx.package import InvalidWork
 from agent_banking.chunking.universal.pipeline import LayoutAwareChunker
 from agent_banking.core.document_revisions import archive_document
 
-_PIPELINE = get_config_section("pipeline")
+_CHUNKING = settings.section("chunking")
+_PIPELINE = _CHUNKING["pipeline"]
 _DEFAULT_RETRY_DELAYS = tuple(_PIPELINE["retry_delays"])
 _LOAD_ATTEMPTS = _PIPELINE["load_attempts"]
 _SCHEMA_VERSION = _PIPELINE["schema_version"]
@@ -84,13 +85,15 @@ def run_auto_chunking(input_dir=None, output_dir=None, force=False, max_files=No
     if retry_delays is None:
         retry_delays = _DEFAULT_RETRY_DELAYS
     config = chunker_options.get("config")
-    for option, setting in (("target_chunk_tokens", "CHUNK_SIZE_TOKENS"),
-                            ("max_chunk_tokens", "CHUNK_MAX_TOKENS"),
-                            ("min_chunk_tokens", "CHUNK_MIN_TOKENS"),
-                            ("table_rows_per_chunk", "TABLE_ROWS_PER_CHUNK"),
-                            ("search_language", "CHUNK_SEARCH_LANGUAGE")):
+    for option, cfg_attr, cfg_key in (
+        ("target_chunk_tokens", "CHUNK_SIZE_TOKENS", "chunk_size_tokens"),
+        ("max_chunk_tokens", "CHUNK_MAX_TOKENS", "chunk_max_tokens"),
+        ("min_chunk_tokens", "CHUNK_MIN_TOKENS", "chunk_min_tokens"),
+        ("table_rows_per_chunk", "TABLE_ROWS_PER_CHUNK", "table_rows_per_chunk"),
+        ("search_language", "CHUNK_SEARCH_LANGUAGE", "search_language"),
+    ):
         if option not in chunker_options:
-            chunker_options[option] = getattr(config, setting, getattr(ChunkingConfig, setting))
+            chunker_options[option] = getattr(config, cfg_attr, _CHUNKING[cfg_key])
     output = Path(output_dir or Path(__file__).resolve().parent / _DEFAULT_OUTPUT_SUBDIR)
     if max_files is not None:
         if type(max_files) is not int or max_files < 0:

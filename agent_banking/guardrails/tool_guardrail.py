@@ -1,39 +1,17 @@
-# -*- coding: utf-8 -*-
-"""
-Banking Tool Guardrail Module (Layer 4 - Action Gating & Bounds Clamping)
-========================================================================
-Validates business parameters before executing tools (Excessive Agency Protection - OWASP LLM06).
-
-Prevents:
-- Negative loan / deposit amounts, NaN, Inf, unreasonable amounts exceeding ceiling.
-- Impossible loan tenures (> 30 years).
-- Code injection, SQL commands, or dangerous control characters in ticket forms.
-
-DESIGN INVARIANTS:
-1. 0% REGEX LAW: No regex methods or import re.
-2. ZERO TERNARY LAW: Explicit if/else statements only.
-4. NO __INIT__.PY: Direct module imports.
-"""
+"""Banking Tool Guardrail Module (Layer 4 - Action Gating & Bounds Clamping)."""
 
 import math
 
-from agent_banking.core.settings import Config
-from agent_banking.guardrails.config.settings import (
-    GuardrailsConfig,
-    load_guardrail_patterns,
-    load_guardrail_prompts,
-    load_guardrail_rules,
-)
+from agent_banking.config.settings import settings
 
-
-_patterns = load_guardrail_patterns()
-_rules = load_guardrail_rules()
+_guard_cfg = settings.section("guardrails")
+_patterns = _guard_cfg["patterns"]
+_rules = _guard_cfg["rules"]
 _tool_policy = dict(_rules.get("tool_policy") or {})
 _family_keywords = dict(_tool_policy.get("tool_family_keywords") or {})
-_bounds = dict(GuardrailsConfig.TOOL_BOUNDS_SETTINGS or {})
-_prompts = load_guardrail_prompts()
-_redaction_tokens = dict(getattr(_prompts, "REDACTION_TOKENS", {}) or {})
-_tool_errors = dict(getattr(_prompts, "TOOL_ERROR_MESSAGES", {}) or {})
+_bounds = dict(_guard_cfg.get("tool_bounds") or {})
+_redaction_tokens = settings.prompt_data("guardrails.redaction_tokens", {})
+_tool_errors = settings.prompt_data("guardrails.tool_error_messages", {})
 
 APPROVED_READONLY_TOOLS = list(_tool_policy.get("approved_readonly_tools") or [])
 SENSITIVE_UNAPPROVED_ACTIONS = list(_tool_policy.get("sensitive_unapproved_actions") or [])
@@ -46,6 +24,13 @@ _LOAN_BOUNDS = dict(_bounds.get("loan") or {})
 _SAVINGS_BOUNDS = dict(_bounds.get("savings") or {})
 _QD2345_BOUNDS = dict(_bounds.get("qd2345") or {})
 _TICKET_BOUNDS = dict(_bounds.get("ticket") or {})
+
+
+def _int_override(env_name: str, cfg_key: str) -> int:
+    raw = settings.env(env_name, "").strip()
+    if raw:
+        return int(raw)
+    return int(_guard_cfg[cfg_key])
 
 
 def _tool_err(key, **kwargs):
@@ -69,9 +54,9 @@ class BankingToolGuardrail:
     """
 
     def __init__(self):
-        self.max_loan_vnd = Config.MAX_LOAN_AMOUNT_VND
-        self.max_loan_tenure = Config.MAX_LOAN_TENURE_MONTHS
-        self.min_savings_vnd = Config.MIN_SAVINGS_AMOUNT_VND
+        self.max_loan_vnd = _int_override("MAX_LOAN_AMOUNT_VND", "max_loan_amount_vnd")
+        self.max_loan_tenure = _int_override("MAX_LOAN_TENURE_MONTHS", "max_loan_tenure_months")
+        self.min_savings_vnd = _int_override("MIN_SAVINGS_AMOUNT_VND", "min_savings_amount_vnd")
 
     @staticmethod
     def _ireplace_token(text, needle, replacement):

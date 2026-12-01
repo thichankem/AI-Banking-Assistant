@@ -1,9 +1,9 @@
 """Source offsets at safe Unicode and authored-markup boundaries."""
 import unicodedata
 
-from agent_banking.chunking.config.settings import get_rules
+from agent_banking.config.settings import settings
 
-_BOUNDARY_RULES = get_rules("boundaries")
+_BOUNDARY_RULES = settings.get("chunking.rules.boundaries")
 MARKUP_DELIMITERS = tuple(tuple(pair) for pair in _BOUNDARY_RULES["markup_delimiters"])
 
 

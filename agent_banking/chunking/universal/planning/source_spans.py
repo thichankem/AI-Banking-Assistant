@@ -47,9 +47,9 @@ def find_word_starts(text):
     return starts
 
 
-from agent_banking.chunking.config.settings import get_rules
+from agent_banking.config.settings import settings
 
-_BOUND_RULES = get_rules("boundaries")
+_BOUND_RULES = settings.get("chunking.rules.boundaries")
 _SHORT_ABBREVIATIONS = frozenset(_BOUND_RULES["short_abbreviations"])
 _MAX_ABBREV_TOKEN_LEN = _BOUND_RULES["max_abbrev_token_len"]
 _SENTENCE_PUNCTUATION = tuple(_BOUND_RULES["sentence_punctuation"])

@@ -211,11 +211,15 @@ def expand_links(path, candidates, catalog, labels, query, *, max_hops=1):
 
 
 def main():
-    from agent_banking.core.settings import PathConfig
+    from agent_banking.config.settings import settings
 
     parser = argparse.ArgumentParser(description="Import reviewed policy relationships for GraphRAG")
     parser.add_argument("links", type=Path, help="JSON array of reviewed links")
-    parser.add_argument("--db", type=Path, default=PathConfig.STORAGE_DIR / GRAPH_FILENAME)
+    parser.add_argument(
+        "--db",
+        type=Path,
+        default=settings.path(settings.get("core.paths.storage_relpath")) / GRAPH_FILENAME,
+    )
     parser.add_argument("--replace", action="store_true", help="Replace the links in an existing graph database")
     args = parser.parse_args()
     if args.db.exists() and not args.replace:

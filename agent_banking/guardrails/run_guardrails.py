@@ -1,19 +1,6 @@
-"""
-Automated Banking Guardrails Runner (Auto Guardrails Node with Deduplication).
-==============================================================================
-Features:
-1. Reads queries from configured guardrails input file.
-2. Computes SHA-256 hash of each query.
-3. Checks StateTracker: Reuses previously audited queries (SKIP).
-4. Executes Input Safety Guardrail for new queries only.
-5. Emits results to configured guardrails output file.
+"""Automated Banking Guardrails Runner with deduplication and thread pool."""
 
-MANDATORY INVARIANTS:
-1. NO __INIT__.PY.
-3. ZERO TERNARY: Explicit if/else statements.
-4. 0% REGEX LAW.
-"""
-
+import argparse
 import concurrent.futures
 import json
 from pathlib import Path
@@ -27,18 +14,12 @@ if sys.platform == "win32":
     except Exception:
         pass
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
-if str(PROJECT_ROOT) not in sys.path:
-    sys.path.insert(0, str(PROJECT_ROOT))
-
-from agent_banking.guardrails.config.settings import GuardrailsConfig, load_guardrail_prompts
+from agent_banking.config.settings import settings
 from agent_banking.guardrails.rag_guardrails import BankingGuardrailManager
 from agent_banking.state_tracker import StateTracker
 
-
-_runner_cfg = dict(GuardrailsConfig.RUNNER_SETTINGS or {})
-_prompts = load_guardrail_prompts()
-_runner_msgs = dict(getattr(_prompts, "RUNNER_MESSAGES", {}) or {})
+_runner_cfg = dict(settings.section("guardrails").get("runner") or {})
+_runner_msgs = settings.prompt_data("guardrails.runner_messages", {})
 
 
 def _msg(key, **kwargs):
@@ -74,13 +55,13 @@ def run_auto_guardrails(
     state_filename = str(_runner_cfg.get("state_filename") or "")
     preview_chars = int(_runner_cfg.get("query_preview_chars", 0))
 
-    in_dir = PROJECT_ROOT / "agent_banking" / "guardrails" / input_dir_name
+    in_dir = settings.path("agent_banking/guardrails/" + input_dir_name)
     in_dir.mkdir(parents=True, exist_ok=True)
 
     if output_dir is not None:
         out_path = Path(output_dir)
     else:
-        out_path = PROJECT_ROOT / "agent_banking" / "guardrails" / output_dir_name
+        out_path = settings.path("agent_banking/guardrails/" + output_dir_name)
     out_path.mkdir(parents=True, exist_ok=True)
 
     state_file = out_path / state_filename
@@ -265,5 +246,14 @@ def run_auto_guardrails(
     return guardrail_outputs
 
 
+def main():
+    parser = argparse.ArgumentParser(description=str(_runner_msgs.get("cli_description") or ""))
+    parser.add_argument("--force", action="store_true", help="Force re-run from scratch")
+    parser.add_argument("--input", type=str, default=None, help="Optional input queries JSON path")
+    parser.add_argument("--output", type=str, default=None, help="Optional output directory path")
+    args = parser.parse_args()
+    run_auto_guardrails(input_file=args.input, output_dir=args.output, force=args.force)
+
+
 if __name__ == "__main__":
-    run_auto_guardrails()
+    main()

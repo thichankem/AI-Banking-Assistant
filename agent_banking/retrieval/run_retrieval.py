@@ -1,22 +1,4 @@
-"""
-Automated Hybrid Retrieval Runner (Auto Retrieval Node with Deduplication).
-===========================================================================
-Features:
-1. Accepts raw query lists and previously prepared query JSON.
-2. Lightweight direct engine initialization: BankingEmbedder + QdrantBankingStore.
-3. Preserves 100% of the 13 fields in Target Universal Contract of ParsedQuery.
-4. Checks StateTracker: Reuses previously retrieved queries (SKIP).
-5. Executes hybrid search combining Dense Vector + BM25 with RRF k=60 for new queries.
-6. Enriches output metadata: query_id, intent, domain, expanded_query, outer chunk_id.
-7. Emits 4 files: retrieval_candidates.json, latest_candidates.json, retrieval_manifest.json, .state_tracker.json.
-8. Automatically cascades downstream to reranking/input/candidates.json if present.
-9. Supports single query CLI execution (--query).
-
-MANDATORY INVARIANTS:
-1. NO __INIT__.PY: Direct module imports.
-3. ZERO TERNARY: Explicit if/else statements.
-4. 0% REGEX LAW: No regex methods or import re.
-"""
+"""Automated Hybrid Retrieval Runner (Auto Retrieval Node with Deduplication)."""
 
 import sys
 import json
@@ -24,7 +6,6 @@ import time
 import shutil
 from pathlib import Path
 
-# Dam bao UTF-8 an toan tren Windows console
 if sys.platform == "win32":
     try:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -32,58 +13,76 @@ if sys.platform == "win32":
     except Exception:
         pass
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
-if str(PROJECT_ROOT) not in sys.path:
-    sys.path.insert(0, str(PROJECT_ROOT))
-
-from agent_banking.core.settings import Config
-from agent_banking.embedding.config.settings import EmbeddingConfig
+from agent_banking.config.settings import settings
 from agent_banking.embedding.embedder import BankingEmbedder
-from agent_banking.vector_db.config.settings import VectorDBConfig
 from agent_banking.vector_db.qdrant_store import QdrantBankingStore, configured_qdrant_connection
-from agent_banking.retrieval.config.settings import RetrievalConfig
 from agent_banking.retrieval.hybrid_retriever import HybridRetriever
 from agent_banking.tools.extensions.banking_query import ParsedQuery, parse_banking_query
 from agent_banking.state_tracker import StateTracker
 
+_RET_CFG = settings.section("retrieval")
+_EMB_CFG = settings.section("embedding")
+_VDB_CFG = settings.section("vector_db")
+
+
+def _default_top_k() -> int:
+    raw = settings.env("HYBRID_TOP_K", "").strip()
+    if raw:
+        return int(raw)
+    return int(_RET_CFG["hybrid_top_k"])
+
+
+def _default_candidate_k() -> int:
+    raw = settings.env("HYBRID_CANDIDATE_K", "").strip()
+    if raw:
+        return int(raw)
+    return int(_RET_CFG["hybrid_candidate_k"])
+
+
+def _default_collection() -> str:
+    raw = settings.env("QDRANT_COLLECTION", "").strip()
+    if raw:
+        return raw
+    return str(_VDB_CFG["collection_name"])
+
+
+def _default_dim() -> int:
+    raw = settings.env("EMBEDDING_DIM", "").strip()
+    if raw:
+        return int(raw)
+    return int(_EMB_CFG["embedding_dim"])
+
 
 def init_retrieval_engine(config=None, use_memory=False, top_k=None):
-    """
-    Lightweight Direct Engine Initialization:
-    Khoi tao truc tiep BankingEmbedder va QdrantBankingStore,
-    ket noi vao HybridRetriever ma khong can khoi tao BankingRAGPipeline.
-    """
-    if config is not None:
-        cfg = config
-    else:
-        cfg = Config()
-
+    """Initialize BankingEmbedder, QdrantBankingStore, and HybridRetriever directly."""
+    cfg = config
     if top_k is None:
-        top_k = getattr(cfg, "HYBRID_TOP_K", RetrievalConfig.HYBRID_TOP_K)
+        top_k = getattr(cfg, "HYBRID_TOP_K", None) or _default_top_k()
 
-    cache_filename = Path(EmbeddingConfig.EMBEDDING_CACHE_DB_PATH).name
-    if hasattr(cfg, "STORAGE_DIR"):
+    cache_filename = Path(str(_EMB_CFG["cache_db_path"])).name
+    if cfg is not None and hasattr(cfg, "STORAGE_DIR"):
         cache_db_path = str(cfg.STORAGE_DIR / cache_filename)
     else:
-        cache_db_path = str(PROJECT_ROOT / EmbeddingConfig.EMBEDDING_CACHE_DB_PATH)
+        cache_db_path = str(settings.path(_EMB_CFG["cache_db_path"]))
 
+    dim = getattr(cfg, "EMBEDDING_DIM", None) or _default_dim()
     embedder = BankingEmbedder(
-        dimension=getattr(cfg, "EMBEDDING_DIM", EmbeddingConfig.EMBEDDING_DIM),
-        model_name=getattr(cfg, "EMBEDDING_MODEL_1024", EmbeddingConfig.EMBEDDING_MODEL_1024),
-        embedding_url=getattr(cfg, "EMBEDDING_URL", EmbeddingConfig.EMBEDDING_URL),
-        cache_db_path=cache_db_path
+        dimension=dim,
+        model_name=getattr(cfg, "EMBEDDING_MODEL_1024", None),
+        embedding_url=getattr(cfg, "EMBEDDING_URL", None),
+        cache_db_path=cache_db_path,
     )
 
     store = QdrantBankingStore(
-        collection_name=getattr(cfg, "QDRANT_COLLECTION", VectorDBConfig.QDRANT_COLLECTION),
-        dimension=getattr(cfg, "EMBEDDING_DIM", EmbeddingConfig.EMBEDDING_DIM),
+        collection_name=getattr(cfg, "QDRANT_COLLECTION", None) or _default_collection(),
+        dimension=dim,
         use_memory=use_memory,
-        **configured_qdrant_connection(cfg),
+        **configured_qdrant_connection(cfg if cfg is not None else settings),
     )
 
-    bm25_k1 = getattr(cfg, "BM25_K1", RetrievalConfig.BM25_K1)
-    bm25_b = getattr(cfg, "BM25_B", RetrievalConfig.BM25_B)
-    bc_boost = getattr(cfg, "BREADCRUMB_BOOST", RetrievalConfig.BREADCRUMB_BOOST)
+    bm25_k1 = getattr(cfg, "BM25_K1", _RET_CFG["bm25_k1"])
+    bm25_b = getattr(cfg, "BM25_B", _RET_CFG["bm25_b"])
+    bc_boost = getattr(cfg, "BREADCRUMB_BOOST", _RET_CFG["breadcrumb_boost"])
     bm25_changed = False
     if bm25_k1 is not None and abs(float(bm25_k1) - store.k1) > 1e-6:
         store.k1 = float(bm25_k1)
@@ -96,9 +95,9 @@ def init_retrieval_engine(config=None, use_memory=False, top_k=None):
     if bm25_changed and store._bm25_corpus:
         store._build_bm25_index(store._bm25_corpus, breadcrumb_boost=float(bc_boost))
 
-    rrf_k_val = getattr(cfg, "RRF_K", RetrievalConfig.RRF_K)
-    dense_weight_val = getattr(cfg, "DENSE_WEIGHT", RetrievalConfig.DENSE_WEIGHT)
-    candidate_k_val = getattr(cfg, "HYBRID_CANDIDATE_K", RetrievalConfig.HYBRID_CANDIDATE_K)
+    rrf_k_val = getattr(cfg, "RRF_K", _RET_CFG["rrf_k"])
+    dense_weight_val = getattr(cfg, "DENSE_WEIGHT", _RET_CFG["dense_weight"])
+    candidate_k_val = getattr(cfg, "HYBRID_CANDIDATE_K", None) or _default_candidate_k()
     retriever = HybridRetriever(
         vector_store=store,
         embedding_model=embedder,
@@ -111,13 +110,10 @@ def init_retrieval_engine(config=None, use_memory=False, top_k=None):
     return retriever
 
 
-def resolve_retriever(pipeline=None, retriever=None, config=None, use_memory=False, top_k=RetrievalConfig.HYBRID_TOP_K):
-    """
-    Dieu phoi bo truy van retriever:
-    1. Uu tien retriever truyen truc tiep.
-    2. Neu co pipeline, trich xuat pipeline.retriever hoac giu pipeline.
-    3. Mac dinh: Khoi tao nhe qua init_retrieval_engine.
-    """
+def resolve_retriever(pipeline=None, retriever=None, config=None, use_memory=False, top_k=None):
+    """Resolve active retriever instance."""
+    if top_k is None:
+        top_k = _default_top_k()
     if retriever is not None:
         return retriever
 
@@ -130,7 +126,10 @@ def resolve_retriever(pipeline=None, retriever=None, config=None, use_memory=Fal
     return init_retrieval_engine(config=config, use_memory=use_memory, top_k=top_k)
 
 
-def execute_retrieval(retriever_obj, query_obj, top_k=RetrievalConfig.HYBRID_TOP_K, filter_dict=None):
+def execute_retrieval(retriever_obj, query_obj, top_k=None, filter_dict=None):
+    """Execute query against HybridRetriever or BankingRAGPipeline."""
+    if top_k is None:
+        top_k = _default_top_k()
     """
     Thuc thi truy van tren retriever_obj hoac pipeline.
     Tuong thich ca HybridRetriever lan BankingRAGPipeline.
@@ -201,12 +200,12 @@ def write_retrieval_manifest(
     """
     Xuat ban tep retrieval_manifest.json ghi nhan chi tiet so lieu thuc thi.
     """
-    manifest_file = out_path / RetrievalConfig.RETRIEVAL_MANIFEST_FILENAME
+    manifest_file = out_path / str(_RET_CFG["manifest_filename"])
     manifest_data = {
         "module": "hybrid_retrieval",
         "version": "2.0.0",
         "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        "collection": getattr(cfg, "QDRANT_COLLECTION", VectorDBConfig.QDRANT_COLLECTION),
+        "collection": getattr(cfg, "QDRANT_COLLECTION", None) or _default_collection(),
         "total_queries": total_queries,
         "processed_queries": processed_queries,
         "skipped_queries": skipped_queries,
@@ -216,9 +215,9 @@ def write_retrieval_manifest(
         "avg_dense_latency_ms": round(avg_dense, 1),
         "avg_bm25_latency_ms": round(avg_bm25, 1),
         "files": {
-            "retrieval_candidates": "output/" + RetrievalConfig.RETRIEVAL_OUTPUT_CANDIDATES_FILENAME,
-            "latest_candidates": "output/" + RetrievalConfig.RETRIEVAL_LATEST_CANDIDATES_FILENAME,
-            "state_tracker": "output/" + RetrievalConfig.RETRIEVAL_STATE_TRACKER_FILENAME
+            "retrieval_candidates": "output/" + str(_RET_CFG["output_candidates_filename"]),
+            "latest_candidates": "output/" + str(_RET_CFG["latest_candidates_filename"]),
+            "state_tracker": "output/" + str(_RET_CFG["state_tracker_filename"]),
         }
     }
     try:
@@ -233,12 +232,12 @@ def sync_downstream_candidates(out_file):
     """
     Tu dong dong bo tep ket qua retrieval sang reranking/input/candidates.json neu thu muc ton tai.
     """
-    downstream_in = PROJECT_ROOT / RetrievalConfig.RETRIEVAL_DOWNSTREAM_RERANKING_INPUT_DIR
-    downstream_file = RetrievalConfig.RETRIEVAL_DOWNSTREAM_CANDIDATES_FILENAME
+    downstream_in = settings.path(_RET_CFG["downstream_reranking_input_dir"])
+    downstream_file = str(_RET_CFG["downstream_candidates_filename"])
     if downstream_in.exists():
         try:
             shutil.copy2(str(out_file), str(downstream_in / downstream_file))
-            print(f"🔄 [Downstream-Sync] Da cap nhat ket qua sang {RetrievalConfig.RETRIEVAL_DOWNSTREAM_RERANKING_INPUT_DIR}/{downstream_file}")
+            print(f"🔄 [Downstream-Sync] Da cap nhat ket qua sang {_RET_CFG['downstream_reranking_input_dir']}/{downstream_file}")
         except Exception:
             pass
 
@@ -300,7 +299,7 @@ def print_retrieval_summary(query_text, candidates, duration_ms=None):
             print(f"   🏷️ Section   : {title}")
         print(f"   📄 Source    : {source} [{chunk_type}]")
 
-        snippet_chars = RetrievalConfig.RETRIEVAL_PREVIEW_SNIPPET_CHARS
+        snippet_chars = int(_RET_CFG["preview_snippet_chars"])
         clean_text = content.strip().replace("\r\n", " ").replace("\n", " ")
         if len(clean_text) > snippet_chars:
             snippet = clean_text[:snippet_chars].strip() + "..."
@@ -313,7 +312,7 @@ def print_retrieval_summary(query_text, candidates, duration_ms=None):
 
 def run_single_query(
     query,
-    top_k=RetrievalConfig.HYBRID_TOP_K,
+    top_k=None,
     filter_dict=None,
     use_memory=False,
     pipeline=None,
@@ -323,15 +322,17 @@ def run_single_query(
     """
     Thuc thi truy van don le tu CLI (--query) hoac goi truc tiep.
     """
+    if top_k is None:
+        top_k = _default_top_k()
     if not query or not str(query).strip():
         print("⚠️ Query rong. Vui long truyen noi dung cau hoi.")
         return []
 
-    cfg = Config()
+    cfg = None
     if output_dir is not None:
         out_path = Path(output_dir)
     else:
-        out_path = PROJECT_ROOT / RetrievalConfig.RETRIEVAL_OUTPUT_DIR
+        out_path = settings.path(_RET_CFG["output_dir"])
     out_path.mkdir(parents=True, exist_ok=True)
 
     clean_query_str = str(query).strip()
@@ -353,9 +354,9 @@ def run_single_query(
     norm_query_str = clean_query_str
     exp_query_str = ""
     kws_str = ""
-    intent_val = RetrievalConfig.RETRIEVAL_DEFAULT_INTENT
-    sub_intent_val = RetrievalConfig.RETRIEVAL_DEFAULT_SUB_INTENT
-    domain_val = RetrievalConfig.RETRIEVAL_DEFAULT_DOMAIN
+    intent_val = str(_RET_CFG["default_intent"])
+    sub_intent_val = str(_RET_CFG["default_sub_intent"])
+    domain_val = str(_RET_CFG["default_domain"])
 
     if hasattr(query_obj, "raw_query"):
         raw_query_str = query_obj.raw_query
@@ -370,9 +371,9 @@ def run_single_query(
         norm_query_str = query_obj.get("normalized_query", clean_query_str)
         exp_query_str = query_obj.get("expanded_query", "")
         kws_str = query_obj.get("keywords_str", "")
-        intent_val = query_obj.get("intent", RetrievalConfig.RETRIEVAL_DEFAULT_INTENT)
-        sub_intent_val = query_obj.get("sub_intent", RetrievalConfig.RETRIEVAL_DEFAULT_SUB_INTENT)
-        domain_val = query_obj.get("domain", RetrievalConfig.RETRIEVAL_DEFAULT_DOMAIN)
+        intent_val = query_obj.get("intent", str(_RET_CFG["default_intent"]))
+        sub_intent_val = query_obj.get("sub_intent", str(_RET_CFG["default_sub_intent"]))
+        domain_val = query_obj.get("domain", str(_RET_CFG["default_domain"]))
 
     t0 = time.time()
     candidates = execute_retrieval(engine, query_obj, top_k=top_k, filter_dict=filter_dict)
@@ -403,7 +404,7 @@ def run_single_query(
     }
 
     # Xuat vao latest_candidates.json
-    latest_file = out_path / RetrievalConfig.RETRIEVAL_LATEST_CANDIDATES_FILENAME
+    latest_file = out_path / str(_RET_CFG["latest_candidates_filename"])
     try:
         with open(latest_file, "w", encoding="utf-8") as fp:
             json.dump(single_result, fp, ensure_ascii=False, indent=2)
@@ -411,7 +412,7 @@ def run_single_query(
         print(f"⚠️ Khong the ghi {latest_file.name}: {e}")
 
     # Xuat hoac cap nhat vao retrieval_candidates.json
-    out_file = out_path / RetrievalConfig.RETRIEVAL_OUTPUT_CANDIDATES_FILENAME
+    out_file = out_path / str(_RET_CFG["output_candidates_filename"])
     existing_list = []
     if out_file.exists():
         try:
@@ -473,26 +474,26 @@ def run_single_query(
 def run_batch_retrieval(
     input_file=None,
     output_dir=None,
-    top_k=RetrievalConfig.HYBRID_TOP_K,
+    top_k=None,
     force=False,
     use_memory=False,
     pipeline=None,
     retriever=None
 ):
-    """
-    Run hybrid retrieval over raw or preprocessed query files with deduplication.
-    """
-    cfg = Config()
-    in_dir = PROJECT_ROOT / RetrievalConfig.RETRIEVAL_INPUT_DIR
+    """Run hybrid retrieval over raw or preprocessed query files with deduplication."""
+    if top_k is None:
+        top_k = _default_top_k()
+    cfg = None
+    in_dir = settings.path(_RET_CFG["input_dir"])
     in_dir.mkdir(parents=True, exist_ok=True)
 
     if output_dir is not None:
         out_path = Path(output_dir)
     else:
-        out_path = PROJECT_ROOT / RetrievalConfig.RETRIEVAL_OUTPUT_DIR
+        out_path = settings.path(_RET_CFG["output_dir"])
     out_path.mkdir(parents=True, exist_ok=True)
 
-    state_file = out_path / RetrievalConfig.RETRIEVAL_STATE_TRACKER_FILENAME
+    state_file = out_path / str(_RET_CFG["state_tracker_filename"])
     tracker = StateTracker(state_file)
     if force:
         tracker.clear()
@@ -504,14 +505,14 @@ def run_batch_retrieval(
         if p_in.exists():
             target_in_file = p_in
     else:
-        for name in RetrievalConfig.RETRIEVAL_CANDIDATE_INPUT_FILENAMES:
+        for name in _RET_CFG["candidate_input_filenames"]:
             candidate = in_dir / name
             if candidate.is_file():
                 target_in_file = candidate
                 break
 
     if target_in_file is None or not target_in_file.is_file():
-        expected_names = ", ".join(RetrievalConfig.RETRIEVAL_CANDIDATE_INPUT_FILENAMES)
+        expected_names = ", ".join(_RET_CFG["candidate_input_filenames"])
         print(f"No query file found in {in_dir}. Use {expected_names}.")
         return []
 
@@ -527,7 +528,7 @@ def run_batch_retrieval(
 
     # 3. Kiem tra cache cu tu StateTracker (chong trung lap)
     prev_results = {}
-    prev_file = out_path / RetrievalConfig.RETRIEVAL_OUTPUT_CANDIDATES_FILENAME
+    prev_file = out_path / str(_RET_CFG["output_candidates_filename"])
     if prev_file.exists() and not force:
         try:
             with open(prev_file, "r", encoding="utf-8") as fp:
@@ -652,19 +653,19 @@ def run_batch_retrieval(
 
         intent_val = item.get("intent")
         if intent_val is None or not str(intent_val).strip():
-            intent_val = RetrievalConfig.RETRIEVAL_DEFAULT_INTENT
+            intent_val = str(_RET_CFG["default_intent"])
         else:
             intent_val = str(intent_val).strip()
 
         sub_intent_val = item.get("sub_intent")
         if sub_intent_val is None or not str(sub_intent_val).strip():
-            sub_intent_val = RetrievalConfig.RETRIEVAL_DEFAULT_SUB_INTENT
+            sub_intent_val = str(_RET_CFG["default_sub_intent"])
         else:
             sub_intent_val = str(sub_intent_val).strip()
 
         domain_val = item.get("domain")
         if domain_val is None or not str(domain_val).strip():
-            domain_val = RetrievalConfig.RETRIEVAL_DEFAULT_DOMAIN
+            domain_val = str(_RET_CFG["default_domain"])
         else:
             domain_val = str(domain_val).strip()
 
@@ -705,7 +706,7 @@ def run_batch_retrieval(
 
             retrieval_results.append(cached_res)
             skipped_count += 1
-            preview_len = RetrievalConfig.RETRIEVAL_QUERY_PREVIEW_CHARS
+            preview_len = int(_RET_CFG["query_preview_chars"])
             print(f"  [{q_id:02d}] [SKIP] '{raw_q[:preview_len]}...' (Da co candidates)")
         else:
             # Tai tao 100% 13 truong ParsedQuery
@@ -766,19 +767,19 @@ def run_batch_retrieval(
             retrieval_results.append(res)
             tracker.record_processed(raw_q, q_hash, {"candidates_count": len(candidates)})
             new_count += 1
-            preview_len = RetrievalConfig.RETRIEVAL_QUERY_PREVIEW_CHARS
+            preview_len = int(_RET_CFG["query_preview_chars"])
             print(f"  [{q_id:02d}] [NEW]  '{raw_q[:preview_len]}...' -> Tim duoc {len(candidates)} candidates ({dt_ms}ms)")
 
     tracker.save()
     total_elapsed = round(time.time() - start_t, 2)
 
     # 6. Xuat ban cac tep ket qua
-    out_file = out_path / RetrievalConfig.RETRIEVAL_OUTPUT_CANDIDATES_FILENAME
+    out_file = out_path / str(_RET_CFG["output_candidates_filename"])
     with open(out_file, "w", encoding="utf-8") as fp:
         json.dump(retrieval_results, fp, ensure_ascii=False, indent=2)
 
     if retrieval_results:
-        latest_file = out_path / RetrievalConfig.RETRIEVAL_LATEST_CANDIDATES_FILENAME
+        latest_file = out_path / str(_RET_CFG["latest_candidates_filename"])
         with open(latest_file, "w", encoding="utf-8") as fp:
             json.dump(retrieval_results[-1], fp, ensure_ascii=False, indent=2)
 
@@ -822,17 +823,16 @@ def run_retrieval(
     query=None,
     input_file=None,
     output_dir=None,
-    top_k=RetrievalConfig.HYBRID_TOP_K,
+    top_k=None,
     force=False,
     use_memory=False,
     pipeline=None,
     retriever=None,
     filter_dict=None
 ):
-    """
-    Ham dieu phoi chinh cho Module 5: Hybrid Retrieval.
-    Ho tro ca Single Query (--query) lan Batch File execution.
-    """
+    """Main Hybrid Retrieval coordinator (single query or batch file)."""
+    if top_k is None:
+        top_k = _default_top_k()
     if query is not None and len(str(query).strip()) > 0:
         return run_single_query(
             query=query,
@@ -858,7 +858,7 @@ def run_retrieval(
 def run_auto_retrieval(
     input_file=None,
     output_dir=None,
-    top_k=RetrievalConfig.HYBRID_TOP_K,
+    top_k=None,
     force=False,
     use_memory=False,
     query=None,
@@ -933,7 +933,7 @@ def main():
         query=args.query,
         input_file=args.input,
         output_dir=args.output,
-        top_k=args.top_k or RetrievalConfig.HYBRID_TOP_K,
+        top_k=args.top_k or _default_top_k(),
         force=args.force,
         use_memory=args.use_memory
     )

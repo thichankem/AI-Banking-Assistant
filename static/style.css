@@ -5334,62 +5334,11 @@ dialog::backdrop {
 
 
 /* ==========================================================================
-   Welcome Starter Chips, Live Streaming Status, Cancel & Enhanced Markdown
+   Live Streaming Status, Cancel & Enhanced Markdown
    ========================================================================== */
-.welcome-starter-chip:focus-visible,
 .btn-stop-stream:focus-visible {
     outline: 2px solid var(--focus-ring);
     outline-offset: 2px;
-}
-
-/* Welcome Starter Chips */
-.welcome-starters {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 10px;
-    width: 100%;
-    max-width: 720px;
-    margin-top: 22px;
-}
-
-.welcome-starter-chip {
-    display: flex;
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 4px;
-    text-align: left;
-    padding: 12px 14px;
-    min-block-size: 48px;
-    border-radius: 12px;
-    background: var(--bg-surface);
-    border: 1px solid var(--border-default);
-    color: var(--text-primary);
-    cursor: pointer;
-    transition: background-color 0.15s, border-color 0.15s, transform 0.15s;
-}
-
-.welcome-starter-chip:hover {
-    background: var(--bg-surface-elevated);
-    border-color: var(--accent);
-}
-
-.starter-tag {
-    font-size: 0.72rem;
-    font-weight: 700;
-    letter-spacing: 0.02em;
-    color: #7dd3fc;
-}
-
-.starter-text {
-    font-size: 0.88rem;
-    line-height: 1.4;
-    color: var(--text-secondary);
-}
-
-@media (max-width: 640px) {
-    .welcome-starters {
-        grid-template-columns: minmax(0, 1fr);
-    }
 }
 
 /* Live Stream Progress & Stop Button */

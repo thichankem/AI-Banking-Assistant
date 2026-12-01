@@ -6,9 +6,9 @@ import sqlite3
 from threading import Lock
 import time
 
-from agent_banking.chunking.config.settings import get_config_section
+from agent_banking.config.settings import settings
 
-_CACHE_CFG = get_config_section("cache")
+_CACHE_CFG = settings.get("chunking.cache")
 _DEFAULT_DB_PATH = _CACHE_CFG["default_db_path"]
 _DEFAULT_MAX_L1_ENTRIES = _CACHE_CFG["max_l1_entries"]
 _SQLITE_TIMEOUT = _CACHE_CFG["sqlite_timeout"]

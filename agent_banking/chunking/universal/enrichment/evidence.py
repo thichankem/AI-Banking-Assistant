@@ -1,8 +1,8 @@
 """Build bounded native excerpts for model-assisted interpretation."""
-from agent_banking.chunking.config.settings import get_config_section
+from agent_banking.config.settings import settings
 from ..text.language import foreign_language
 
-_EVIDENCE_CFG = get_config_section("enrichment")["evidence"]
+_EVIDENCE_CFG = settings.get("chunking.enrichment.evidence")
 OMISSION = _EVIDENCE_CFG["omission_marker"]
 _DEFAULT_ROWS = _EVIDENCE_CFG["table_preview_rows"]
 _DEFAULT_COLS = _EVIDENCE_CFG["table_preview_cols"]

@@ -1,21 +1,7 @@
-"""
-Banking Document Reranker Module.
-======================================================================
-Core Responsibilities:
-1. Receives Top-K candidates from Hybrid Search (Dense + BM25).
-2. Calls Cross-Encoder API to compute deep semantic relevance scores between Query and Context.
-3. Refines candidates to the most accurate Top-N chunks for LLM context generation.
-4. Falls back to lexical Jaccard matching with breadcrumb boosting if cloud API is unavailable.
-
-DESIGN PRINCIPLES (GEMINI.md & AGENTS.md):
-1. 0% REGEX LAW: String methods only, no regex imports or functions.
-2. ZERO TERNARY: Explicit if/else statements only, no ternary operators.
-4. NO __INIT__.PY: Direct module imports.
-"""
+"""Banking Document Reranker Module (Cross-Encoder + Listwise + Lexical Fallback)."""
 
 import atexit
 import hashlib
-import os
 import json
 import sqlite3
 import threading
@@ -25,12 +11,20 @@ from pathlib import Path
 
 import httpx
 from agent_banking.chunking.universal.enrichment.contextual_enricher import strip_ui_noise_for_context
-from agent_banking.core.environment import ROOT_DIR
+from agent_banking.config.settings import settings
 from agent_banking.core.llm_rag_cache import call_rag_llm_json, rag_llm_available
 from agent_banking.core.models import get_model_chain, model_primary
 from agent_banking.core.fallback import run_fallback
-from agent_banking.reranking.config.models import MODELS
-from agent_banking.reranking.config.settings import RerankingConfig
+
+_RR_CFG = settings.section("reranking")
+_LISTWISE_CFG = _RR_CFG["listwise"]
+
+
+def _default_rerank_top_k() -> int:
+    raw = settings.env("RERANK_TOP_K", "").strip()
+    if raw:
+        return int(raw)
+    return int(_RR_CFG["rerank_top_k"])
 
 
 _CORPORATE_QUERY_CUES = (
@@ -111,7 +105,7 @@ class BankingReranker:
             cfg_key = primary.api_key
             cfg_url = primary.url
         except Exception:
-            cfg_model = RerankingConfig.RERANKER_MODEL
+            cfg_model = settings.env("RERANKER_MODEL")
             cfg_key = ""
             cfg_url = ""
 
@@ -120,7 +114,7 @@ class BankingReranker:
             if cfg_model:
                 self.model_name = cfg_model
             else:
-                self.model_name = RerankingConfig.RERANKER_MODEL
+                self.model_name = settings.env("RERANKER_MODEL")
 
         self.api_key = api_key
         if self.api_key is None:
@@ -129,9 +123,10 @@ class BankingReranker:
         self.rerank_url = rerank_url
         if self.rerank_url is None:
             if base_url:
+                models = _RR_CFG.get("models") or ()
                 rerank_path = ""
-                if MODELS:
-                    rerank_path = str(MODELS[0].get("path", ""))
+                if models:
+                    rerank_path = str(models[0].get("path", ""))
                 self.rerank_url = base_url.rstrip("/") + rerank_path
             else:
                 self.rerank_url = cfg_url
@@ -139,31 +134,31 @@ class BankingReranker:
         if cache_enabled is not None:
             self.cache_enabled = bool(cache_enabled)
         else:
-            self.cache_enabled = RerankingConfig.RERANK_CACHE_ENABLED
+            self.cache_enabled = bool(_RR_CFG.get("cache_enabled", True))
 
         raw_cache_path = cache_db_path
         if not raw_cache_path:
-            raw_cache_path = RerankingConfig.RERANK_CACHE_DB_PATH
-        cache_p = Path(raw_cache_path)
-        if cache_p.is_absolute():
-            self.cache_path = cache_p
-        else:
-            self.cache_path = (ROOT_DIR / cache_p).resolve()
+            raw_cache_path = str(_RR_CFG.get("cache_db_path", "agent_banking/vector_db/rerank_cache.db"))
+        self.cache_path = settings.path(raw_cache_path).resolve()
         self._cache_initialized = False
         self.last_cache_hits = 0
         self.last_cache_misses = 0
         self.use_llm_selector = use_llm_selector
         self.llm_client = llm_client
 
+    def _connect_cache(self):
+        conn = sqlite3.connect(self.cache_path, timeout=float(_RR_CFG.get("sqlite_timeout_sec", 5.0)))
+        conn.execute(f"PRAGMA busy_timeout={int(_RR_CFG.get('sqlite_busy_timeout_ms', 5000))};")
+        return conn
+
     def _ensure_cache_initialized(self):
         if not self.cache_enabled or self._cache_initialized:
             return
         self.cache_path.parent.mkdir(parents=True, exist_ok=True)
-        conn = sqlite3.connect(self.cache_path, timeout=RerankingConfig.RERANK_SQLITE_TIMEOUT_SEC)
+        conn = self._connect_cache()
         try:
             conn.execute("PRAGMA journal_mode=WAL;")
             conn.execute("PRAGMA synchronous=NORMAL;")
-            conn.execute(f"PRAGMA busy_timeout={RerankingConfig.RERANK_SQLITE_BUSY_TIMEOUT_MS};")
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS rerank_cache (
@@ -179,7 +174,7 @@ class BankingReranker:
 
     @staticmethod
     def _rerank_cache_key(url, model, query_text, doc_text):
-        ver = RerankingConfig.RERANK_CACHE_KEY_VERSION
+        ver = str(_RR_CFG.get("cache_key_version", "v1"))
         material = f"{ver}:{url}:{model}:{query_text}\x1f{doc_text}"
         return hashlib.sha256(material.encode("utf-8")).hexdigest()
 
@@ -192,9 +187,8 @@ class BankingReranker:
             return {}
         unique_hashes = list(set(hashes))
         results = {}
-        conn = sqlite3.connect(self.cache_path, timeout=RerankingConfig.RERANK_SQLITE_TIMEOUT_SEC)
+        conn = self._connect_cache()
         try:
-            conn.execute(f"PRAGMA busy_timeout={RerankingConfig.RERANK_SQLITE_BUSY_TIMEOUT_MS};")
             for start in range(0, len(unique_hashes), 256):
                 batch = unique_hashes[start:start + 256]
                 placeholders = ",".join("?" for _ in batch)
@@ -216,9 +210,8 @@ class BankingReranker:
             return
         try:
             self._ensure_cache_initialized()
-            conn = sqlite3.connect(self.cache_path, timeout=RerankingConfig.RERANK_SQLITE_TIMEOUT_SEC)
+            conn = self._connect_cache()
             try:
-                conn.execute(f"PRAGMA busy_timeout={RerankingConfig.RERANK_SQLITE_BUSY_TIMEOUT_MS};")
                 conn.executemany(
                     "INSERT OR REPLACE INTO rerank_cache (hash_key, score) VALUES (?, ?);",
                     items,
@@ -290,7 +283,7 @@ class BankingReranker:
 
         if not isinstance(chunk, dict) or not query_text:
             return 0.0
-        bonus_cfg = RerankingConfig.RERANK_METADATA_BONUS
+        bonus_cfg = _RR_CFG["metadata_bonus"]
         stopwords = set(bonus_cfg["stopwords"])
         generic_title_words = stopwords | set(bonus_cfg["extra_generic_title_words"])
         min_tok_len = int(bonus_cfg["min_token_length"])
@@ -519,7 +512,7 @@ class BankingReranker:
 
         if not query_text:
             return False
-        bonus_cfg = RerankingConfig.RERANK_METADATA_BONUS
+        bonus_cfg = _RR_CFG["metadata_bonus"]
         app_cues = tuple(bonus_cfg.get("app_cues", ()))
         digital_cues = tuple(bonus_cfg.get("digital_product_cues", ()))
         padded_q = " " + search_key(query_text) + " "
@@ -562,7 +555,7 @@ class BankingReranker:
             if not isinstance(raw_text, str):
                 raw_text = str(raw_text)
             text = raw_text.strip()
-            if text.startswith(RerankingConfig.RERANK_CONTEXT_PREFIX_MARKER):
+            if text.startswith(str(_RR_CFG["context_prefix_marker"])):
                 return text
             if chunk.get("chunk_type") != "table" and not chunk.get("table_data"):
                 cleaned_ui = strip_ui_noise_for_context(text)
@@ -589,7 +582,7 @@ class BankingReranker:
                     header_doc = doc_name
             prefix_parts = []
             if header_doc and header_doc.casefold() not in bc.casefold() and header_doc.casefold() not in title.casefold():
-                prefix_parts.append(RerankingConfig.RERANK_DOC_HEADER_PREFIX + header_doc)
+                prefix_parts.append(str(_RR_CFG["doc_header_prefix"]) + header_doc)
             if bc and title:
                 prefix_parts.append(bc + " > " + title)
             elif title:
@@ -881,35 +874,29 @@ class BankingReranker:
             meta_extras = ""
             if sheet_name:
                 meta_extras += f" | sheet={sheet_name}"
+            sec_preview = int(_LISTWISE_CFG["section_preview_chars"])
+            path_preview = int(_LISTWISE_CFG["path_preview_chars"])
+            ctx_preview = int(_LISTWISE_CFG["context_preview_chars"])
+            txt_preview = int(_LISTWISE_CFG["text_preview_chars"])
             if inherited_path:
-                meta_extras += f" | path={inherited_path[:120]}"
+                meta_extras += f" | path={inherited_path[:path_preview]}"
             line = (
-                f"[{idx}] source={src} | domain={dom}{meta_extras} | section={sec[:60]} | ce={score_val}\n"
-                f"  context: {sit[:220]}\n"
-                f"  text: {body[:460]}"
+                f"[{idx}] source={src} | domain={dom}{meta_extras} | section={sec[:sec_preview]} | ce={score_val}\n"
+                f"  context: {sit[:ctx_preview]}\n"
+                f"  text: {body[:txt_preview]}"
             )
             candidate_lines.append(line)
 
         seed_key = f"{top_k}:{query_text}|" + ",".join(pool_ids)
-        system_prompt = (
-            "Ban la bo tai xep hang danh sach (Listwise Reranker) cho he thong RAG ngan hang A-Bank. "
-            "Tu danh sach ung vien [0..N-1], hay chon ra toi da " + str(top_k) + " doan phu hop nhat de tra loi cau hoi. "
-            "Nguyen tac: "
-            "(1) Uu tien tai lieu chuyen biet khop dung tinh nang/san pham; voi cau hoi bao hiem chung khong neu ten goi san pham cu the, hay bao gom ca quy dinh san pham chu luc BH 01 (neu co trong danh sach) ben canh cac tai lieu BH lien quan; "
-            "(2) Khi cau hoi hoi ve thao tac, tinh nang, loi hoac xu ly su co tren ung dung A-Bank Digital / A-Bank Plus, "
-            "neu trong danh sach co tai lieu huong dan app (domain=ngan_hang_so, file HDSD) phu hop voi nghiep vu/tinh nang do thi BAT BUOC chon it nhat 1-2 doan HDSD dung chu de vao top ket qua (ngay ca khi diem ce thap hon tai lieu .docx chung), ket hop voi tai lieu quy dinh/xu ly su co (NV, THE, VH, PL); "
-            "(3) Neu hoi bieu phi hoac mang luoi -> uu tien file BP/ML co con so/ma phi cu the; voi cau hoi phi chung hoac ca nhan khong nhac KHDN / doanh nghiep / L/C / bao lanh, uu tien sheet san pham chinh (TK VND, TK NGOAI TE, Phi TM, Phi GD Tiet kiem, PL05-SEC, NGAN QUY, THEO YC) hon sheet Bieu phi KHDN; "
-            "(4) Khong chon lap nhieu doan chung chung neu da co tai lieu chuyen biet dung trong danh sach. "
-            "Tra ve DUY NHAT JSON dang {\"selected\": [i1, i2, ...]} (chi so nguyen 0.." + str(len(pool) - 1) + "), khong giai thich."
-        )
+        system_prompt = settings.prompt("tools.rerank_listwise_system", top_k=top_k, max_idx=len(pool) - 1)
         user_prompt = f"Cau hoi: {query_text}\n\nCac ung vien:\n" + "\n".join(candidate_lines)
         parsed = call_rag_llm_json(
-            namespace="rag_listwise_reranker_v5",
+            namespace=str(_LISTWISE_CFG["cache_namespace"]),
             seed_key=seed_key,
             system_prompt=system_prompt,
             user_prompt=user_prompt,
-            max_tokens=800,
-            temperature=0.0,
+            max_tokens=int(_LISTWISE_CFG["max_tokens"]),
+            temperature=float(_LISTWISE_CFG["temperature"]),
             chat_client=self.llm_client,
             validator=lambda d: bool(BankingReranker._extract_selected_indices(d, len(pool), top_k)),
         )
@@ -935,11 +922,10 @@ class BankingReranker:
                 result.append(fb_item)
         return result[:top_k]
 
-    def _fallback_local_rerank(self, query, candidates, top_k=RerankingConfig.RERANK_TOP_K):
-        """
-        Local fallback via lexical Jaccard matching with Breadcrumb boosting (0% Regex Law).
-        Used when offline, unconfigured, or during network disruptions.
-        """
+    def _fallback_local_rerank(self, query, candidates, top_k=None):
+        """Local fallback via lexical Jaccard matching with breadcrumb boosting."""
+        if top_k is None:
+            top_k = _default_rerank_top_k()
         if not candidates:
             return []
         if top_k is None:
@@ -988,9 +974,8 @@ class BankingReranker:
             else:
                 base_score = 0.0
 
-            # Breadcrumb boost bonus when query matches entity in breadcrumb
-            bc_mult = RerankingConfig.RERANK_LEXICAL_BREADCRUMB_MULTIPLIER
-            bc_overlap_w = RerankingConfig.RERANK_LEXICAL_BREADCRUMB_OVERLAP_WEIGHT
+            bc_mult = float(_RR_CFG["lexical_breadcrumb_multiplier"])
+            bc_overlap_w = float(_RR_CFG["lexical_breadcrumb_overlap_weight"])
             if bc_matches:
                 score = base_score * bc_mult + (len(bc_matches) / max(len(q_tokens), 1)) * bc_overlap_w
             else:
@@ -999,7 +984,7 @@ class BankingReranker:
             scored.append((item, score, idx))
 
         scored.sort(key=lambda x: x[1], reverse=True)
-        score_decimals = RerankingConfig.RERANK_SCORE_ROUND_DECIMALS
+        score_decimals = int(_RR_CFG["score_round_decimals"])
         results = []
         for rank, (item, score, orig_idx) in enumerate(scored[:top_k], start=1):
             if isinstance(item, dict):
@@ -1019,7 +1004,7 @@ class BankingReranker:
                 })
         return results
 
-    def rerank(self, query, candidates, top_k=RerankingConfig.RERANK_TOP_K):
+    def rerank(self, query, candidates, top_k=None):
         """
         Rerank a candidate list relative to a user query.
         Parameters:
@@ -1027,9 +1012,9 @@ class BankingReranker:
         - candidates: List of chunks (list of dicts or list of strings)
         - top_k: Number of refined documents to retrieve
         """
-        if not candidates:
-            return []
         if top_k is None:
+            top_k = _default_rerank_top_k()
+        if not candidates:
             return []
         if top_k <= 0:
             return []
@@ -1044,7 +1029,7 @@ class BankingReranker:
             return self._fallback_local_rerank("", candidates, top_k=top_k)
 
         # Extract text snippets (bounded to configured max_doc_chars)
-        max_doc_chars = RerankingConfig.RERANK_MAX_DOC_CHARS
+        max_doc_chars = int(_RR_CFG["max_doc_chars"])
         docs = [self._extract_text(c)[:max_doc_chars] for c in candidates]
 
         if not self.rerank_url or not self.api_key or not self.model_name:
@@ -1116,9 +1101,9 @@ class BankingReranker:
                 self._save_cached_scores_batch(to_cache)
 
             if api_results:
-                score_min = RerankingConfig.RERANK_SCORE_MIN
-                score_max = RerankingConfig.RERANK_SCORE_MAX
-                score_decimals = RerankingConfig.RERANK_SCORE_ROUND_DECIMALS
+                score_min = float(_RR_CFG["score_min"])
+                score_max = float(_RR_CFG["score_max"])
+                score_decimals = int(_RR_CFG["score_round_decimals"])
                 reranked = []
                 for res in api_results:
                     idx = res.get("index", 0)
@@ -1152,9 +1137,9 @@ class BankingReranker:
                 if reranked:
                     reranked.sort(key=lambda pair: pair[0], reverse=True)
                     ordered = [pair[1] for pair in reranked]
-                    snippet_chars = RerankingConfig.RERANK_DEDUP_SNIPPET_CHARS
-                    div_min_top_k = RerankingConfig.RERANK_DIVERSITY_MIN_TOP_K
-                    div_max_per_src = RerankingConfig.RERANK_DIVERSITY_MAX_PER_SOURCE
+                    snippet_chars = int(_RR_CFG["dedup_snippet_chars"])
+                    div_min_top_k = int(_RR_CFG["diversity_min_top_k"])
+                    div_max_per_src = int(_RR_CFG["diversity_max_per_source"])
                     has_shared_khdn = any(
                         isinstance(it.get("chunk", it), dict)
                         and self._chunk_sheet_key(it.get("chunk", it)) == "bieu phi khdn"

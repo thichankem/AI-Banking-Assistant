@@ -67,15 +67,16 @@ from agent_banking.document_viewer import (
     render_xlsx_preview,
     search_pdf_document,
 )
+from agent_banking.config.settings import settings as app_settings
 from agent_banking.pipeline import BankingRAGPipeline
 from agent_banking.node_pipeline import NodePipeline
 from agent_banking.agent_pipeline import BankingAgentPipeline, InteractionError
 from agent_banking.tracing.tracer import trace_span
-from agent_banking.agent.config.response_profiles import (
-    PERSONA_PROFILES,
-    TONE_PROFILES,
-    FORMAT_PROFILES
-)
+
+_PROFILES_DATA = app_settings.prompt_data("profiles")
+PERSONA_PROFILES = dict(_PROFILES_DATA.get("personas", {}))
+TONE_PROFILES = dict(_PROFILES_DATA.get("tones", {}))
+FORMAT_PROFILES = dict(_PROFILES_DATA.get("formats", {}))
 
 _API_CFG = CoreConfig.CORE_API
 _AP_CFG = CoreConfig.CORE_AGENT_PIPELINE

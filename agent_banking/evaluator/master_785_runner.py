@@ -32,29 +32,23 @@ import openpyxl
 from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
 
 from agent_banking.agent_pipeline import BankingAgentPipeline
+from agent_banking.config.settings import render_prompt, settings
 from agent_banking.core.chat import FallbackChatClient
-from agent_banking.evaluator.config.settings import (
-    EvaluatorConfig,
-    get_evaluator_messages,
-    get_evaluator_prompt,
-    render_prompt,
-    resolve_repo_path,
-)
 
-_DS_CFG = EvaluatorConfig.DATASETS
-_OUT_CFG = EvaluatorConfig.CACHES_AND_OUTPUTS
-_J785 = EvaluatorConfig.JUDGE_785
-_EXCEL_CFG = EvaluatorConfig.EXCEL
-_FEEDBACK = get_evaluator_messages("feedback")
-_EXCEL_LABELS = get_evaluator_messages("excel")
-_JUDGE_PROMPT = get_evaluator_prompt("MASTER_785_JUDGE_PROMPT", "master_785_judge.md")
+_DS_CFG = settings.get("evaluator.datasets")
+_OUT_CFG = settings.get("evaluator.caches_and_outputs")
+_J785 = settings.get("evaluator.judge_785")
+_EXCEL_CFG = settings.get("evaluator.excel")
+_FEEDBACK = settings.prompt_data("evaluator.feedback")
+_EXCEL_LABELS = settings.prompt_data("evaluator.excel")
+_JUDGE_PROMPT = settings.prompt("evaluator.master_785_judge")
 
 
 def load_all_785_cases():
     template = _DS_CFG["group_path_template"]
     all_cases = []
-    for group in EvaluatorConfig.DATASET_GROUPS:
-        fpath = resolve_repo_path(template.replace("{group}", group), root=PROJECT_ROOT)
+    for group in _DS_CFG["groups"]:
+        fpath = settings.path(template.replace("{group}", group))
         with open(fpath, "r", encoding="utf-8") as f:
             data = json.load(f)
             for item in data:

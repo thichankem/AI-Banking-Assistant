@@ -3,9 +3,9 @@
 from itertools import groupby
 import math
 
-from agent_banking.chunking.config.settings import get_config_section
+from agent_banking.config.settings import settings
 
-_RASTER_CFG = get_config_section("extraction")["pdf"]["raster_text"]
+_RASTER_CFG = settings.get("chunking.extraction.pdf.raster_text")
 
 
 def _runs(values):

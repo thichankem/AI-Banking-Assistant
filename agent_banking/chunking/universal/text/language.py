@@ -1,10 +1,10 @@
 """Conservative block language detection for Vietnamese chunk boundaries."""
 import unicodedata
 
-from agent_banking.chunking.config.settings import get_rules
+from agent_banking.config.settings import settings
 from .boundaries import protected_markup_spans
 
-_LANG_RULES = get_rules("language")
+_LANG_RULES = settings.get("chunking.rules.language")
 
 VIETNAMESE_MARKS = frozenset(_LANG_RULES["vietnamese_marks"])
 VIETNAMESE_TONES = frozenset(_LANG_RULES["vietnamese_tones"])

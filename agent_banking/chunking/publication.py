@@ -4,12 +4,12 @@ import hashlib
 import json
 from pathlib import Path, PureWindowsPath
 
-from .config.settings import get_config_section, get_rules
+from agent_banking.config.settings import settings
 from .publication_io import atomic_bytes, atomic_json, content_hash, file_hash, read_verified_json
 from .universal.planning.schema import validate_chunk_sequence
 
-_PUB_RULES = get_rules("publication")
-_PIPELINE_CFG = get_config_section("pipeline")
+_PUB_RULES = settings.get("chunking.rules.publication")
+_PIPELINE_CFG = settings.get("chunking.pipeline")
 
 SUCCESS_STATUSES = set(_PUB_RULES["success_statuses"])
 ASSET_REFERENCES = tuple(tuple(pair) for pair in _PUB_RULES["asset_references"])

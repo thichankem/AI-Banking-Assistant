@@ -4,18 +4,8 @@ import hashlib
 import json
 import logging
 
+from agent_banking.config.settings import render_prompt, settings
 from agent_banking.core.models import chain_fingerprint, model_primary
-from agent_banking.chunking.config.prompt_config import (
-    IMAGE_CONTEXT_REPAIR_PROMPT,
-    IMAGE_CONTEXT_TASK_PROMPT,
-    PROMPT_VERSION,
-    STRUCTURE_SYSTEM_PROMPT,
-    TABLE_HEADER_CONFIRM_QUESTION,
-    TABLE_HEADER_REPAIR_PROMPT,
-    TABLE_HEADER_TASK_PROMPT,
-    render_prompt,
-)
-from agent_banking.chunking.config.settings import get_config_section
 from .review import adjudicate_repair, review_extraction, review_headings
 from .model_warnings import optional_model_call
 from .image_context import (
@@ -43,7 +33,14 @@ from .structure import enrich_structure, structure_request_options
 
 
 logger = logging.getLogger("chunking.models")
-_ENRICH_CFG = get_config_section("enrichment")
+_ENRICH_CFG = settings.get("chunking.enrichment")
+IMAGE_CONTEXT_REPAIR_PROMPT = settings.prompt("chunking.enrichment.image_context_repair")
+IMAGE_CONTEXT_TASK_PROMPT = settings.prompt("chunking.enrichment.image_context_task")
+PROMPT_VERSION = settings.prompt("chunking.versions.prompt_version")
+STRUCTURE_SYSTEM_PROMPT = settings.prompt("chunking.structure.system")
+TABLE_HEADER_CONFIRM_QUESTION = settings.prompt_data("chunking.enrichment.table_header_confirm")
+TABLE_HEADER_REPAIR_PROMPT = settings.prompt("chunking.enrichment.table_header_repair")
+TABLE_HEADER_TASK_PROMPT = settings.prompt("chunking.enrichment.table_header_task")
 _IMAGE_CFG = _ENRICH_CFG["image_context"]
 _HEADER_CFG = _ENRICH_CFG["table_header_review"]
 _DEFAULT_WORKERS = _ENRICH_CFG["default_workers"]

@@ -2,14 +2,14 @@
 from collections import Counter
 from threading import Lock
 
-from agent_banking.chunking.config.settings import get_config_section, get_rules
+from agent_banking.config.settings import settings
 from .layout import compact, inside_box, is_inline_list_marker, layout_text, reading_order
 from .raster_text import region_may_contain_text
 from .tables import validate_table
 from .visibility import hidden_glyphs, visible_span
 
-_NATIVE_CFG = get_config_section("extraction")["pdf"]["native_text"]
-_FURNITURE_PREFIXES = tuple(get_rules("pdf")["furniture_prefixes"])
+_NATIVE_CFG = settings.get("chunking.extraction.pdf.native_text")
+_FURNITURE_PREFIXES = tuple(settings.get("chunking.rules.pdf.furniture_prefixes"))
 NATIVE_TABLE_LOCK = Lock()
 
 

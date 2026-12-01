@@ -1,19 +1,10 @@
 """Ask the configured text model for windowed structural annotations."""
 import json
 import logging
-import os
 
+from agent_banking.config.settings import render_prompt, settings
 from agent_banking.core.fallback import ModelFallbackError
 from agent_banking.core.models import model_primary
-from agent_banking.chunking.config.prompt_config import (
-    STRUCTURE_REPAIR_PROMPT,
-    STRUCTURE_SYSTEM_PROMPT,
-    STRUCTURE_TASK_BASE,
-    STRUCTURE_TASK_EDITABLE_SUFFIX,
-    STRUCTURE_TASK_OCR_ADDITION,
-    render_prompt,
-)
-from agent_banking.chunking.config.settings import get_config_section
 from .image_context import IMAGE_POLICY, source_text
 from ..text.language import vietnamese_projection
 from ..models.text_client import CloudAttempts, MAX_CLOUD_ATTEMPTS, IncompleteModelResponse, ordered_parallel
@@ -28,7 +19,12 @@ from .annotations import (
 
 
 logger = logging.getLogger("chunking.models")
-_STRUCT_CFG = get_config_section("enrichment")["structure"]
+_STRUCT_CFG = settings.get("chunking.enrichment.structure")
+STRUCTURE_REPAIR_PROMPT = settings.prompt("chunking.structure.repair")
+STRUCTURE_SYSTEM_PROMPT = settings.prompt("chunking.structure.system")
+STRUCTURE_TASK_BASE = settings.prompt("chunking.structure.task_base")
+STRUCTURE_TASK_EDITABLE_SUFFIX = settings.prompt("chunking.structure.task_editable_suffix")
+STRUCTURE_TASK_OCR_ADDITION = settings.prompt("chunking.structure.task_ocr_addition")
 _STRUCTURE_WINDOW_BLOCKS = _STRUCT_CFG["window_blocks"]
 _STRUCTURE_WINDOW_BYTES = _STRUCT_CFG["window_bytes"]
 _STRUCTURE_COMPLETION_TOKENS = _STRUCT_CFG["completion_tokens"]
@@ -38,11 +34,15 @@ _REQUEST_TIMEOUT = _STRUCT_CFG["request_timeout"]
 
 
 def structure_request_options(model, json_mode=None):
-    maximum = int(os.getenv("CHUNKING_LLM_MAX_TOKENS", str(_DEFAULT_LLM_MAX_TOKENS)))
+    raw_max = settings.env("CHUNKING_LLM_MAX_TOKENS")
+    if raw_max:
+        maximum = int(raw_max)
+    else:
+        maximum = int(_DEFAULT_LLM_MAX_TOKENS)
     if maximum <= 0:
         raise ValueError("CHUNKING_LLM_MAX_TOKENS must be positive")
     if json_mode is None:
-        names = os.getenv("MODELS_DISABLE_JSON_MODE", "")
+        names = settings.env("MODELS_DISABLE_JSON_MODE", "")
         disabled = [name.strip().casefold() for name in names.split(",") if name.strip()]
         normalized = model.casefold()
         json_mode = not any(name in normalized for name in disabled)

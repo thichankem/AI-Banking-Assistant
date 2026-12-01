@@ -10,13 +10,11 @@ from agent_banking.chunking.policy_revision import attach_policy_revision
 from agent_banking.chunking.publication_io import atomic_json, file_hash, read_verified_json
 from agent_banking.chunking.universal.enrichment.source_quality import annotate_page_quality
 from agent_banking.chunking.universal.planning.schema import payload_index_key
+from agent_banking.config.settings import settings
 from agent_banking.core.document_revisions import archive_document, is_document_version
-from agent_banking.core.config.settings import CoreConfig
-from agent_banking.core.settings import Config
 from agent_banking.vector_db.qdrant_store import QdrantBankingStore, configured_qdrant_connection
 
-_EXCLUDED_ROLE = CoreConfig.CORE_RAG_PIPELINE["excluded_retrieval_role"]
-_PROJECT_ROOT = Path(__file__).resolve().parents[2]
+_EXCLUDED_ROLE = str(settings.get("core.rag_pipeline.excluded_retrieval_role"))
 
 
 def _resolve_publication_dir(raw_path: str) -> Path:
@@ -24,14 +22,14 @@ def _resolve_publication_dir(raw_path: str) -> Path:
     if path.is_dir():
         return path.resolve(strict=True)
     if not path.is_absolute():
-        rel_cand = (_PROJECT_ROOT / path).resolve()
+        rel_cand = settings.path(path).resolve()
         if rel_cand.is_dir():
             return rel_cand
     norm = str(raw_path).replace("\\", "/")
     marker = "/agent_banking/"
     pos = norm.find(marker)
     if pos >= 0:
-        mapped = (_PROJECT_ROOT / norm[pos + 1:]).resolve()
+        mapped = settings.path(norm[pos + 1:]).resolve()
         if mapped.is_dir():
             return mapped
     return path.resolve(strict=True)
@@ -62,7 +60,7 @@ def backfill(config, store, *, apply=False):
     index = Path(store.storage_path)
     inventory_path = index / "knowledge_inventory.json"
     inventory = json.loads(inventory_path.read_bytes())
-    source_root = Path(config.CHUNKING_INPUT_DIR).resolve()
+    source_root = Path(getattr(config, "CHUNKING_INPUT_DIR", settings.path(settings.get("core.paths.chunking_input_relpath")))).resolve()
     group_map = store.source_groups()
     updates = {}
     sources = []
@@ -135,11 +133,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--apply", action="store_true", help="Persist the verified metadata and original document revisions")
     args = parser.parse_args()
-    config = Config()
-    store = QdrantBankingStore(collection_name=config.QDRANT_COLLECTION, dimension=config.EMBEDDING_DIM,
-                              **configured_qdrant_connection(config))
+    collection = settings.env("QDRANT_COLLECTION") or str(settings.get("vector_db.collection_name"))
+    dim = int(settings.env("EMBEDDING_DIM") or settings.get("embedding.embedding_dim"))
+    store = QdrantBankingStore(collection_name=collection, dimension=dim,
+                              **configured_qdrant_connection(settings))
     try:
-        print(json.dumps(backfill(config, store, apply=args.apply)))
+        print(json.dumps(backfill(None, store, apply=args.apply)))
     finally:
         store.close()
 

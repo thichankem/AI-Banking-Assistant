@@ -4,15 +4,15 @@ import hashlib
 import math
 from pathlib import Path
 
-from agent_banking.chunking.config.settings import get_config_section, get_rules
+from agent_banking.config.settings import settings
 from .layout import has_meaningful_layout
 from .page_review import CloudOCRUnavailable, PdfVisualReviewer
 
-_PIPELINE = get_config_section("pipeline")
-_PDF_CFG = get_config_section("extraction")["pdf"]
+_PIPELINE = settings.get("chunking.pipeline")
+_PDF_CFG = settings.get("chunking.extraction.pdf")
 _FURN_CFG = _PDF_CFG["furniture"]
-_PDF_RULES = get_rules("pdf")
-_PUB_RULES = get_rules("publication")
+_PDF_RULES = settings.get("chunking.rules.pdf")
+_PUB_RULES = settings.get("chunking.rules.publication")
 _FURNITURE_PREFIXES = tuple(_PDF_RULES["furniture_prefixes"])
 _NON_FURNITURE_PREFIXES = tuple(_PDF_RULES["non_furniture_prefixes"])
 _MIN_DPI = _PIPELINE["min_dpi"]

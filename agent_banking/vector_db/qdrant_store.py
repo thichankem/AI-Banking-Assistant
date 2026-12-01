@@ -1,23 +1,10 @@
-"""
-Qdrant Vector Database & Hybrid Store Module (Localhost - Zero Docker)
-======================================================================
-Responsibilities:
-1. Stores dense vectors (Cosine Distance HNSW) to local persistent disk.
-2. Metadata filtering (Filterable HNSW: source, chunk_type, parent_id, business_metadata.domain, business_metadata.category).
-3. Multi-field BM25F Okapi Keyword Search (content, section_title, breadcrumb, table_data, images) with Inverted Index.
-4. Hybrid Search: Fuses Dense + BM25 via Reciprocal Rank Fusion (RRF k=60).
-
-DESIGN INVARIANTS:
-1. 0% REGEX LAW: No regex methods or import re.
-2. ZERO TERNARY: Explicit if/else statements only.
-4. NO __INIT__.PY: Direct module imports.
-"""
+"""Qdrant Vector Database & Hybrid BM25F Store Module."""
 
 import gc
 import hashlib
 import json
 import math
-import os
+from os.path import normcase
 import pickle
 import shutil
 import struct
@@ -27,12 +14,20 @@ import warnings
 from pathlib import Path
 
 from agent_banking.chunking.universal.planning.schema import VALID_CHUNK_TYPES, payload_index_key
+from agent_banking.config.settings import settings
 from agent_banking.core.numeric_tokens import extract_canonical_numeric_tokens
 from agent_banking.core.policy_dates import extract_policy_dates
 from agent_banking.core.search_text import search_key
-from agent_banking.vector_db.config.settings import VectorDBConfig
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
+_VDB_CFG = settings.section("vector_db")
+
+
+def _default_collection() -> str:
+    raw = settings.env("QDRANT_COLLECTION", "").strip()
+    if raw:
+        return raw
+    return str(_VDB_CFG["collection_name"])
+
 
 from qdrant_client import QdrantClient
 from qdrant_client.models import (
@@ -51,24 +46,26 @@ from qdrant_client.models import (
 
 
 def configured_qdrant_path(config):
-    path = Path(getattr(config, "ABANK_QDRANT_STORAGE_PATH", "") or
-                getattr(config, "QDRANT_STORAGE_PATH", VectorDBConfig.QDRANT_STORAGE_PATH))
+    raw_path = getattr(config, "ABANK_QDRANT_STORAGE_PATH", "") or settings.env("ABANK_QDRANT_STORAGE_PATH", "").strip() or getattr(config, "QDRANT_STORAGE_PATH", "") or str(_VDB_CFG["qdrant_storage_path"])
+    path = Path(raw_path)
     if not path.is_absolute():
-        path = Path(getattr(config, "ROOT_DIR", PROJECT_ROOT)) / path
+        path = settings.path(path)
     return path.resolve()
 
 
 def configured_qdrant_connection(config):
+    server_url = getattr(config, "QDRANT_SERVER_URL", "") or settings.env("ABANK_QDRANT_SERVER_URL", "").strip()
+    server_key = getattr(config, "QDRANT_SERVER_API_KEY", "") or settings.secret("ABANK_QDRANT_SERVER_API_KEY").get_secret_value()
     return {
         "storage_path": configured_qdrant_path(config),
-        "server_url": getattr(config, "QDRANT_SERVER_URL", ""),
-        "server_api_key": getattr(config, "QDRANT_SERVER_API_KEY", ""),
+        "server_url": server_url,
+        "server_api_key": server_key,
     }
 
 
 def publication_scope(output_dir):
     """Identify a snapshot stream without storing its local path in the index."""
-    path = os.path.normcase(str(Path(output_dir).resolve()))
+    path = normcase(str(Path(output_dir).resolve()))
     return hashlib.sha256(path.encode("utf-8")).hexdigest()
 
 
@@ -287,22 +284,22 @@ class QdrantBankingStore:
 
     def __init__(
         self,
-        collection_name=VectorDBConfig.QDRANT_COLLECTION,
-        dimension=VectorDBConfig.QDRANT_VECTOR_SIZE,
+        collection_name=None,
+        dimension=None,
         storage_path=None,
         use_memory=False,
         *,
         server_url="",
-        server_api_key="",
+        server_api_key=None,
     ):
         if collection_name:
             self.collection_name = collection_name
         else:
-            self.collection_name = VectorDBConfig.QDRANT_COLLECTION
+            self.collection_name = _default_collection()
         if dimension is not None:
             self.dimension = dimension
         else:
-            self.dimension = VectorDBConfig.QDRANT_VECTOR_SIZE
+            self.dimension = int(_VDB_CFG["vector_size"])
         self.use_memory = use_memory
         self.server_url = ""
         if not use_memory:
@@ -310,12 +307,8 @@ class QdrantBankingStore:
 
         resolved_raw = storage_path
         if not resolved_raw:
-            resolved_raw = VectorDBConfig.QDRANT_STORAGE_PATH
-        raw_path = Path(resolved_raw)
-        if raw_path.is_absolute():
-            self.storage_path = str(raw_path)
-        else:
-            self.storage_path = str((PROJECT_ROOT / raw_path).resolve())
+            resolved_raw = str(_VDB_CFG["qdrant_storage_path"])
+        self.storage_path = str(settings.path(resolved_raw).resolve())
 
         self._server_stamp_path = None
         self._server_refresh_lock = RLock()
@@ -349,9 +342,9 @@ class QdrantBankingStore:
         self._bm25_phrase_keys = []
         self._bm25_table_paths = {}
         self._bm25_table_notes = {}
-        self.k1 = VectorDBConfig.VECTOR_DB_BM25_K1
-        self.b = VectorDBConfig.VECTOR_DB_BM25_B
-        self._bm25_breadcrumb_boost = VectorDBConfig.VECTOR_DB_BREADCRUMB_BOOST
+        self.k1 = float(_VDB_CFG["bm25_k1"])
+        self.b = float(_VDB_CFG["bm25_b"])
+        self._bm25_breadcrumb_boost = float(_VDB_CFG["breadcrumb_boost"])
 
         # Automatically reload BM25 from disk if collection pre-exists
         if not use_memory:
@@ -365,7 +358,7 @@ class QdrantBankingStore:
             "euclid": Distance.EUCLID,
             "manhattan": Distance.MANHATTAN,
         }
-        key = VectorDBConfig.QDRANT_DISTANCE_METRIC.strip().lower()
+        key = str(_VDB_CFG["distance_metric"]).strip().lower()
         return metric_map.get(key, Distance.COSINE)
 
     def _init_collection(self):
@@ -385,8 +378,8 @@ class QdrantBankingStore:
                     distance=self._resolve_distance_metric()
                 ),
                 hnsw_config=HnswConfigDiff(
-                    m=VectorDBConfig.QDRANT_HNSW_M,
-                    ef_construct=VectorDBConfig.QDRANT_HNSW_EF_CONSTRUCT
+                    m=int(_VDB_CFG["hnsw_m"]),
+                    ef_construct=int(_VDB_CFG["hnsw_ef_construct"]),
                 ),
                 **server_options,
             )
@@ -462,8 +455,8 @@ class QdrantBankingStore:
                 distance=self._resolve_distance_metric()
             ),
             hnsw_config=HnswConfigDiff(
-                m=VectorDBConfig.QDRANT_HNSW_M,
-                ef_construct=VectorDBConfig.QDRANT_HNSW_EF_CONSTRUCT
+                m=int(_VDB_CFG["hnsw_m"]),
+                ef_construct=int(_VDB_CFG["hnsw_ef_construct"]),
             )
         )
 
@@ -512,7 +505,7 @@ class QdrantBankingStore:
             inv_sig = (st_inv.st_mtime_ns, st_inv.st_size)
         else:
             inv_sig = (0, 0)
-        weights = tuple(sorted((str(k), float(v)) for k, v in VectorDBConfig.VECTOR_DB_BM25_FIELD_WEIGHTS.items()))
+        weights = tuple(sorted((str(k), float(v)) for k, v in _VDB_CFG["bm25_field_weights"].items()))
         signature = (
             _BM25_DISK_CACHE_VERSION,
             self.collection_name,
@@ -589,7 +582,7 @@ class QdrantBankingStore:
 
     def _create_payload_indexes(self):
         """Khởi tạo các chỉ mục Payload (Keyword index) phục vụ truy vấn có điều kiện cực nhanh."""
-        fields = VectorDBConfig.VECTOR_DB_PAYLOAD_INDEX_FIELDS
+        fields = list(_VDB_CFG["payload_index_fields"])
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", UserWarning)
             for field in fields:
@@ -599,7 +592,7 @@ class QdrantBankingStore:
                         field_name=field,
                         field_schema=PayloadSchemaType.KEYWORD
                     )
-                except Exception as e:
+                except Exception:
                     pass
 
     def _load_bm25_from_existing_store(self):
@@ -609,7 +602,7 @@ class QdrantBankingStore:
             if pts_count:
                 if self._try_load_bm25_cache(pts_count):
                     return True
-                scroll_batch = VectorDBConfig.VECTOR_DB_SCROLL_BATCH_SIZE
+                scroll_batch = int(_VDB_CFG["scroll_batch_size"])
                 if scroll_batch < 64:
                     scroll_batch = 256
                 chunks = []
@@ -648,13 +641,15 @@ class QdrantBankingStore:
         _set_publication_revision(payload, vector)
         return payload_index_key(payload)
 
-    def add_chunks(self, chunks, batch_size=VectorDBConfig.VECTOR_DB_UPSERT_BATCH_SIZE):
+    def add_chunks(self, chunks, batch_size=None):
         """
         Nạp danh sách chunks đã có trường 'vector' vào Qdrant và lập chỉ mục BM25F.
         Đảm bảo 100% chunks tuân thủ Target Universal Schema 13 trường.
         """
         if not chunks:
             return set()
+        if batch_size is None:
+            batch_size = int(_VDB_CFG["upsert_batch_size"])
 
         points = []
         new_payloads = []
@@ -737,7 +732,7 @@ class QdrantBankingStore:
         offset = None
         while True:
             points, offset = self.client.scroll(
-                self.collection_name, offset=offset, limit=VectorDBConfig.VECTOR_DB_SCROLL_BATCH_SIZE,
+                self.collection_name, offset=offset, limit=int(_VDB_CFG["scroll_batch_size"]),
                 with_payload=["chunk_id", "business_metadata.publication_revision"], with_vectors=False,
             )
             for point in points:
@@ -750,7 +745,7 @@ class QdrantBankingStore:
                 break
         if reported != updates.keys():
             raise RuntimeError("Knowledge index changed during metadata backfill")
-        batch_size = VectorDBConfig.VECTOR_DB_MUTATE_BATCH_SIZE
+        batch_size = int(_VDB_CFG["mutate_batch_size"])
         for encoded, identifiers in groups.items():
             fields = json.loads(encoded)
             for start in range(0, len(identifiers), batch_size):
@@ -767,7 +762,7 @@ class QdrantBankingStore:
             payload_fields.append("business_metadata.publication_revision")
         if scope is not None:
             payload_fields.append("business_metadata.publication_scopes")
-        scroll_limit = VectorDBConfig.VECTOR_DB_SCROLL_BATCH_SIZE
+        scroll_limit = int(_VDB_CFG["scroll_batch_size"])
         while True:
             records, offset = self.client.scroll(collection_name=self.collection_name, offset=offset, limit=scroll_limit,
                                                   with_payload=payload_fields, with_vectors=False)
@@ -858,8 +853,8 @@ class QdrantBankingStore:
         payload_fields = ["chunk_id", "source", "business_metadata.publication_revision"]
         if scope is not None:
             payload_fields.append("business_metadata.publication_scopes")
-        scroll_limit = VectorDBConfig.VECTOR_DB_SCROLL_BATCH_SIZE
-        mutate_batch = VectorDBConfig.VECTOR_DB_MUTATE_BATCH_SIZE
+        scroll_limit = int(_VDB_CFG["scroll_batch_size"])
+        mutate_batch = int(_VDB_CFG["mutate_batch_size"])
         while True:
             records, offset = self.client.scroll(collection_name=self.collection_name, offset=offset,
                                                  limit=scroll_limit, with_payload=payload_fields, with_vectors=False)
@@ -925,8 +920,8 @@ class QdrantBankingStore:
         shared = {}
         offset = None
         fields = ["chunk_id", "source", "business_metadata.publication_revision", "business_metadata.publication_scopes"]
-        scroll_limit = VectorDBConfig.VECTOR_DB_SCROLL_BATCH_SIZE
-        mutate_batch = VectorDBConfig.VECTOR_DB_MUTATE_BATCH_SIZE
+        scroll_limit = int(_VDB_CFG["scroll_batch_size"])
+        mutate_batch = int(_VDB_CFG["mutate_batch_size"])
         while True:
             records, offset = self.client.scroll(collection_name=self.collection_name, offset=offset,
                                                  limit=scroll_limit, with_payload=fields, with_vectors=False)
@@ -1007,7 +1002,7 @@ class QdrantBankingStore:
         if isinstance(value, (int, float, bool)):
             return [str(value)]
         if isinstance(value, dict):
-            for key in VectorDBConfig.VECTOR_DB_TABLE_DICT_VALUE_KEYS:
+            for key in _VDB_CFG["table_dict_value_keys"]:
                 if key in value and value[key] is not None:
                     text = str(value[key]).strip()
                     if text:
@@ -1029,7 +1024,7 @@ class QdrantBankingStore:
             return table_data
         if isinstance(table_data, dict):
             parts = []
-            for meta_key in VectorDBConfig.VECTOR_DB_TABLE_META_KEYS:
+            for meta_key in _VDB_CFG["table_meta_keys"]:
                 val = table_data.get(meta_key)
                 if val is not None and str(val).strip():
                     parts.append(str(val).strip())
@@ -1049,7 +1044,7 @@ class QdrantBankingStore:
             if parts:
                 return " ".join(parts)
 
-            skip_keys = VectorDBConfig.VECTOR_DB_TABLE_SKIP_KEYS
+            skip_keys = set(_VDB_CFG["table_skip_keys"])
             for k, v in table_data.items():
                 if str(k) in skip_keys:
                     continue
@@ -1080,7 +1075,7 @@ class QdrantBankingStore:
             if isinstance(img, dict):
                 seen = set()
                 img_parts = []
-                for field in VectorDBConfig.VECTOR_DB_IMAGE_TEXT_FIELDS:
+                for field in _VDB_CFG["image_text_fields"]:
                     raw_val = img.get(field)
                     if raw_val is not None:
                         val = str(raw_val).strip()
@@ -1223,7 +1218,7 @@ class QdrantBankingStore:
             phrase_src = breadcrumb_text + " " + section_title_text + " " + raw_content + " " + images_text
             self._bm25_phrase_keys.append(" " + search_key(phrase_src[:3200]) + " ")
 
-            weights = VectorDBConfig.VECTOR_DB_BM25_FIELD_WEIGHTS
+            weights = _VDB_CFG["bm25_field_weights"]
             w_content = float(weights["content"])
             w_title = float(weights["section_title"])
             w_table = float(weights["table_data"])
@@ -1330,10 +1325,12 @@ class QdrantBankingStore:
     # -------------------------------------------------------------------------
     # 4. VECTOR SEARCH (DENSE SEARCH)
     # -------------------------------------------------------------------------
-    def search_vector(self, query_vector, top_k=VectorDBConfig.VECTOR_DB_DEFAULT_TOP_K, filter_dict=None):
+    def search_vector(self, query_vector, top_k=None, filter_dict=None):
         """
         Tìm kiếm Top-K chunks theo Cosine Similarity trên Qdrant HNSW Index kèm bộ lọc Metadata.
         """
+        if top_k is None:
+            top_k = int(_VDB_CFG["default_top_k"])
         if len(query_vector) == 0:
             return []
         qdrant_filter = self._build_qdrant_filter(filter_dict)
@@ -1357,12 +1354,14 @@ class QdrantBankingStore:
     # -------------------------------------------------------------------------
     # 5. KEYWORD SEARCH (BM25F OKAPI SEARCH USING INVERTED INDEX)
     # -------------------------------------------------------------------------
-    def search_bm25(self, query_text, top_k=VectorDBConfig.VECTOR_DB_DEFAULT_TOP_K, filter_dict=None, breadcrumb_boost=None):
+    def search_bm25(self, query_text, top_k=None, filter_dict=None, breadcrumb_boost=None):
         """
         Tìm kiếm từ khóa chính xác qua thuật toán Okapi BM25 đa trường (BM25F)
         sử dụng Inverted Index và tiền tính toán tf để đạt độ trễ < 4ms.
         Hỗ trợ lọc metadata đồng bộ bao gồm cả nested fields (business_metadata.domain).
         """
+        if top_k is None:
+            top_k = int(_VDB_CFG["default_top_k"])
         if not self._bm25_corpus:
             return []
         if not query_text:
@@ -1507,10 +1506,10 @@ class QdrantBankingStore:
         self,
         query_text,
         query_vector,
-        top_k=VectorDBConfig.VECTOR_DB_DEFAULT_TOP_K,
-        candidate_k=VectorDBConfig.VECTOR_DB_DEFAULT_CANDIDATE_K,
-        alpha=VectorDBConfig.VECTOR_DB_DEFAULT_ALPHA,
-        rrf_k=VectorDBConfig.VECTOR_DB_DEFAULT_RRF_K,
+        top_k=None,
+        candidate_k=None,
+        alpha=None,
+        rrf_k=None,
         filter_dict=None,
         breadcrumb_boost=None
     ):
@@ -1520,6 +1519,14 @@ class QdrantBankingStore:
         2. Sparse BM25F (bắt chính xác mã thẻ, số thông tư, lãi suất) qua Inverted Index.
         3. Hợp nhất thứ hạng bằng Reciprocal Rank Fusion (RRF).
         """
+        if top_k is None:
+            top_k = int(_VDB_CFG["default_top_k"])
+        if candidate_k is None:
+            candidate_k = int(_VDB_CFG["default_candidate_k"])
+        if alpha is None:
+            alpha = float(_VDB_CFG["default_alpha"])
+        if rrf_k is None:
+            rrf_k = int(_VDB_CFG["default_rrf_k"])
         # 1. Execute queries
         dense_hits = self.search_vector(query_vector, top_k=candidate_k, filter_dict=filter_dict)
         bm25_hits = self.search_bm25(
@@ -1533,8 +1540,8 @@ class QdrantBankingStore:
         candidates = {}
         dense_weight = alpha
         bm25_weight = 1.0 - alpha
-        score_decimals = VectorDBConfig.VECTOR_DB_SCORE_ROUND_DECIMALS
-        rrf_decimals = VectorDBConfig.VECTOR_DB_RRF_ROUND_DECIMALS
+        score_decimals = int(_VDB_CFG["score_round_decimals"])
+        rrf_decimals = int(_VDB_CFG["rrf_round_decimals"])
 
         # Record Dense ranking
         for rank, (chunk, score) in enumerate(dense_hits, start=1):

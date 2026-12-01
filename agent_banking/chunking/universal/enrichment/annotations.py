@@ -1,9 +1,9 @@
 """Validate model annotations against their window and apply grounded metadata."""
-from agent_banking.chunking.config.settings import get_config_section, get_rules
+from agent_banking.config.settings import settings
 from .image_context import source_text
 
-_ENRICH_RULES = get_rules("enrichment_rules")
-_DOCX_CFG = get_config_section("extraction")["docx"]
+_ENRICH_RULES = settings.get("chunking.rules.enrichment_rules")
+_DOCX_CFG = settings.get("chunking.extraction.docx")
 ANNOTATION_ARRAYS = tuple(_ENRICH_RULES["annotation_arrays"])
 RELATION_TYPES = tuple(_ENRICH_RULES["relation_types"])
 _MAX_HEADING_LEVEL = _DOCX_CFG["max_heading_level"]

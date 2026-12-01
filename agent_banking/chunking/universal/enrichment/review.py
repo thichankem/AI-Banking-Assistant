@@ -2,25 +2,22 @@
 from copy import deepcopy
 import json
 
+from agent_banking.config.settings import render_prompt, settings
 from agent_banking.core.models import model_primary
-from agent_banking.chunking.config.prompt_config import (
-    ADJUDICATE_REPAIR_RETRY_PROMPT,
-    ADJUDICATE_REPAIR_TASK,
-    ADJUDICATE_REPAIR_TASK_OCR,
-    EXTRACTION_ROUTE_QUESTION,
-    HEADINGS_REVIEW_QUESTION,
-    REPAIR_CONFIRM_QUESTION,
-    STRUCTURE_SYSTEM_PROMPT,
-    render_prompt,
-)
-from agent_banking.chunking.config.settings import get_config_section
 from .image_context import IMAGE_POLICY, RESOLVED_IMAGE_STATUSES, source_text as context_source_text
 from ..models.text_client import CloudAttempts, MAX_CLOUD_ATTEMPTS, ordered_parallel, validate_decisions
 from .evidence import evidence_preview
 from .model_warnings import optional_model_call, record_model_warning
 
 
-_REVIEW_CFG = get_config_section("enrichment")["review"]
+_REVIEW_CFG = settings.get("chunking.enrichment.review")
+ADJUDICATE_REPAIR_RETRY_PROMPT = settings.prompt("chunking.review.adjudicate_repair")
+ADJUDICATE_REPAIR_TASK = settings.prompt("chunking.review.adjudicate_task")
+ADJUDICATE_REPAIR_TASK_OCR = settings.prompt("chunking.review.adjudicate_task_ocr")
+EXTRACTION_ROUTE_QUESTION = settings.prompt_data("chunking.review.extraction_route")
+HEADINGS_REVIEW_QUESTION = settings.prompt_data("chunking.review.headings_question")
+REPAIR_CONFIRM_QUESTION = settings.prompt_data("chunking.review.repair_confirm")
+STRUCTURE_SYSTEM_PROMPT = settings.prompt("chunking.structure.system")
 _ADJ_CFG = _REVIEW_CFG["adjudication"]
 ROUTES = tuple(_REVIEW_CFG["routes"])
 _HEADING_REVIEW_BATCH = _REVIEW_CFG["heading_review_batch"]

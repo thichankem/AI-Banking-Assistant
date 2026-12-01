@@ -6,10 +6,10 @@ from docx.oxml.ns import qn
 from docx.text.paragraph import Paragraph
 from docx.text.run import Run
 
-from agent_banking.chunking.config.settings import get_config_section
+from agent_banking.config.settings import settings
 from .openxml import content_nodes
 
-_DOCX_CFG = get_config_section("extraction")["docx"]
+_DOCX_CFG = settings.get("chunking.extraction.docx")
 _TYPO_CFG = _DOCX_CFG["typography"]
 
 MAX_HEADING_LEVEL = _DOCX_CFG["max_heading_level"]

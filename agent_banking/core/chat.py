@@ -12,18 +12,18 @@ import threading
 import httpx
 from openai import APIConnectionError
 
+from agent_banking.config.settings import settings
 from agent_banking.core.cloud_rate_limit import acquire_cloud_slot
-from agent_banking.core.config.settings import CoreConfig, get_core_messages
 from agent_banking.core.fallback import run_fallback
 from agent_banking.core.model_routing import request_metadata, usage_metadata
 from agent_banking.core.models import chain_fingerprint, get_model_chain
 from agent_banking.tracing.tracer import trace_span
 
-_CHAT_CFG = CoreConfig.CORE_CHAT
+_CHAT_CFG = settings.get("core.chat")
 _DEFAULT_RETRY_DELAYS = tuple(_CHAT_CFG["retry_delays"])
 _SDK_MAX_RETRIES = int(_CHAT_CFG["openai_sdk_max_retries"])
 _VALID_FINISH_REASONS = tuple([None] + list(_CHAT_CFG["valid_finish_reasons"]))
-_MESSAGES = get_core_messages("chat", "core_messages.yaml", "CORE_CHAT_MESSAGES")
+_MESSAGES = settings.prompt_data("core.messages.chat")
 CHAT_TRACE_METADATA = ContextVar("chat_trace_metadata", default=None)
 
 
@@ -216,7 +216,7 @@ class FallbackChatClient:
                     details.update(
                         result="failed",
                         error_type=type(error).__name__,
-                        error_message=str(error)[:240],
+                        error_message=settings.mask_text(error)[:240],
                     )
                     if type(status) is int:
                         details["http_status"] = status

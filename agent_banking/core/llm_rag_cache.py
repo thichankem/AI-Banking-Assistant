@@ -1,9 +1,4 @@
-# -*- coding: utf-8 -*-
-"""Persistent SQLite WAL cache & JSON caller for Model-First RAG components.
-
-Uses configured cloud LLM chains (DeepSeek-V4-Flash primary, jev-latest fallback)
-and strict JSON parsing with 0% Regex, Zero Ternary, and No __init__.py.
-"""
+"""Persistent SQLite WAL cache & JSON caller for Model-First RAG components."""
 
 import hashlib
 import json
@@ -11,8 +6,8 @@ import sqlite3
 from pathlib import Path
 from threading import Lock
 
+from agent_banking.config.settings import settings
 from agent_banking.core.chat import FallbackChatClient
-from agent_banking.core.environment import ROOT_DIR
 from agent_banking.core.models import get_model_chain, model_configured
 
 DEFAULT_LLM_RAG_CACHE_DB = "agent_banking/vector_db/llm_rag_cache.db"
@@ -22,10 +17,7 @@ _INITIALIZED_PATHS = set()
 
 def _resolve_cache_path(cache_db_path=None) -> Path:
     raw = str(cache_db_path or DEFAULT_LLM_RAG_CACHE_DB).strip()
-    p = Path(raw)
-    if p.is_absolute():
-        return p
-    return (ROOT_DIR / p).resolve()
+    return settings.path(raw).resolve()
 
 
 def _ensure_table(db_path: Path):

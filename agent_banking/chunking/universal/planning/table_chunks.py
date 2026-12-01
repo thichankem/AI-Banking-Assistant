@@ -1,14 +1,14 @@
 """Build table chunks and searchable views of the preserved rows."""
 from copy import deepcopy
 
-from agent_banking.chunking.config.settings import get_config_section
+from agent_banking.config.settings import settings
 from ..text.language import project_search_text, source_foreign_spans, without_foreign_spans
 from .source_spans import build_lead_in, has_visible_text
 from .text_chunks import flush_text, split_excel_text
 from .table_rendering import markdown_row, table_fragment_data, table_markdown
 from ..text.token_budget import format_passage_fields
 
-_PLAN_CFG = get_config_section("planning")
+_PLAN_CFG = settings.get("chunking.planning")
 _CTX_CFG = _PLAN_CFG["context_limits"]
 _TBL_CFG = _PLAN_CFG["table_chunks"]
 

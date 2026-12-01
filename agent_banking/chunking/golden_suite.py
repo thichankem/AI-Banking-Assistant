@@ -13,10 +13,10 @@ from docx import Document
 from docx.oxml import OxmlElement
 import pymupdf
 
-from .config.settings import get_golden_suite_settings
+from agent_banking.config.settings import settings
 from .run_chunking import load_published_chunks, run_auto_chunking
 
-_GOLDEN = get_golden_suite_settings()
+_GOLDEN = settings.get("chunking.golden_suite")
 _RENDER = _GOLDEN["render"]
 
 SOURCE_CASES = {

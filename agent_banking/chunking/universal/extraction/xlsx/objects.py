@@ -6,7 +6,7 @@ from PIL import Image
 from lxml import etree
 import pymupdf
 
-from agent_banking.chunking.config.settings import get_config_section
+from agent_banking.config.settings import settings
 from agent_banking.chunking.publication_io import atomic_bytes, file_hash
 
 from ..docx.image_ocr import _raster_image
@@ -14,7 +14,7 @@ from ..pdf.page_review import CloudOCRUnavailable, PdfVisualReviewer
 from .package import CellRange, a1, attribute, child, children, local_name, text_runs
 
 
-_MAX_IMAGE_BYTES = get_config_section("extraction")["docx"]["max_image_bytes"]
+_MAX_IMAGE_BYTES = settings.get("chunking.extraction.docx.max_image_bytes")
 
 
 def _render_picture(blob, part, max_pixels):

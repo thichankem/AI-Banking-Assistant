@@ -2,9 +2,9 @@
 
 from unicodedata import category, normalize
 
-from agent_banking.core.config.settings import CoreConfig
+from agent_banking.config.settings import settings
 
-_PROCEDURE_PHRASES = tuple(CoreConfig.CORE_SEARCH_TEXT["procedure_query_phrases"])
+_PROCEDURE_PHRASES = tuple(settings.get("core.search_text.procedure_query_phrases"))
 
 
 def search_key(value: str) -> str:

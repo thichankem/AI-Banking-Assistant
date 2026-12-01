@@ -8,12 +8,12 @@ from pathlib import Path
 from agent_banking.chunking.publication_io import file_hash
 from agent_banking.chunking.run_chunking import load_published_chunks
 from agent_banking.chunking.universal.extraction.sources import discover_documents, document_source_root
+from agent_banking.config.settings import settings
 from agent_banking.core.settings import Config
-from agent_banking.evaluator.config.settings import EvaluatorConfig
 from agent_banking.pipeline import BankingRAGPipeline
 from agent_banking.vector_db.qdrant_store import publication_scope
 
-_HARNESS = EvaluatorConfig.HARNESS
+_HARNESS = settings.get("evaluator.harness")
 
 
 def build_index(publication: Path, index: Path, corpus: Path) -> dict:

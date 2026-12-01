@@ -1,33 +1,14 @@
-# -*- coding: utf-8 -*-
-"""
-Indirect Prompt Injection Guardrail Module (Layer 3 - RAG Security)
-===================================================================
-Protects the system against indirect injection attacks embedded within
-retrieved RAG knowledge documents (Indirect Prompt Injection - OWASP LLM01).
-
-Inspects and neutralizes covert instructions, malicious payloads, or hijack
-commands embedded in retrieved text chunks before passing them to the generator.
-
-DESIGN INVARIANTS:
-1. 0% REGEX LAW: No regex methods or import re.
-2. ZERO TERNARY LAW: Explicit if/else statements only.
-4. NO __INIT__.PY: Direct module imports.
-"""
+"""Indirect Prompt Injection Guardrail Module (Layer 3 - RAG Security)."""
 
 import unicodedata
 
-from agent_banking.guardrails.config.settings import (
-    GuardrailsConfig,
-    load_guardrail_patterns,
-    load_guardrail_prompts,
-)
+from agent_banking.config.settings import settings
 
-
-_patterns = load_guardrail_patterns()
+_guard_cfg = settings.section("guardrails")
+_patterns = _guard_cfg["patterns"]
 _indirect_cfg = dict(_patterns.get("indirect_injection") or {})
-_indirect_limits = dict(GuardrailsConfig.INDIRECT_INJECTION_SETTINGS or {})
-_prompts = load_guardrail_prompts()
-_redaction_tokens = dict(getattr(_prompts, "REDACTION_TOKENS", {}) or {})
+_indirect_limits = dict(_guard_cfg.get("indirect_injection") or {})
+_redaction_tokens = settings.prompt_data("guardrails.redaction_tokens", {})
 
 INDIRECT_INJECTION_SIGNATURES = list(_indirect_cfg.get("signatures") or [])
 DANGEROUS_HTML_ELEMENTS = list(_indirect_cfg.get("dangerous_html_elements") or [])

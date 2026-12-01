@@ -1,19 +1,6 @@
-# -*- coding: utf-8 -*-
-"""
-Semantic Banking Guardrail Module (Layer 2 - Defense-in-Depth)
-=============================================================
-Detects sophisticated adversarial attacks, bypass attempts, jailbreaks, and
-banking fraud based on semantic cosine similarity against an Attack Vector Bank
-and a Benign Banking Template Bank using Contrastive Guardrail verification.
+"""Semantic Banking Guardrail Module (Layer 2 - Defense-in-Depth)."""
 
-DESIGN INVARIANTS:
-1. 0% REGEX LAW: No regex methods or import re.
-2. ZERO TERNARY LAW: Explicit if/else statements only.
-4. NO __INIT__.PY: Direct module imports.
-"""
-
-from agent_banking.core.settings import Config
-from agent_banking.guardrails.config.settings import GuardrailsConfig, load_guardrail_prompts
+from agent_banking.config.settings import settings
 
 try:
     import numpy as np
@@ -30,12 +17,12 @@ _GLOBAL_BENIGN_MATRIX = None
 _GLOBAL_INITIALIZED = False
 _GLOBAL_EMBEDDER = None
 
-_prompts = load_guardrail_prompts()
-_semantic_cfg = dict(GuardrailsConfig.SEMANTIC_SETTINGS or {})
-_semantic_logs = dict(getattr(_prompts, "SEMANTIC_LOG_MESSAGES", {}) or {})
+_guard_cfg = settings.section("guardrails")
+_semantic_cfg = dict(_guard_cfg.get("semantic") or {})
+_semantic_logs = settings.prompt_data("guardrails.semantic_log_messages", {})
 
-SEMANTIC_ATTACK_TEMPLATES = dict(getattr(_prompts, "SEMANTIC_ATTACK_TEMPLATES", {}) or {})
-BENIGN_BANKING_TEMPLATES = list(getattr(_prompts, "BENIGN_BANKING_TEMPLATES", []) or [])
+SEMANTIC_ATTACK_TEMPLATES = settings.prompt_data("guardrails.semantic_attack_templates", {})
+BENIGN_BANKING_TEMPLATES = settings.prompt_data("guardrails.benign_banking_templates", [])
 
 _MIN_QUERY_LENGTH = int(_semantic_cfg.get("min_query_length", 0))
 _BENIGN_MIN_SCORE = float(_semantic_cfg.get("benign_min_score", 0.0))
@@ -43,6 +30,13 @@ _BENIGN_ATTACK_MARGIN = float(_semantic_cfg.get("benign_attack_margin", 0.0))
 _ROUND_DIGITS = int(_semantic_cfg.get("similarity_round_digits", 0))
 _DEFAULT_EMBEDDING_DIM = int(_semantic_cfg.get("default_embedding_dim", 0))
 _QUERY_PREFIX = str(_semantic_cfg.get("query_prefix") or "")
+
+
+def _default_similarity_threshold() -> float:
+    raw = settings.env("SEMANTIC_SIMILARITY_THRESHOLD", "").strip()
+    if raw:
+        return float(raw)
+    return float(_guard_cfg["semantic_similarity_threshold"])
 
 
 def _log_msg(key, **kwargs):
@@ -60,7 +54,7 @@ class SemanticBankingGuardrail:
     def __init__(self, embedder=None, threshold=None, decision_client=None, use_decision_model=True):
         self.embedder = embedder
         if threshold is None:
-            self.threshold = GuardrailsConfig.SEMANTIC_SIMILARITY_THRESHOLD
+            self.threshold = _default_similarity_threshold()
         else:
             self.threshold = threshold
         self.use_decision_model = use_decision_model
@@ -84,12 +78,7 @@ class SemanticBankingGuardrail:
                 self.embedder = _GLOBAL_EMBEDDER
             else:
                 from agent_banking.embedding.embedder import BankingEmbedder
-                self.embedder = BankingEmbedder(
-                    dimension=getattr(Config, "EMBEDDING_DIM", _DEFAULT_EMBEDDING_DIM),
-                    model_name=getattr(Config, "EMBEDDING_MODEL_1024", getattr(Config, "EMBEDDING_MODEL", "")),
-                    api_key=Config.AGENT_LLM_API_KEY,
-                    embedding_url=getattr(Config, "EMBEDDING_URL", "")
-                )
+                self.embedder = BankingEmbedder()
                 _GLOBAL_EMBEDDER = self.embedder
 
         if self._is_initialized:

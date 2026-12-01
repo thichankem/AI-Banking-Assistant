@@ -1,25 +1,25 @@
 """Shared formatting for agent retrieval context."""
 
-from agent_banking.agent.config.response_profiles import get_messages
-from agent_banking.agent.config.settings import get_int_setting, get_setting
+from agent_banking.config.settings import settings
 from agent_banking.core.search_text import is_procedure_query, search_key
 
+_AGT_CFG = settings.section("agent")
 
-_GUIDE_SCREEN_FIELDS = tuple(get_setting("guide_screen_fields", ()))
-_MAX_TABLES_PER_CHUNK = get_int_setting("max_tables_per_chunk")
-_MAX_TABLE_ROWS = get_int_setting("max_table_rows_per_table")
-_MAX_IMAGES_PER_CHUNK = get_int_setting("max_images_per_chunk")
-_TABLE_INTRO_MAX_CHARS = get_int_setting("table_intro_max_chars")
-_TABLE_INTRO_BUDGET_DIVISOR = get_int_setting("table_intro_budget_divisor")
-_TABLE_BUDGET_MARGIN_CHARS = get_int_setting("table_budget_margin_chars")
-_GUIDE_SCAN_LINES = get_int_setting("guide_scan_lines")
-_GUIDE_FRAGMENT_LINES = get_int_setting("guide_fragment_lines")
-_GUIDE_MIN_INSTRUCTION_WORDS = get_int_setting("guide_min_instruction_words")
-_GUIDE_TIME_PREFIX = str(get_setting("guide_time_prefix", ""))
-_GUIDE_BRAND_MARKERS = tuple(get_setting("guide_brand_markers", ()))
-_GUIDE_FOOTER_PREFIX = str(get_setting("guide_footer_prefix", ""))
-_GUIDE_FOOTER_TOKEN = str(get_setting("guide_footer_token", ""))
-_DOC_MESSAGES = get_messages("document_context")
+_GUIDE_SCREEN_FIELDS = tuple(_AGT_CFG["guide_screen_fields"])
+_MAX_TABLES_PER_CHUNK = int(_AGT_CFG["max_tables_per_chunk"])
+_MAX_TABLE_ROWS = int(_AGT_CFG["max_table_rows_per_table"])
+_MAX_IMAGES_PER_CHUNK = int(_AGT_CFG["max_images_per_chunk"])
+_TABLE_INTRO_MAX_CHARS = int(_AGT_CFG["table_intro_max_chars"])
+_TABLE_INTRO_BUDGET_DIVISOR = int(_AGT_CFG["table_intro_budget_divisor"])
+_TABLE_BUDGET_MARGIN_CHARS = int(_AGT_CFG["table_budget_margin_chars"])
+_GUIDE_SCAN_LINES = int(_AGT_CFG["guide_scan_lines"])
+_GUIDE_FRAGMENT_LINES = int(_AGT_CFG["guide_fragment_lines"])
+_GUIDE_MIN_INSTRUCTION_WORDS = int(_AGT_CFG["guide_min_instruction_words"])
+_GUIDE_TIME_PREFIX = str(_AGT_CFG["guide_time_prefix"])
+_GUIDE_BRAND_MARKERS = tuple(_AGT_CFG["guide_brand_markers"])
+_GUIDE_FOOTER_PREFIX = str(_AGT_CFG["guide_footer_prefix"])
+_GUIDE_FOOTER_TOKEN = str(_AGT_CFG["guide_footer_token"])
+_DOC_MESSAGES = settings.prompt_data("agent.messages.document_context", {})
 
 
 def _unwrap_doc_dict(doc) -> dict:
