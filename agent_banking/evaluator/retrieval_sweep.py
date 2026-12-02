@@ -8,9 +8,9 @@ from pathlib import Path
 import sys
 import time
 
-from agent_banking.evaluator.config.settings import EvaluatorConfig
+from agent_banking.config.settings import settings
 
-_RS_CFG = EvaluatorConfig.RETRIEVAL_SWEEP
+_RS_CFG = settings.get("evaluator.retrieval_sweep")
 
 
 def basename(value):
@@ -28,14 +28,15 @@ def main():
     parser.add_argument("--workers", type=int, default=int(_RS_CFG["default_workers"]))
     parser.add_argument("--pools", nargs="+", type=int, default=list(_RS_CFG["default_pools"]))
     args = parser.parse_args()
-    from agent_banking.core.settings import Config
+    from types import SimpleNamespace
     from agent_banking.core.cloud_rate_limit import acquire_cloud_slot
     from agent_banking.pipeline import BankingRAGPipeline
     from agent_banking.evaluator.tuning_eval import select_cases, load_records
 
-    config = Config()
-    config.ABANK_QDRANT_STORAGE_PATH = str(args.index.resolve())
-    config.KNOWLEDGE_PUBLICATION_SCOPE = ""
+    config = SimpleNamespace(
+        ABANK_QDRANT_STORAGE_PATH=str(args.index.resolve()),
+        KNOWLEDGE_PUBLICATION_SCOPE="",
+    )
     pipeline = BankingRAGPipeline(config=config)
     cases = select_cases(Path(__file__).resolve().parents[2], args.limit, args.seed)
     available = {basename(chunk["source"]) for chunk in pipeline.vector_store._bm25_corpus}

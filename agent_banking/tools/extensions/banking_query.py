@@ -3,11 +3,11 @@
 from dataclasses import dataclass, field
 import unicodedata
 
+from agent_banking.config.settings import settings
 from agent_banking.core.numeric_tokens import extract_canonical_numeric_tokens
 from agent_banking.core.search_text import search_key
-from agent_banking.tools.config.settings import get_query_rules
 
-_RULES = get_query_rules()
+_RULES = settings.get("tools.query_rules")
 DEFAULT_BANKING_ACRONYMS = dict(_RULES["banking_acronyms"])
 VIETNAMESE_STOPWORDS = set(_RULES["stopwords"])
 BANK_RECOGNITION_MAP = dict(_RULES["bank_recognition_map"])

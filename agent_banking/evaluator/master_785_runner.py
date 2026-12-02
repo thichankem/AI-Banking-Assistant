@@ -111,12 +111,10 @@ def call_llm_judge(client, question, reference_answer, must_include_list, agent_
     must_inc_str = ", ".join(must_include_list)
     prompt = render_prompt(
         _JUDGE_PROMPT,
-        {
-            "question": question,
-            "reference_answer": reference_answer,
-            "must_include": must_inc_str,
-            "agent_answer": agent_answer,
-        },
+        question=question,
+        reference_answer=reference_answer,
+        must_include=must_inc_str,
+        agent_answer=agent_answer,
     )
     try:
         try:
@@ -334,9 +332,9 @@ def is_case_flawed(case_id, answers_cache, scores_cache):
 
 
 def run_master():
-    answers_cache_file = str(resolve_repo_path(_OUT_CFG["answers_785_cache_relpath"], root=PROJECT_ROOT))
-    scores_cache_file = str(resolve_repo_path(_OUT_CFG["scores_785_cache_relpath"], root=PROJECT_ROOT))
-    excel_path = str(resolve_repo_path(_OUT_CFG["master_eval_llm_excel_relpath"], root=PROJECT_ROOT))
+    answers_cache_file = str(settings.path(_OUT_CFG["answers_785_cache_relpath"]))
+    scores_cache_file = str(settings.path(_OUT_CFG["scores_785_cache_relpath"]))
+    excel_path = str(settings.path(_OUT_CFG["master_eval_llm_excel_relpath"]))
 
     all_cases = load_all_785_cases()
     total_cases = len(all_cases)

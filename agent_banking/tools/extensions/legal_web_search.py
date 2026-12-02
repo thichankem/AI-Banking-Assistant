@@ -5,42 +5,48 @@ from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 from html import unescape
 import json
-import os
 import sqlite3
 import time
 from urllib.error import HTTPError
 from urllib.parse import quote, unquote, urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-from agent_banking.core.environment import ROOT_DIR
+from agent_banking.config.settings import settings
 from agent_banking.core.search_text import search_key
 from agent_banking.core.policy_dates import extract_policy_dates, policy_query_date
 from agent_banking.guardrails.indirect_injection_guardrail import get_indirect_injection_guardrail
 
+_LWS_CFG = settings.get("tools.legal_web_search")
+
 TOOL_NAME = "search_legal_web"
 PROVIDERS = ("brave", "tavily")
-DOMAIN = "thuvienphapluat.vn"
+DOMAIN = str(_LWS_CFG["domain"])
 _HOSTS = {DOMAIN, f"www.{DOMAIN}", f"m.{DOMAIN}"}
-_QUOTA_DB = ROOT_DIR / "agent_banking" / "vector_db" / "legal_web_search.sqlite3"
-_MONTHLY_LIMIT = 1000
+_QUOTA_DB = settings.path(_LWS_CFG["quota_db_relpath"])
+_MONTHLY_LIMIT = int(_LWS_CFG["monthly_limit"])
 _VIETNAM_TIME = timezone(timedelta(hours=7))
-_RESULT_COUNT = 10
+_RESULT_COUNT = int(_LWS_CFG["result_count"])
 _LEGAL_TERMS = (
     "luat", "bo luat", "nghi dinh", "thong tu", "nghi quyet", "phap lenh", "chi thi",
     "quyet dinh", "van ban hop nhat", "van ban phap ly", "van ban phap quy", "phap luat",
     "law", "decree", "circular", "legislation",
 )
-_ARTICLE_EXCERPT_LIMIT = 6000
-_GAZETTE_SEARCH = "https://api-searchcongbao.chinhphu.vn/search/van-ban"
-_GAZETTE_ORIGIN = "https://congbao.chinhphu.vn"
-_GAZETTE_FILE_HOST = "congbaocdn.chinhphu.vn"
-_GAZETTE_PDF_LIMIT = 12_000_000
-_CACHE_TTL_SECONDS = 7 * 24 * 3600
+_ARTICLE_EXCERPT_LIMIT = int(_LWS_CFG["article_excerpt_limit"])
+_GAZETTE_SEARCH = str(_LWS_CFG["gazette_search_url"])
+_GAZETTE_ORIGIN = str(_LWS_CFG["gazette_origin_url"])
+_GAZETTE_FILE_HOST = str(_LWS_CFG["gazette_file_host"])
+_GAZETTE_PDF_LIMIT = int(_LWS_CFG["gazette_pdf_limit"])
+_CACHE_TTL_SECONDS = int(_LWS_CFG["cache_ttl_seconds"])
+_TAVILY_SEARCH_URL = str(_LWS_CFG["tavily_search_url"])
+_BRAVE_SEARCH_URL = str(_LWS_CFG["brave_search_url"])
+_REQUEST_TIMEOUT_SEC = int(_LWS_CFG["request_timeout_sec"])
+_ARTICLE_READ_LIMIT = int(_LWS_CFG["article_read_limit_bytes"])
+_DEFAULT_READ_LIMIT = int(_LWS_CFG["default_read_limit_bytes"])
 _GAZETTE_STOPWORDS = frozenset({
     "dieu", "thong", "tu", "nghi", "dinh", "luat", "quyet", "cua", "va", "ve",
     "cho", "cac", "quy", "theo", "trong", "tai", "voi", "nhung", "nay", "nao",
 })
-MAX_SEARCHES_PER_TURN = 2
+MAX_SEARCHES_PER_TURN = int(_LWS_CFG["max_searches_per_turn"])
 
 
 def _is_word_char(ch: str) -> bool:
@@ -239,8 +245,8 @@ def _find_article_headings(text: str) -> list[tuple[int, str]]:
 
 def provider_key(provider: str) -> str:
     if provider == "tavily":
-        return os.getenv("TAVILY_API_KEY", "").strip()
-    return os.getenv("BRAVE_SEARCH_API_KEY", "").strip() or os.getenv("BRAVE_API_KEY", "").strip()
+        return settings.env("TAVILY_API_KEY", "").strip()
+    return settings.env("BRAVE_SEARCH_API_KEY", "").strip() or settings.env("BRAVE_API_KEY", "").strip()
 
 
 _TVPL_BOILERPLATE_MARKERS = (
@@ -296,7 +302,11 @@ def _query_is_public_legal(query: str) -> bool:
 
 def _reserve_request(provider: str) -> bool:
     try:
-        limit = int(os.getenv(f"LEGAL_WEB_SEARCH_{provider.upper()}_MONTHLY_LIMIT", str(_MONTHLY_LIMIT)))
+        raw_limit = settings.env(f"LEGAL_WEB_SEARCH_{provider.upper()}_MONTHLY_LIMIT", "")
+        if raw_limit:
+            limit = int(raw_limit)
+        else:
+            limit = _MONTHLY_LIMIT
     except ValueError:
         limit = _MONTHLY_LIMIT
     limit = min(limit, _MONTHLY_LIMIT)
@@ -343,7 +353,7 @@ def _provider_results(provider: str, query: str, key: str) -> list:
         else:
             max_results = _RESULT_COUNT
             raw_content_mode = False
-        request = Request("https://api.tavily.com/search", headers={
+        request = Request(_TAVILY_SEARCH_URL, headers={
             "Authorization": f"Bearer {key}", "Content-Type": "application/json",
         }, data=json.dumps({
             "query": query, "include_domains": [DOMAIN], "search_depth": "basic",
@@ -356,14 +366,14 @@ def _provider_results(provider: str, query: str, key: str) -> list:
             "count": _RESULT_COUNT, "result_filter": "web", "extra_snippets": "true",
             "text_decorations": "false", "operators_fallback": "false",
         })
-        request = Request(f"https://api.search.brave.com/res/v1/web/search?{params}", headers={
+        request = Request(f"{_BRAVE_SEARCH_URL}?{params}", headers={
             "X-Subscription-Token": key, "Accept": "application/json",
         })
     if include_articles:
-        read_limit = 6_000_000
+        read_limit = _ARTICLE_READ_LIMIT
     else:
-        read_limit = 1_000_000
-    with build_opener(_NoRedirects()).open(request, timeout=6) as response:
+        read_limit = _DEFAULT_READ_LIMIT
+    with build_opener(_NoRedirects()).open(request, timeout=_REQUEST_TIMEOUT_SEC) as response:
         payload = json.loads(response.read(read_limit))
     if not isinstance(payload, dict):
         raise ValueError("Invalid search response")
@@ -995,7 +1005,7 @@ def search_legal_web(query: str, as_of=None) -> dict:
         requested_date, _ = policy_query_date(query, as_of)
     except ValueError as error:
         return {"status": str(error), "provider": "", "documents": [], "attempts": []}
-    if os.getenv("LEGAL_WEB_SEARCH_PRIMARY", "").strip().lower() == "tavily":
+    if settings.env("LEGAL_WEB_SEARCH_PRIMARY", "").strip().lower() == "tavily":
         providers = ("tavily", "brave")
     articles = set(_extract_articles(search_key(query)))
     attempts = []

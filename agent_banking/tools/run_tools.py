@@ -14,25 +14,17 @@ MANDATORY RULES:
 4. 0% REGEX LAW.
 """
 
+import argparse
 import sys
 import json
 import time
 from pathlib import Path
 
-if sys.platform == "win32":
-    try:
-        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
-    except Exception:
-        pass
-
-PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
-if str(PROJECT_ROOT) not in sys.path:
-    sys.path.insert(0, str(PROJECT_ROOT))
-
+from agent_banking.config.settings import settings
 from agent_banking.state_tracker import StateTracker
-from agent_banking.tools.config.settings import get_tools_config
 from agent_banking.tools.tool_registry import BankingToolRegistry
+
+PROJECT_ROOT = settings.ROOT_DIR
 
 
 def run_auto_tools(
@@ -43,7 +35,7 @@ def run_auto_tools(
     """
     Automatically execute tools from input to output with deduplication.
     """
-    runner_cfg = get_tools_config()["runner"]
+    runner_cfg = settings.get("tools.runner")
     default_in_name = runner_cfg["default_input_file"]
     default_out_name = runner_cfg["default_output_file"]
     tracker_name = runner_cfg["state_tracker_file"]
@@ -160,4 +152,13 @@ def run_auto_tools(
 
 
 if __name__ == "__main__":
-    run_auto_tools()
+    parser = argparse.ArgumentParser(description="Run Tools Node (Input -> Output)")
+    parser.add_argument("--force", action="store_true", help="Rerun all tools from scratch")
+    args = parser.parse_args()
+    runner_cfg = settings.get("tools.runner")
+    module_dir = Path(__file__).resolve().parent
+    run_auto_tools(
+        input_file=module_dir / "input" / runner_cfg["default_input_file"],
+        output_dir=module_dir / "output",
+        force=args.force,
+    )

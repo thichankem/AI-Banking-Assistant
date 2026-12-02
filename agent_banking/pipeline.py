@@ -75,6 +75,8 @@ def _default_rag_config():
         STORAGE_DIR=settings.path(_PATHS_CFG["storage_relpath"]),
         QDRANT_COLLECTION=settings.env("QDRANT_COLLECTION") or vdb["collection_name"],
         QDRANT_STORAGE_PATH=settings.env("ABANK_QDRANT_STORAGE_PATH") or str(settings.path(vdb["qdrant_storage_path"])),
+        ABANK_QDRANT_STORAGE_PATH=settings.env("ABANK_QDRANT_STORAGE_PATH") or str(settings.path(vdb["qdrant_storage_path"])),
+        KNOWLEDGE_PUBLICATION_SCOPE=settings.env("ABANK_KNOWLEDGE_SCOPE") or str(settings.get("agent.knowledge_publication_scope") or ""),
         QDRANT_SERVER_URL=settings.env("ABANK_QDRANT_SERVER_URL"),
         QDRANT_SERVER_API_KEY=settings.secret("ABANK_QDRANT_SERVER_API_KEY").get_secret_value(),
         RRF_K=int(ret["rrf_k"]),
@@ -100,10 +102,14 @@ class BankingRAGPipeline:
     """Own the banking knowledge index and its search components."""
 
     def __init__(self, config=None, use_memory=False):
+        self.config = _default_rag_config()
         if config is not None:
-            self.config = config
-        else:
-            self.config = _default_rag_config()
+            for key in tuple(vars(self.config).keys()):
+                if hasattr(config, key):
+                    setattr(self.config, key, getattr(config, key))
+            for key, value in getattr(config, "__dict__", {}).items():
+                if not key.startswith("_"):
+                    setattr(self.config, key, value)
         self.use_memory = use_memory
 
         print("=" * 70)

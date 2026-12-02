@@ -49,14 +49,14 @@ they are not the full 785-case result or a statistical claim about model quality
 
 | Agent configuration | PASS / 24 | ERROR |
 | --- | ---: | ---: |
-| DeepSeek-V4-Flash, 64 KB context | 10 | 0 |
-| Azure:gpt-5.6-terra, native completion tokens | 5 | 1 |
-| GLM-5.2, JSON mode off | 9 | 5 |
-| GLM-5.2, JSON mode on | 8 | 5 |
-| DeepSeek-V4-Flash, 128 KB context | 10 | 0 |
+| Primary Flash Profile, 64 KB context | 10 | 0 |
+| Alternate Cloud Profile, native completion tokens | 5 | 1 |
+| JSON-Mode Profile, JSON mode off | 9 | 5 |
+| JSON-Mode Profile, JSON mode on | 8 | 5 |
+| Primary Flash Profile, 128 KB context | 10 | 0 |
 
 Retain Flash and the 64 KB context default. Increasing context did not improve
-the pass count on this sample. Azure used `max_completion_tokens` without
+the pass count on this sample. Native completion profile used `max_completion_tokens` without
 temperature; credentials and provider URLs always came from private local
 configuration. Profile tests changed only child-process environment settings.
 The JSONL files, profile settings and metadata remain under
@@ -92,7 +92,7 @@ Changes to runtime behavior:
 - `core/cloud_rate_limit.py` coordinates request pacing across chat, OCR and
   worker processes using SQLite. The default is 120 requests/minute per model
   and provider. `CLOUD_REQUESTS_PER_MINUTE` changes the rate; zero disables this
-  local limiter. The observed provider limit was 150 RPM for DeepSeek-V4-Flash.
+  local limiter. The observed provider limit was 150 RPM for the primary flash profile.
   Temporary structured-request failures retry within the existing three-call
   budget, honoring numeric `Retry-After` values up to 60 seconds.
 

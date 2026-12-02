@@ -23,11 +23,12 @@ RULES:
 import datetime
 import time
 
-from agent_banking.tools.config.prompts import COMPETITOR_DEFLECTION_DIRECTIVE, TOOL_TEMPLATES
-from agent_banking.tools.config.settings import get_banking_data, get_query_rules
+from agent_banking.config.settings import settings
 
-_DATA = get_banking_data()
-_PARSER_RULES = get_query_rules().get("financial_param_parser", {})
+COMPETITOR_DEFLECTION_DIRECTIVE = settings.prompt("tools.deflect_competitor")
+TOOL_TEMPLATES = settings.prompt_data("tools.templates")
+_DATA = settings.get("tools.banking_data")
+_PARSER_RULES = settings.get("tools.query_rules.financial_param_parser", {})
 
 
 def get_interest_rates(deposit_type: str = "vnd") -> dict:

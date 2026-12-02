@@ -187,11 +187,7 @@ class UniversalDocxChunker:
             )
             from agent_banking.tracing.tracer import BankingTracer, LangSmithTraceRun
 
-            trace_config = self.config
-            if trace_config is None:
-                from agent_banking.tracing.config.settings import TracingConfig
-                trace_config = TracingConfig()
-            doc_tracer = BankingTracer(config=trace_config)
+            doc_tracer = BankingTracer(config=self.config)
             trace_dir = None
             if doc_tracer.should_export_local():
                 trace_dir = doc_tracer.trace_dir

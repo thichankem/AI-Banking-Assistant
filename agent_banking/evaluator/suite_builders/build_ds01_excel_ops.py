@@ -9,11 +9,10 @@ from typing import Any
 import openpyxl
 from openpyxl.styles import Alignment, Font, PatternFill
 
+from agent_banking.config.settings import settings
 from agent_banking.evaluator.suite_export import export_suite_bundle
 
-SCRATCH_DIR = Path(
-    r"C:\Users\ADMIN\.gemini\antigravity\brain\37df9fad-e9a2-46be-ab83-7d59cdac4108\scratch"
-)
+SCRATCH_DIR = Path(settings.env("SUITE_BUILDER_SCRATCH_DIR") or "dataset/_scratch")
 OUT_DIR = Path("dataset/A_Bank_eval_excel_ops")
 FIXTURES_DIR = OUT_DIR / "fixtures"
 

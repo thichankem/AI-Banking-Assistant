@@ -296,8 +296,25 @@ core:
       name: Hybrid Retrieval
     - id: reranking
       name: Cross-Encoder Reranker
-    attachment_ocr_max_tokens: 1024
-    attachment_ocr_temperature: 0.1
+    attachment_ocr_max_tokens: 1500
+    attachment_ocr_temperature: 0.0
+    max_image_attachments: 3
+    max_image_bytes: 5242880
+    max_vision_snippet_chars: 1200
+    vision_parallel_workers: 3
+    combined_query_max_chars: 2600
+    combined_query_min_appendix_chars: 120
+    allowed_image_mimes:
+    - png
+    - jpeg
+    - jpg
+    - webp
+    - gif
+  viewer:
+    tesseract_candidates:
+    - C:\Program Files\Tesseract-OCR\tesseract.exe
+    - C:\Program Files (x86)\Tesseract-OCR\tesseract.exe
+    chunk_cache_max_entries: 256
 agent:
   knowledge_publication_scope: ''
   qdrant_storage_path: ''

@@ -1,6 +1,7 @@
 """Guarded banking capability execution and deterministic citation checks."""
 
 import json
+from types import SimpleNamespace
 
 from jsonschema import Draft202012Validator
 
@@ -267,16 +268,30 @@ def _reference_numbers(answer: str, evidence_count: int) -> set[int]:
 
 
 class BankingReActNodes:
-    def __init__(self, pipeline, config):
-        self.config = config
+    def __init__(self, pipeline, config=None):
+        if config is not None:
+            self.config = config
+        elif getattr(pipeline, "config", None) is not None:
+            self.config = pipeline.config
+        else:
+            self.config = SimpleNamespace(
+                HYBRID_CANDIDATE_K=_SEARCH_CANDIDATE_K_DEFAULT,
+            )
         self.guardrails = BankingGuardrailManager(embedder=getattr(pipeline, "embedder", None))
         self.tools = BankingToolRegistry(pipeline_instance=pipeline)
-        self.skills = SkillRegistry(pipeline_instance=pipeline, config=config, tool_registry=self.tools)
-        self.client = FallbackChatClient("agent", {
-            "model": config.AGENT_LLM_MODEL,
-            "url": config.AGENT_LLM_BASE_URL,
-            "api_key": config.AGENT_LLM_API_KEY,
-        }, routed=auto_routing_enabled())
+        self.skills = SkillRegistry(pipeline_instance=pipeline, config=self.config, tool_registry=self.tools)
+        agent_overrides = None
+        if config is not None:
+            model_name = str(getattr(config, "AGENT_LLM_MODEL", "") or "").strip()
+            base_url = str(getattr(config, "AGENT_LLM_BASE_URL", "") or "").strip()
+            api_key = str(getattr(config, "AGENT_LLM_API_KEY", "") or "").strip()
+            if model_name or base_url or api_key:
+                agent_overrides = {
+                    "model": model_name,
+                    "url": base_url,
+                    "api_key": api_key,
+                }
+        self.client = FallbackChatClient("agent", agent_overrides, routed=auto_routing_enabled())
 
     def snapshot(self) -> dict:
         tools = self.tools.snapshot()

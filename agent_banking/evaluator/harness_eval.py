@@ -21,7 +21,10 @@ _JUDGE_PROMPT = settings.prompt("evaluator.harness_judge")
 
 
 def _resolve_under(relpath, root=None):
-    base = Path(root) if root is not None else settings.ROOT_DIR
+    if root is not None:
+        base = Path(root)
+    else:
+        base = settings.ROOT_DIR
     return base / str(relpath)
 
 
@@ -187,28 +190,32 @@ def run(args):
         for name in ("agent_banking.config.settings",):
             sys.modules.pop(name, None)
 
+    from types import SimpleNamespace
     from agent_banking.agent.model_protocol import StructuredModel
     from agent_banking.agent_pipeline import BankingAgentPipeline
+    from agent_banking.config.settings import settings as runtime_settings
     from agent_banking.core.chat import FallbackChatClient
-    from agent_banking.core.settings import Config
     from agent_banking.pipeline import BankingRAGPipeline
     from agent_banking.tools.rag_tool import BankingRAGTool
 
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
-    config = Config()
-    config.QDRANT_STORAGE_PATH = str(args.index.resolve())
-    config.ABANK_QDRANT_STORAGE_PATH = config.QDRANT_STORAGE_PATH
     snapshot = args.index.resolve() / str(_HARNESS["snapshot_filename"])
     if snapshot.exists():
         snapshot_meta = json.loads(snapshot.read_text(encoding="utf-8"))
     else:
         snapshot_meta = {}
-    config.KNOWLEDGE_PUBLICATION_SCOPE = args.scope or snapshot_meta.get("scope", "")
-    config.STORAGE_DIR = root / "agent_banking" / "vector_db"
-    config.TRACE_DIR = output / "traces"
-    config.ENABLE_TRACING = True
-    config.LOCAL_TRACE_EXPORT = True
+    scope_val = args.scope or snapshot_meta.get("scope", "")
+    index_path_str = str(args.index.resolve())
+    config = SimpleNamespace(
+        QDRANT_STORAGE_PATH=index_path_str,
+        ABANK_QDRANT_STORAGE_PATH=index_path_str,
+        KNOWLEDGE_PUBLICATION_SCOPE=scope_val,
+        STORAGE_DIR=root / "agent_banking" / "vector_db",
+        TRACE_DIR=output / "traces",
+        ENABLE_TRACING=True,
+        LOCAL_TRACE_EXPORT=True,
+    )
     rag = BankingRAGPipeline(config=config)
     pipeline = BankingAgentPipeline(
         config=config,
@@ -216,9 +223,13 @@ def run(args):
         sqlite_db_path=str(output / str(_HARNESS["session_sqlite_filename"])),
     )
     judge_client = FallbackChatClient(str(_HARNESS["judge_module"]), routed=bool(_HARNESS["judge_routed"]))
-    judge = StructuredModel(judge_client, config.AGENT_LLM_MODEL)
+    judge_model = ""
+    if judge_client.candidates:
+        judge_model = judge_client.candidates[0].model
+    judge = StructuredModel(judge_client, judge_model)
+    collection_name = runtime_settings.env("QDRANT_COLLECTION") or str(runtime_settings.get("vector_db.collection_name"))
     identity = {
-        "version": args.version, "models": judge_client.fingerprint, "collection": config.QDRANT_COLLECTION,
+        "version": args.version, "models": judge_client.fingerprint, "collection": collection_name,
         "scope": config.KNOWLEDGE_PUBLICATION_SCOPE,
         "snapshot": snapshot_meta,
     }

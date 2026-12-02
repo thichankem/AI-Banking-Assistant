@@ -8,7 +8,6 @@ from pathlib import Path
 from typing import Any
 
 from agent_banking.chunking.universal.pipeline import LayoutAwareChunker
-from agent_banking.core.settings import Config
 from agent_banking.pipeline import BankingRAGPipeline
 
 FIXTURES_DIR = Path("dataset/A_Bank_eval_excel_ops/fixtures")
@@ -28,7 +27,6 @@ def index_excel_versions(
         rev_by_file[str(entry["file"])] = entry
 
     pub_dir.mkdir(parents=True, exist_ok=True)
-    cfg = Config()
     all_chunks: list[dict[str, Any]] = []
 
     for xlsx_path in sorted(fixtures_dir.glob("*.xlsx")):
@@ -37,7 +35,7 @@ def index_excel_versions(
         source_rel = f"A_Bank/8. Biểu phí dịch vụ/{fname}"
         asset_dir = pub_dir / xlsx_path.stem / "assets"
         asset_dir.mkdir(parents=True, exist_ok=True)
-        with LayoutAwareChunker(config=cfg, asset_dir=asset_dir) as chunker:
+        with LayoutAwareChunker(asset_dir=asset_dir) as chunker:
             chunks = chunker.chunk_file(xlsx_path, source_name=source_rel)
         for chunk in chunks:
             bm = chunk.get("business_metadata")

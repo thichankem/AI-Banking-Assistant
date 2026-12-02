@@ -13,20 +13,20 @@ MANDATORY RULES:
 
 import time
 from dataclasses import dataclass, field
+
+from agent_banking.config.settings import settings
 from agent_banking.core.chat import FallbackChatClient
 from agent_banking.core.fallback import is_temporary_error
-
-from agent_banking.core.settings import Config
+from agent_banking.core.models import model_primary
 from agent_banking.agent.document_context import _format_retrieved_doc_context
-from agent_banking.skills.config.prompts import (
-    AUDIT_ANSWER_PROMPT_TEMPLATE,
-    FACT_CHECKER_SYSTEM_PROMPT,
-    GRADE_DOCUMENTS_PROMPT_TEMPLATE,
-    SKILL_TEMPLATES,
-)
-from agent_banking.skills.config.settings import get_skill_runtime_config
 
-_RUNTIME_CFG = get_skill_runtime_config()
+_SKILL_PROMPTS = settings.prompt_data("skills")
+AUDIT_ANSWER_PROMPT_TEMPLATE = str(_SKILL_PROMPTS["audit_answer"])
+FACT_CHECKER_SYSTEM_PROMPT = str(_SKILL_PROMPTS["fact_checker"])
+GRADE_DOCUMENTS_PROMPT_TEMPLATE = str(_SKILL_PROMPTS["grade_documents"])
+SKILL_TEMPLATES = dict(_SKILL_PROMPTS["templates"])
+
+_RUNTIME_CFG = settings.get("skills.runtime")
 _META_DEFAULTS = _RUNTIME_CFG["metadata_defaults"]
 _PREVIEW_CFG = _RUNTIME_CFG["doc_preview"]
 _FACT_CFG = _RUNTIME_CFG["fact_checker"]
@@ -120,21 +120,19 @@ class BaseSkill:
     def __init__(
         self,
         metadata: SkillMetadata,
-        config: Config | None = None,
+        config=None,
         pipeline_instance=None
     ):
         self.metadata = metadata
-        if config is not None:
-            self.config = config
-        else:
-            self.config = Config()
-
+        self.config = config
         self.pipeline = pipeline_instance
         self.tool_registry = None
+        primary = model_primary("skills")
+        self._skills_model = str(getattr(config, "SKILLS_LLM_MODEL", "") or primary.model)
         self.llm_client = FallbackChatClient("skills", {
-            "model": self.config.SKILLS_LLM_MODEL,
-            "url": self.config.SKILLS_LLM_BASE_URL,
-            "api_key": self.config.SKILLS_LLM_API_KEY,
+            "model": self._skills_model,
+            "url": str(getattr(config, "SKILLS_LLM_BASE_URL", "") or primary.url),
+            "api_key": str(getattr(config, "SKILLS_LLM_API_KEY", "") or primary.api_key),
         })
 
     @classmethod
@@ -440,7 +438,7 @@ class BaseSkill:
         max_tokens = int(_FACT_CFG["max_tokens"])
         valid_verdicts = tuple(_FACT_CFG["valid_verdicts"])
         response = self.llm_client.chat.completions.create(
-            model=self.config.SKILLS_LLM_MODEL,
+            model=self._skills_model,
             messages=[
                 {"role": "system", "content": FACT_CHECKER_SYSTEM_PROMPT},
                 {"role": "user", "content": prompt}

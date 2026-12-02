@@ -22,7 +22,6 @@ from hashlib import sha256
 import json
 import logging
 import math
-import os
 from pathlib import Path
 import sys
 from threading import Lock
@@ -34,7 +33,7 @@ from langchain_core.tracers.context import tracing_v2_enabled
 from langchain_core.tracers.langchain import LangChainTracer
 from langsmith import Client, RunTree, get_current_run_tree, tracing_context
 
-from agent_banking.tracing.config.settings import TracingConfig, load_tracing_prompts
+from agent_banking.config.settings import settings
 
 
 if sys.platform == "win32":
@@ -45,19 +44,21 @@ if sys.platform == "win32":
         pass
 
 
-_LS_CFG = dict(TracingConfig.LANGSMITH_SETTINGS or {})
-_SPAN_CFG = dict(TracingConfig.SPAN_SETTINGS or {})
-_DEFAULTS_CFG = dict(TracingConfig.DEFAULT_TRACE_SETTINGS or {})
-_FMT_CFG = dict(TracingConfig.FORMATTING_SETTINGS or {})
-_META_CFG = dict(TracingConfig.RUN_METADATA_SETTINGS or {})
+_TRACING_CFG = settings.section("tracing")
+_LS_CFG = dict(_TRACING_CFG.get("langsmith") or {})
+_SPAN_CFG = dict(_TRACING_CFG.get("spans") or {})
+_DEFAULTS_CFG = dict(_TRACING_CFG.get("defaults") or {})
+_FMT_CFG = dict(_TRACING_CFG.get("formatting") or {})
+_META_CFG = dict(_TRACING_CFG.get("run_metadata") or {})
 
-_LANGSMITH_RUNS_FILENAME = str(TracingConfig.LANGSMITH_RUNS_FILENAME or "langsmith_runs.jsonl")
-_LOGGER_NAME = str(TracingConfig.LOGGER_NAME or "agent_banking.tracing")
+_DEFAULT_TRACE_DIR = Path(__file__).resolve().parent / str(_TRACING_CFG.get("trace_dir_name") or "traces")
+_LANGSMITH_RUNS_FILENAME = str(_TRACING_CFG.get("langsmith_runs_filename") or "langsmith_runs.jsonl")
+_LOGGER_NAME = str(_TRACING_CFG.get("logger_name") or "agent_banking.tracing")
 
-_prompts = load_tracing_prompts()
-_SPAN_LABELS = dict(getattr(_prompts, "SPAN_LABELS", {}) or {})
-_LS_MSGS = dict(getattr(_prompts, "LANGSMITH_MESSAGES", {}) or {})
-_SUMMARY_TPLS = dict(getattr(_prompts, "TERMINAL_SUMMARY_TEMPLATES", {}) or {})
+_TRACING_PROMPTS = settings.prompt_data("tracing")
+_SPAN_LABELS = dict(_TRACING_PROMPTS.get("span_labels") or {})
+_LS_MSGS = dict(_TRACING_PROMPTS.get("langsmith_messages") or {})
+_SUMMARY_TPLS = dict(_TRACING_PROMPTS.get("terminal_summary") or {})
 
 _CONTEXT_VAR_NAME = str(_META_CFG.get("context_var_name") or "banking_langsmith_run")
 _SCHEMA_VERSION = int(_META_CFG.get("schema_version") or 2)
@@ -124,10 +125,12 @@ def _sanitize_value(value):
     if isinstance(value, (list, tuple)):
         return [_sanitize_value(item) for item in value]
     if isinstance(value, Path):
-        return str(value)
-    if isinstance(value, (str, int, float, bool)) or value is None:
+        return settings.mask_text(str(value))
+    if isinstance(value, str):
+        return settings.mask_text(value)
+    if isinstance(value, (int, float, bool)) or value is None:
         return value
-    return str(value)
+    return settings.mask_text(str(value))
 
 
 def _to_langsmith_usage(usage):
@@ -344,9 +347,9 @@ def _build_chunk_summary_list(raw_chunks):
 class OfflineLangSmithClient(Client):
     """In-memory LangSmith Client for offline execution and unit tests."""
 
-    def __init__(self, api_url="https://api.smith.langchain.com", web_url="https://smith.langchain.com"):
-        self._api_url = api_url
-        self._web_url = web_url
+    def __init__(self, api_url=None, web_url=None):
+        self._api_url = api_url or str(_TRACING_CFG["langsmith_endpoint"])
+        self._web_url = web_url or str(_TRACING_CFG["langsmith_web_url"])
         self._api_key = None
         self._custom_headers = {}
         self._headers = {}
@@ -893,7 +896,7 @@ class LangSmithTraceRun:
         else:
             self.enabled = self.trace_dir is not None
             self.client = OfflineLangSmithClient()
-            self.project_name = TracingConfig.LANGSMITH_PROJECT or "ai-banking-assistant"
+            self.project_name = str(_TRACING_CFG.get("langsmith_project") or "ai-banking-assistant")
             self.is_remote = False
 
     def attach_debug_snapshot(self, snapshot):
@@ -1662,49 +1665,42 @@ class BankingTracer:
     """
 
     def __init__(self, config=None):
-        if config is None:
-            from agent_banking.core.settings import Config
-            self.config = Config()
-        else:
-            self.config = config
-
-        self.enabled = bool(getattr(self.config, "ENABLE_TRACING", TracingConfig.ENABLE_TRACING))
+        self.config = config
+        default_enabled = settings.flag("ENABLE_TRACING", bool(_TRACING_CFG["enable_tracing"]))
+        self.enabled = bool(getattr(self.config, "ENABLE_TRACING", default_enabled))
         self.langsmith_tracing = self._resolve_langsmith_flag()
         self.project_name = str(
             getattr(self.config, "LANGSMITH_PROJECT", "")
-            or os.getenv("LANGSMITH_PROJECT")
-            or os.getenv("LANGCHAIN_PROJECT")
-            or TracingConfig.LANGSMITH_PROJECT
-            or "ai-banking-assistant"
+            or settings.env("LANGSMITH_PROJECT")
+            or settings.env("LANGCHAIN_PROJECT")
+            or _TRACING_CFG["langsmith_project"]
         ).strip()
         self.endpoint = str(
             getattr(self.config, "LANGSMITH_ENDPOINT", "")
-            or os.getenv("LANGSMITH_ENDPOINT")
-            or os.getenv("LANGCHAIN_ENDPOINT")
-            or TracingConfig.LANGSMITH_ENDPOINT
-            or "https://api.smith.langchain.com"
+            or settings.env("LANGSMITH_ENDPOINT")
+            or settings.env("LANGCHAIN_ENDPOINT")
+            or _TRACING_CFG["langsmith_endpoint"]
         ).strip()
         self.web_url = str(
             getattr(self.config, "LANGSMITH_WEB_URL", "")
-            or os.getenv("LANGSMITH_WEB_URL")
-            or TracingConfig.LANGSMITH_WEB_URL
-            or "https://smith.langchain.com"
+            or settings.env("LANGSMITH_WEB_URL")
+            or _TRACING_CFG["langsmith_web_url"]
         ).strip()
         self._api_key = str(
             getattr(self.config, "LANGSMITH_API_KEY", "")
-            or os.getenv("LANGSMITH_API_KEY")
-            or os.getenv("LANGCHAIN_API_KEY")
-            or TracingConfig.LANGSMITH_API_KEY
+            or settings.env("LANGSMITH_API_KEY")
+            or settings.env("LANGCHAIN_API_KEY")
             or ""
         ).strip()
 
         if hasattr(self.config, "TRACE_DIR"):
             self.trace_dir = Path(self.config.TRACE_DIR)
         else:
-            self.trace_dir = Path(TracingConfig.TRACE_DIR)
+            self.trace_dir = _DEFAULT_TRACE_DIR
 
+        default_local_export = settings.flag("LOCAL_TRACE_EXPORT", bool(_TRACING_CFG["local_trace_export"]))
         self.local_export_enabled = bool(
-            getattr(self.config, "LOCAL_TRACE_EXPORT", TracingConfig.LOCAL_TRACE_EXPORT)
+            getattr(self.config, "LOCAL_TRACE_EXPORT", default_local_export)
         )
         self.is_langsmith_active = False
         self.client = OfflineLangSmithClient(api_url=self.endpoint, web_url=self.web_url)
@@ -1990,12 +1986,13 @@ class BankingTracer:
         return len(deleted_mem_ids) + extra_persisted_cleared
 
     def _resolve_langsmith_flag(self):
-        env_flag = os.getenv("LANGSMITH_TRACING")
-        if env_flag is None or not env_flag.strip():
-            env_flag = os.getenv("LANGCHAIN_TRACING_V2")
-        if env_flag is not None and env_flag.strip():
+        env_flag = settings.env("LANGSMITH_TRACING", None)
+        if not env_flag or not env_flag.strip():
+            env_flag = settings.env("LANGCHAIN_TRACING_V2", None)
+        if env_flag and env_flag.strip():
             return env_flag.strip().lower() == "true"
-        return bool(getattr(self.config, "LANGSMITH_TRACING", TracingConfig.LANGSMITH_TRACING))
+        default_flag = bool(_TRACING_CFG["langsmith_tracing"])
+        return bool(getattr(self.config, "LANGSMITH_TRACING", default_flag))
 
     def should_export_local(self):
         """Export local LangSmith JSONL only when opted in or when an isolated TRACE_DIR is set."""
@@ -2003,17 +2000,15 @@ class BankingTracer:
             return False
         if self.local_export_enabled:
             return True
-        default_dir = Path(TracingConfig.TRACE_DIR).resolve()
-        return self.trace_dir.resolve() != default_dir
+        return self.trace_dir.resolve() != _DEFAULT_TRACE_DIR.resolve()
 
     def _init_langsmith(self):
         if not self._api_key:
             self.is_langsmith_active = False
             logger.debug(_ls_msg("missing_api_key"))
             return
-        if "LANGSMITH_AGENT_ENVIRONMENT" in os.environ:
-            if not os.environ.get("LANGSMITH_AGENT_ID"):
-                os.environ.pop("LANGSMITH_AGENT_ENVIRONMENT", None)
+        if settings.env("LANGSMITH_AGENT_ENVIRONMENT") and not settings.env("LANGSMITH_AGENT_ID"):
+            settings.pop_env("LANGSMITH_AGENT_ENVIRONMENT")
         try:
             self.client = Client(
                 api_url=self.endpoint,
@@ -2026,11 +2021,11 @@ class BankingTracer:
                 hide_outputs=bool(_LS_CFG.get("hide_outputs", False)),
             )
             self.is_langsmith_active = True
-            logger.info(_ls_msg("connected", project=self.project_name, endpoint=self.endpoint))
+            logger.info(_ls_msg("connected", project=self.project_name, endpoint=settings.mask_text(self.endpoint)))
         except Exception as exc:
             self.is_langsmith_active = False
             self.client = OfflineLangSmithClient(api_url=self.endpoint, web_url=self.web_url)
-            logger.warning(_ls_msg("connect_failed", error=exc))
+            logger.warning(_ls_msg("connect_failed", error=settings.mask_text(exc)))
 
     def create_langchain_tracer(self, tags=None, metadata=None):
         """Create a LangChainTracer configured for this BankingTracer's LangSmith client."""

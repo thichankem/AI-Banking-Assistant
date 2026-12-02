@@ -7,14 +7,14 @@ from hashlib import sha256
 import json
 from pathlib import Path
 
+from agent_banking.config.settings import settings
 from agent_banking.core.search_text import search_key
-from agent_banking.evaluator.config.settings import EvaluatorConfig, get_evaluator_prompt
 from agent_banking.evaluator.tuning_eval import load_records, select_cases
 
-_RA_CFG = EvaluatorConfig.REFERENCE_ALIGNMENT
+_RA_CFG = settings.get("evaluator.reference_alignment")
 _DOC_CODE_PREFIXES = set(_RA_CFG["doc_code_prefixes"])
 _SOURCE_ROOT_PREFIX = str(_RA_CFG["source_root_prefix"])
-AUDIT_PROMPT = get_evaluator_prompt("REFERENCE_AUDIT_PROMPT", "reference_audit.md")
+AUDIT_PROMPT = settings.prompt("evaluator.reference_audit")
 
 
 def _path(value):

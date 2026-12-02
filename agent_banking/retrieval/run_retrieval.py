@@ -73,11 +73,14 @@ def init_retrieval_engine(config=None, use_memory=False, top_k=None):
         cache_db_path=cache_db_path,
     )
 
+    qdrant_target = settings
+    if cfg is not None:
+        qdrant_target = cfg
     store = QdrantBankingStore(
         collection_name=getattr(cfg, "QDRANT_COLLECTION", None) or _default_collection(),
         dimension=dim,
         use_memory=use_memory,
-        **configured_qdrant_connection(cfg if cfg is not None else settings),
+        **configured_qdrant_connection(qdrant_target),
     )
 
     bm25_k1 = getattr(cfg, "BM25_K1", _RET_CFG["bm25_k1"])

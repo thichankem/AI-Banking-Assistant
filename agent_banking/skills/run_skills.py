@@ -14,27 +14,18 @@ MANDATORY RULES:
 4. 0% REGEX LAW.
 """
 
+import argparse
 import sys
 import json
 import time
 from pathlib import Path
 
-if sys.platform == "win32":
-    try:
-        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
-    except Exception:
-        pass
-
-PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
-if str(PROJECT_ROOT) not in sys.path:
-    sys.path.insert(0, str(PROJECT_ROOT))
-
-from agent_banking.core.settings import Config
-from agent_banking.skills.config.prompts import SKILL_TEMPLATES
-from agent_banking.skills.config.settings import get_skills_config
+from agent_banking.config.settings import settings
 from agent_banking.skills.skill_registry import SkillRegistry
 from agent_banking.state_tracker import StateTracker
+
+PROJECT_ROOT = settings.ROOT_DIR
+SKILL_TEMPLATES = settings.prompt_data("skills.templates")
 
 
 def run_auto_skills(
@@ -45,8 +36,7 @@ def run_auto_skills(
     """
     Automatically process skills from input to output with deduplication.
     """
-    cfg = Config()
-    runner_cfg = get_skills_config()["runner"]
+    runner_cfg = settings.get("skills.runner")
     default_in_name = runner_cfg["default_input_file"]
     default_out_name = runner_cfg["default_output_file"]
     tracker_name = runner_cfg["state_tracker_file"]
@@ -175,4 +165,13 @@ def run_auto_skills(
 
 
 if __name__ == "__main__":
-    run_auto_skills()
+    parser = argparse.ArgumentParser(description="Run Skills Node (Input -> Output)")
+    parser.add_argument("--force", action="store_true", help="Rerun all skills from scratch")
+    args = parser.parse_args()
+    runner_cfg = settings.get("skills.runner")
+    module_dir = Path(__file__).resolve().parent
+    run_auto_skills(
+        input_file=module_dir / "input" / runner_cfg["default_input_file"],
+        output_dir=module_dir / "output",
+        force=args.force,
+    )

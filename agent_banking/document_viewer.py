@@ -16,7 +16,6 @@ MANDATORY RULES:
 import hashlib
 import io
 import json
-import os
 import shutil
 import sqlite3
 import threading
@@ -32,6 +31,8 @@ import pytesseract
 from lxml import etree
 from PIL import Image
 
+from agent_banking.config.settings import settings
+
 
 _W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 _R_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
@@ -45,10 +46,9 @@ _OCR_DB_LOCK = threading.Lock()
 _CHUNK_INDEX_CACHE = {}
 _CHUNK_INDEX_LOCK = threading.Lock()
 
-_TESSERACT_CANDIDATES = (
-    r"C:\Program Files\Tesseract-OCR\tesseract.exe",
-    r"C:\Program Files (x86)\Tesseract-OCR\tesseract.exe",
-)
+_VIEWER_CFG = settings.get("core.viewer")
+_TESSERACT_CANDIDATES = tuple(_VIEWER_CFG.get("tesseract_candidates", ()))
+_CHUNK_CACHE_MAX_ENTRIES = int(_VIEWER_CFG.get("chunk_cache_max_entries", 256))
 
 
 def _w_tag(local: str) -> str:
@@ -68,7 +68,7 @@ def _resolve_tesseract_cmd() -> str | None:
     if found:
         return found
     for candidate in _TESSERACT_CANDIDATES:
-        if os.path.isfile(candidate):
+        if Path(candidate).is_file():
             return candidate
     return None
 
@@ -225,7 +225,7 @@ def _load_knowledge_chunk(chunk_id: str, knowledge_root: Path) -> dict | None:
                 if cid:
                     built[cid] = item
         with _CHUNK_INDEX_LOCK:
-            if len(_CHUNK_INDEX_CACHE) >= 256 and doc_id not in _CHUNK_INDEX_CACHE:
+            if len(_CHUNK_INDEX_CACHE) >= _CHUNK_CACHE_MAX_ENTRIES and doc_id not in _CHUNK_INDEX_CACHE:
                 oldest_key = next(iter(_CHUNK_INDEX_CACHE))
                 _CHUNK_INDEX_CACHE.pop(oldest_key, None)
             _CHUNK_INDEX_CACHE[doc_id] = (mtime_ns, built)
@@ -241,7 +241,7 @@ def load_document_chunks_for_source(source: str, knowledge_root: Path) -> list[d
     fname = clean.rsplit("/", 1)[-1]
     vdb_root = knowledge_root.parent.parent.parent / "vector_db"
     inv_candidates = []
-    env_qdrant = os.environ.get("ABANK_QDRANT_STORAGE_PATH", "").strip()
+    env_qdrant = settings.env("ABANK_QDRANT_STORAGE_PATH", "").strip()
     if env_qdrant:
         inv_candidates.append(Path(env_qdrant) / "knowledge_inventory.json")
     inv_candidates.append(vdb_root / "qdrant_db" / "knowledge_inventory.json")

@@ -1806,13 +1806,16 @@ def _enrich_citations(citations: list, retrieved_chunks: list, cited_images: lis
 
 
 class BankingDeepAgent(BankingReActNodes):
-    def __init__(self, pipeline, config):
+    def __init__(self, pipeline, config=None):
         super().__init__(pipeline, config)
         review_client = None
         if self.client.routed:
             from agent_banking.core.chat import FallbackChatClient
             review_client = FallbackChatClient("agent_review", routed=True)
-        self.model = StructuredModel(self.client, config.AGENT_LLM_MODEL, review_client=review_client)
+        model_name = str(getattr(config, "AGENT_LLM_MODEL", "") or "").strip()
+        if not model_name and self.client.candidates:
+            model_name = self.client.candidates[0].model
+        self.model = StructuredModel(self.client, model_name, review_client=review_client)
 
     def input_guardrail(self, state: dict) -> dict:
         guarded = super().input_guardrail(state)

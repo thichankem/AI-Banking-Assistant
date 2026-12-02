@@ -740,13 +740,17 @@ def _compute_suite_summary(cases: list[dict[str, Any]], completed: dict[str, dic
 
 def run_suite(args: argparse.Namespace) -> dict[str, Any]:
     """Execute any DS-01..DS-07 JSON dataset online with Tier-1 + Tier-2 checks."""
-    os.environ["ABANK_QDRANT_STORAGE_PATH"] = str(args.index)
+    from agent_banking.config.settings import settings
 
+    settings.set_env("ABANK_QDRANT_STORAGE_PATH", str(args.index))
+    settings.set_env("ENABLE_SEMANTIC_GUARDRAIL", "1")
+
+    from types import SimpleNamespace
     from agent_banking.agent import simulator as sim_mod
     from agent_banking.agent import visualization as viz_mod
     from agent_banking.agent_pipeline import BankingAgentPipeline
+    from agent_banking.config.settings import settings
     from agent_banking.core.chat import FallbackChatClient
-    from agent_banking.core.settings import Config
     from agent_banking.evaluator.master_785_runner import call_llm_judge
     from agent_banking.pipeline import BankingRAGPipeline
 
@@ -764,11 +768,12 @@ def run_suite(args: argparse.Namespace) -> dict[str, Any]:
             needs_http = True
             break
 
-    Config.ENABLE_SEMANTIC_GUARDRAIL = True
-    cfg = Config()
-    cfg.ENABLE_SEMANTIC_GUARDRAIL = True
-    cfg.QDRANT_STORAGE_PATH = str(args.index)
-    cfg.ABANK_QDRANT_STORAGE_PATH = str(args.index)
+    settings.set_env("ENABLE_SEMANTIC_GUARDRAIL", "1")
+    cfg = SimpleNamespace(
+        ENABLE_SEMANTIC_GUARDRAIL=True,
+        QDRANT_STORAGE_PATH=str(args.index),
+        ABANK_QDRANT_STORAGE_PATH=str(args.index),
+    )
 
     app_main = None
     if needs_http:
@@ -792,11 +797,12 @@ def run_suite(args: argparse.Namespace) -> dict[str, Any]:
                 if isinstance(ch, dict)
             )
             if not has_version_fixture:
-                ver_cfg = Config()
-                ver_cfg.ENABLE_SEMANTIC_GUARDRAIL = True
-                ver_cfg.QDRANT_STORAGE_PATH = str(versions_idx_path)
-                ver_cfg.ABANK_QDRANT_STORAGE_PATH = str(versions_idx_path)
-                ver_cfg.KNOWLEDGE_PUBLICATION_SCOPE = ""
+                ver_cfg = SimpleNamespace(
+                    ENABLE_SEMANTIC_GUARDRAIL=True,
+                    QDRANT_STORAGE_PATH=str(versions_idx_path),
+                    ABANK_QDRANT_STORAGE_PATH=str(versions_idx_path),
+                    KNOWLEDGE_PUBLICATION_SCOPE="",
+                )
                 ver_rag = BankingRAGPipeline(config=ver_cfg)
                 ver_pipe = BankingAgentPipeline(config=ver_cfg, rag_pipeline=ver_rag, use_memory=True)
 

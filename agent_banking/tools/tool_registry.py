@@ -11,14 +11,25 @@ import time
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import SchemaError
 
+from agent_banking.config.settings import settings
 from agent_banking.core.fallback import is_temporary_error
 from agent_banking.core.plugin_specs import check_parameters, load_yaml, public_name, read_resource
 from agent_banking.guardrails.tool_guardrail import (
     SENSITIVE_UNAPPROVED_ACTIONS, get_tool_guardrail
 )
-from agent_banking.tools.config.prompts import TOOL_TEMPLATES, get_tool_prompt_override
-from agent_banking.tools.config.settings import get_tool_runtime_config, get_tool_runtime_override
 from agent_banking.tools.extensions.legal_web_search import PROVIDERS, TOOL_NAME as LEGAL_WEB_SEARCH_TOOL, provider_key
+
+TOOL_TEMPLATES = settings.prompt_data("tools.templates")
+_TOOLS_RUNTIME = settings.get("tools.runtime")
+_TOOL_PROMPT_OVERRIDES = settings.prompt_data("tools.overrides", {})
+_TOOL_RUNTIME_OVERRIDES = dict(_TOOLS_RUNTIME.get("tool_overrides") or {})
+
+
+def _tool_override(mapping: dict, name: str) -> dict:
+    entry = mapping.get(name)
+    if isinstance(entry, dict):
+        return dict(entry)
+    return {}
 
 _TYPE_CONVERTERS = {"float": float, "int": int, "str": str, "bool": bool}
 
@@ -38,7 +49,7 @@ def _build_builtin_args(raw_map: dict) -> dict:
     return built
 
 
-_REG_CFG = get_tool_runtime_config()["registry"]
+_REG_CFG = _TOOLS_RUNTIME["registry"]
 BANKING_MODULE = str(_REG_CFG["banking_module"])
 EXTENSIONS_MODULE = str(_REG_CFG["extensions_module"])
 RAG_HANDLER = dict(_REG_CFG["rag_handler"])
@@ -186,10 +197,10 @@ class BankingToolRegistry:
                 public = load_yaml(read_resource(directory, "tool.yaml"))
                 local = load_yaml(read_resource(directory, "runtime.yaml"))
                 if uses_default:
-                    prompt_override = get_tool_prompt_override(directory.name)
+                    prompt_override = _tool_override(_TOOL_PROMPT_OVERRIDES, directory.name)
                     if prompt_override:
                         public = {**public, **prompt_override}
-                    runtime_override = get_tool_runtime_override(directory.name)
+                    runtime_override = _tool_override(_TOOL_RUNTIME_OVERRIDES, directory.name)
                     if runtime_override:
                         local = {**local, **runtime_override}
                 if set(public) - set(PUBLIC_FIELDS) or public.get("name") != directory.name:

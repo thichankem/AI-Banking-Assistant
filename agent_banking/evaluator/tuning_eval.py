@@ -6,18 +6,23 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextvars import ContextVar
 from hashlib import sha256
 import json
-import os
 from pathlib import Path
 import random
 import sys
 import time
 from uuid import uuid4
 
-from agent_banking.evaluator.config.settings import EvaluatorConfig, resolve_repo_path
+from agent_banking.config.settings import settings
 
-_DS_CFG = EvaluatorConfig.DATASETS
-_OUT_CFG = EvaluatorConfig.CACHES_AND_OUTPUTS
-_TE_CFG = EvaluatorConfig.TUNING_EVAL
+_DS_CFG = settings.get("evaluator.datasets")
+_OUT_CFG = settings.get("evaluator.caches_and_outputs")
+_TE_CFG = settings.get("evaluator.tuning_eval")
+
+
+def _resolve_under(relpath, root=None):
+    if root is not None:
+        return Path(root) / str(relpath)
+    return settings.path(relpath)
 
 
 def load_records(path, *, repair_tail=False):
@@ -54,8 +59,8 @@ def load_records(path, *, repair_tail=False):
 def select_cases(root, limit, seed):
     cases = []
     template = _DS_CFG["group_path_template"]
-    for group in EvaluatorConfig.DATASET_GROUPS:
-        path = resolve_repo_path(template.replace("{group}", group), root=root)
+    for group in _DS_CFG["groups"]:
+        path = _resolve_under(template.replace("{group}", group), root=root)
         items = json.loads(path.read_text(encoding="utf-8"))
         random.Random(seed).shuffle(items)
         for item in items:
@@ -100,20 +105,20 @@ def main():
                         help="Apply source-verified benchmark references only when grading.")
     parser.add_argument("--retry-errors", action="store_true")
     args = parser.parse_args()
+    from types import SimpleNamespace
     from langgraph.checkpoint.memory import MemorySaver
     from agent_banking.agent_pipeline import BankingAgentPipeline
     from agent_banking.core.chat import FallbackChatClient
-    from agent_banking.core.settings import Config
     from agent_banking.core.models import chain_fingerprint, get_model_chain
     from agent_banking.agent import deep
     from agent_banking.evaluator.master_785_runner import call_llm_judge
 
     root = Path(__file__).resolve().parents[2]
-    config = Config()
     if args.index:
         index = args.index.resolve()
     else:
-        index = Path(config.ABANK_QDRANT_STORAGE_PATH or config.QDRANT_STORAGE_PATH)
+        qdrant_default = settings.env("ABANK_QDRANT_STORAGE_PATH") or str(settings.get("vector_db.qdrant_storage_path"))
+        index = Path(qdrant_default)
     if not index.is_absolute():
         index = root / index
     inventory = index / "knowledge_inventory.json"
@@ -127,28 +132,32 @@ def main():
             parser.error("Every priority ID must be part of the selected cases")
         priority = list(dict.fromkeys(args.priority_ids))
         cases = [by_id[cid] for cid in priority] + [case for case in cases if case["id"] not in priority]
+    chunk_input_dir = settings.path("core.paths.chunking_input_relpath")
     if args.reference_corrections:
         from agent_banking.evaluator.reference_alignment import validate_corrections
 
         corrections = validate_corrections(args.reference_corrections,
                                            select_cases(root, int(_DS_CFG["expected_total_cases"]), args.seed),
-                                           json.loads(inventory.read_bytes()), config.CHUNKING_INPUT_DIR)
+                                           json.loads(inventory.read_bytes()), chunk_input_dir)
         for case in cases:
             if case["id"] in corrections:
                 correction = corrections[case["id"]]
                 case["reference_answer"] = correction["reference_answer"]
                 case["rubric"] = {**case["rubric"], "must_include": correction["must_include"]}
-    code_paths = list(EvaluatorConfig.TUNING_CODE_PATHS)
+    code_paths = [name for name in _TE_CFG["code_paths"] if (Path(__file__).resolve().parents[1] / name).is_file()]
     package = Path(__file__).resolve().parents[1]
     code_paths.extend(name for name in (
         "tools/extensions/legal_web_search.py", "tools/search_legal_web/tool.yaml", "reranking/rag_reranker.py",
-        "tools/config/settings/query_rules.yaml", "tools/tool_registry.py",
-        "agent/config/conversation_policy.py",
-        "agent/config/prompts/deep/base.md", "agent/config/prompts/deep/coordinator.md",
-        "agent/config/prompts/deep/review.md", "agent/config/prompts/deep/partial_recovery.md",
-        "agent/config/prompts/messages.yaml", "evaluator/config/prompts/master_785_judge.md",
+        "tools/tool_registry.py",
     ) if name not in code_paths and (package / name).is_file())
     template = _DS_CFG["group_path_template"]
+    rpm_raw = settings.env("CLOUD_REQUESTS_PER_MINUTE")
+    if rpm_raw:
+        cloud_rpm = float(rpm_raw)
+    else:
+        cloud_rpm = float(_TE_CFG["default_cloud_rpm"])
+    agent_ctx_bytes = int(settings.env("AGENT_CONTEXT_BYTES") or settings.get("agent.context_bytes_default"))
+    hybrid_cand_k = int(settings.env("HYBRID_CANDIDATE_K") or settings.get("retrieval.hybrid_candidate_k"))
     metadata = {"case_ids": [case["id"] for case in cases], "seed": args.seed,
                 "code": {name: sha256((package / name).read_bytes()).hexdigest() for name in code_paths},
                 "runtime_model_chain": chain_fingerprint("agent"),
@@ -158,11 +167,11 @@ def main():
                 "judge_models": [candidate.model for candidate in get_model_chain(
                     str(_TE_CFG["judge_module"]), routed=bool(_TE_CFG["judge_routed"])
                 )],
-                "agent_context_bytes": config.AGENT_CONTEXT_BYTES,
-                "cloud_requests_per_minute": float(os.getenv("CLOUD_REQUESTS_PER_MINUTE", str(_TE_CFG["default_cloud_rpm"]))),
-                "hybrid_candidate_k": Config.HYBRID_CANDIDATE_K,
-                "datasets": {group: sha256(resolve_repo_path(template.replace("{group}", group), root=root).read_bytes()).hexdigest()
-                             for group in EvaluatorConfig.DATASET_GROUPS}}
+                "agent_context_bytes": agent_ctx_bytes,
+                "cloud_requests_per_minute": cloud_rpm,
+                "hybrid_candidate_k": hybrid_cand_k,
+                "datasets": {group: sha256(_resolve_under(template.replace("{group}", group), root=root).read_bytes()).hexdigest()
+                             for group in _DS_CFG["groups"]}}
     if inventory.is_file():
         metadata["index_inventory_sha256"] = sha256(inventory.read_bytes()).hexdigest()
     if args.reference_corrections:
@@ -181,6 +190,7 @@ def main():
         args.output.with_suffix(".summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
         print(json.dumps(summary, ensure_ascii=False, indent=2))
         return
+    config = SimpleNamespace()
     if args.index:
         config.ABANK_QDRANT_STORAGE_PATH = str(index)
         config.KNOWLEDGE_PUBLICATION_SCOPE = ""

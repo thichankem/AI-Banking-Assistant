@@ -8,32 +8,27 @@ MANDATORY CODING RULES:
 4. NO __INIT__.PY
 """
 
-import os
 import json
 from pathlib import Path
 import openpyxl
 from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
 
-from agent_banking.evaluator.config.settings import (
-    EvaluatorConfig,
-    get_evaluator_messages,
-    resolve_repo_path,
-)
+from agent_banking.config.settings import settings
 
-_DS_CFG = EvaluatorConfig.DATASETS
-_OUT_CFG = EvaluatorConfig.CACHES_AND_OUTPUTS
-_EXCEL_CFG = EvaluatorConfig.EXCEL
-_FEEDBACK = get_evaluator_messages("feedback")
-_EXCEL_LABELS = get_evaluator_messages("excel")
+_DS_CFG = settings.get("evaluator.datasets")
+_OUT_CFG = settings.get("evaluator.caches_and_outputs")
+_EXCEL_CFG = settings.get("evaluator.excel")
+_FEEDBACK = settings.prompt_data("evaluator.feedback")
+_EXCEL_LABELS = settings.prompt_data("evaluator.excel")
 
 
 def format_excel():
-    base_dir = Path(__file__).resolve().parents[2]
+    base_dir = settings.ROOT_DIR
     template = _DS_CFG["group_path_template"]
 
     all_cases = []
-    for group in EvaluatorConfig.DATASET_GROUPS:
-        fpath = resolve_repo_path(template.replace("{group}", group), root=base_dir)
+    for group in _DS_CFG["groups"]:
+        fpath = base_dir / template.replace("{group}", group)
         with open(fpath, "r", encoding="utf-8") as f:
             cases = json.load(f)
             for c in cases:
@@ -79,8 +74,8 @@ def format_excel():
         cell.border = thin_border
 
     answers_cache = {}
-    cache_path = resolve_repo_path(_OUT_CFG["answers_legacy_cache_relpath"], root=base_dir)
-    if os.path.exists(cache_path):
+    cache_path = base_dir / str(_OUT_CFG["answers_legacy_cache_relpath"])
+    if cache_path.exists():
         try:
             with open(cache_path, "r", encoding="utf-8") as f_c:
                 answers_cache = json.load(f_c)
@@ -143,7 +138,7 @@ def format_excel():
     for col_letter, w in col_widths.items():
         ws.column_dimensions[col_letter].width = w
 
-    out_file = str(resolve_repo_path(_OUT_CFG["master_excel_relpath"], root=base_dir))
+    out_file = str(base_dir / str(_OUT_CFG["master_excel_relpath"]))
     wb.save(out_file)
     print("Formatted Excel Workbook saved to: " + out_file)
     print("Total rows:", len(all_cases) + 1)

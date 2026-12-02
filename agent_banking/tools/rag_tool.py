@@ -12,6 +12,7 @@ into a standard tool for AI Agents:
 from pathlib import Path
 import time
 
+from agent_banking.config.settings import settings
 from agent_banking.chunking.universal.planning.schema import payload_index_key
 from agent_banking.core.policy_dates import policy_query_date
 from agent_banking.core.numeric_tokens import extract_canonical_numeric_tokens
@@ -19,14 +20,14 @@ from agent_banking.core.search_text import is_procedure_query, search_key
 from agent_banking.retrieval.hybrid_retriever import HybridRetriever, RetrievalUnavailable
 from agent_banking.retrieval.policy_graph import GRAPH_FILENAME, expand_links
 from agent_banking.retrieval.policy_versions import PolicyVersions
-from agent_banking.tools.config.prompts import RAG_TOOL_DESCRIPTION, TOOL_TEMPLATES
-from agent_banking.tools.config.settings import get_tool_runtime_config
 from agent_banking.tools.excel_rows import canonical_excel_text, lookup_excel_rows
 from agent_banking.tools.extensions.banking_query import decompose_subqueries
 from agent_banking.tracing.tracer import trace_span
 from agent_banking.vector_db.qdrant_store import QdrantBankingStore, compute_corpus_table_paths
 
-_RAG_CFG = get_tool_runtime_config()["rag_tool"]
+RAG_TOOL_DESCRIPTION = settings.prompt("tools.rag_description")
+TOOL_TEMPLATES = settings.prompt_data("tools.templates")
+_RAG_CFG = settings.get("tools.runtime.rag_tool")
 _HEADER_CFG = _RAG_CFG["guide_header"]
 _LOGO_CFG = _RAG_CFG["guide_logo"]
 _NEIGHBOR_CFG = _RAG_CFG["neighbors"]

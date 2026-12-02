@@ -17,21 +17,18 @@ from pathlib import Path
 import openpyxl
 from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
 
-from agent_banking.evaluator.config.settings import (
-    EvaluatorConfig,
-    get_evaluator_messages,
-    resolve_repo_path,
-)
+from agent_banking.config.settings import settings
 
-_OUT_CFG = EvaluatorConfig.CACHES_AND_OUTPUTS
-_GE_CFG = EvaluatorConfig.GOLDEN_EVALUATOR
-_EXCEL_CFG = EvaluatorConfig.EXCEL
-_FEEDBACK = get_evaluator_messages("feedback")
-_EXCEL_LABELS = get_evaluator_messages("excel")
+_DS_CFG = settings.get("evaluator.datasets")
+_OUT_CFG = settings.get("evaluator.caches_and_outputs")
+_GE_CFG = settings.get("evaluator.golden_evaluator")
+_EXCEL_CFG = settings.get("evaluator.excel")
+_FEEDBACK = settings.prompt_data("evaluator.feedback")
+_EXCEL_LABELS = settings.prompt_data("evaluator.excel")
 
 
 def build_master_workbook():
-    base_dir = Path(__file__).resolve().parents[2]
+    base_dir = settings.ROOT_DIR
     groups_info = list(_EXCEL_LABELS["groups_info"])
 
     all_785 = []
@@ -39,7 +36,7 @@ def build_master_workbook():
 
     for grp in groups_info:
         gname = grp["group_name"]
-        fpath = resolve_repo_path(grp["relpath"], root=base_dir)
+        fpath = base_dir / str(grp["relpath"])
         with open(fpath, "r", encoding="utf-8") as f:
             cases = json.load(f)
             for c in cases:
@@ -47,7 +44,7 @@ def build_master_workbook():
                 all_785.append(c)
             group_stats[gname] = grp
 
-    total_expected = float(EvaluatorConfig.EXPECTED_TOTAL_CASES)
+    total_expected = float(_DS_CFG["expected_total_cases"])
     styles = _EXCEL_CFG["styles"]
     sheets = _EXCEL_CFG["sheets"]
 
@@ -448,7 +445,7 @@ def build_master_workbook():
         for col_l, w in master_widths.items():
             ws_grp.column_dimensions[col_l].width = w
 
-    out_path = str(resolve_repo_path(_OUT_CFG["master_excel_relpath"], root=base_dir))
+    out_path = str(base_dir / str(_OUT_CFG["master_excel_relpath"]))
     wb.save(out_path)
     print("Master Golden 785 Excel Workbook saved successfully to: " + out_path)
 

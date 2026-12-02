@@ -8,18 +8,30 @@ from typing import Any
 
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
+from agent_banking.config.settings import settings
 from agent_banking.evaluator.suite_export import export_suite_bundle
 
 OUT_DIR = Path("dataset/A_Bank_eval_vision_ocr")
 IMG_DIR = OUT_DIR / "images"
 
-FONT_REGULAR = Path("C:/Windows/Fonts/arial.ttf")
-FONT_BOLD = Path("C:/Windows/Fonts/arialbd.ttf")
-FONT_MONO = Path("C:/Windows/Fonts/consola.ttf")
+_FONTS = settings.get("evaluator.fonts")
+
+
+def _first_font(candidates: list[str]) -> Path:
+    for raw in candidates:
+        p = Path(raw)
+        if p.exists():
+            return p
+    return Path("")
+
+
+FONT_REGULAR = _first_font(list(_FONTS.get("regular", [])))
+FONT_BOLD = _first_font(list(_FONTS.get("bold", [])))
+FONT_MONO = _first_font(list(_FONTS.get("mono", [])))
 
 
 def _load_font(path: Path, size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
-    if path.exists():
+    if str(path) and path.exists():
         return ImageFont.truetype(str(path), size)
     return ImageFont.load_default()
 

@@ -31,7 +31,9 @@ def create_persistent_checkpointer(db_path: str = DEFAULT_SQLITE_DB):
         conn = sqlite3.connect(db_path, check_same_thread=False, timeout=30.0)
         checkpointer = SqliteSaver(conn)
         checkpointer.setup()
-        if str(db_path).startswith("/mnt/"):
+        db_parts = Path(db_path).parts
+        mount_root = str(settings.get("agent.sqlite_delete_journal_root", "mnt"))
+        if len(db_parts) >= 2 and db_parts[0] == "/" and db_parts[1] == mount_root:
             conn.execute("PRAGMA journal_mode=DELETE;")
             conn.execute("PRAGMA synchronous=NORMAL;")
         return checkpointer

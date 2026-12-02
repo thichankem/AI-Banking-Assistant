@@ -3,10 +3,10 @@
 import os
 from pathlib import Path
 
+from agent_banking.config.settings import settings
 from agent_banking.core.plugin_specs import MAX_PACKAGE_FILE, load_yaml
-from agent_banking.skills.config.settings import get_skill_runtime_config
 
-_FORMAT_CFG = get_skill_runtime_config()["format"]
+_FORMAT_CFG = settings.get("skills.runtime.format")
 MAX_FRONTMATTER = int(_FORMAT_CFG["max_frontmatter"])
 MAX_DESCRIPTION_LENGTH = int(_FORMAT_CFG["max_description_length"])
 MAX_COMPATIBILITY_LENGTH = int(_FORMAT_CFG["max_compatibility_length"])

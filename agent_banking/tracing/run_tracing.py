@@ -14,31 +14,19 @@ MANDATORY INVARIANTS:
 4. 0% REGEX LAW.
 """
 
+import argparse
 import json
 from pathlib import Path
-import sys
 import time
 
-if sys.platform == "win32":
-    try:
-        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
-    except Exception:
-        pass
-
-PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
-if str(PROJECT_ROOT) not in sys.path:
-    sys.path.insert(0, str(PROJECT_ROOT))
-
-from agent_banking.core.settings import Config
+from agent_banking.config.settings import settings
 from agent_banking.state_tracker import StateTracker
-from agent_banking.tracing.config.settings import TracingConfig, load_tracing_prompts
 from agent_banking.tracing.tracer import BankingTracer
 
+PROJECT_ROOT = settings.ROOT_DIR
 
-_runner_cfg = dict(TracingConfig.RUNNER_SETTINGS or {})
-_prompts = load_tracing_prompts()
-_runner_msgs = dict(getattr(_prompts, "RUNNER_MESSAGES", {}) or {})
+_runner_cfg = settings.get("tracing.runner")
+_runner_msgs = settings.prompt_data("tracing.runner_messages")
 
 
 def _msg(key, **kwargs):
@@ -54,7 +42,6 @@ def run_auto_tracing(
     force=False
 ):
     """Run automated LangSmith tracing collection with state deduplication."""
-    cfg = Config()
     input_dir_name = str(_runner_cfg.get("input_dir_name") or "input")
     output_dir_name = str(_runner_cfg.get("output_dir_name") or "output")
     input_filename = str(_runner_cfg.get("input_filename") or "")
@@ -129,7 +116,7 @@ def run_auto_tracing(
         except Exception:
             prev_results = {}
 
-    tracer = BankingTracer(config=cfg)
+    tracer = BankingTracer()
     trace_outputs = []
     skipped_count = 0
     new_count = 0
@@ -191,4 +178,10 @@ def run_auto_tracing(
 
 
 if __name__ == "__main__":
-    run_auto_tracing()
+    parser = argparse.ArgumentParser(description=str(_runner_msgs.get("cli_description") or ""))
+    parser.add_argument("--force", action="store_true", help="Force re-run from scratch")
+    args = parser.parse_args()
+    module_dir = Path(__file__).resolve().parent
+    in_file = module_dir / str(_runner_cfg.get("input_dir_name") or "input") / str(_runner_cfg.get("input_filename") or "")
+    out_dir = module_dir / str(_runner_cfg.get("output_dir_name") or "output")
+    run_auto_tracing(input_file=in_file, output_dir=out_dir, force=args.force)

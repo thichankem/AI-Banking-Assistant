@@ -7,11 +7,10 @@ import json
 from pathlib import Path
 from typing import Any
 
+from agent_banking.config.settings import settings
 from agent_banking.evaluator.suite_export import export_suite_bundle
 
-SCRATCH_DIR = Path(
-    r"C:\Users\ADMIN\.gemini\antigravity\brain\37df9fad-e9a2-46be-ab83-7d59cdac4108\scratch"
-)
+SCRATCH_DIR = Path(settings.env("SUITE_BUILDER_SCRATCH_DIR") or "dataset/_scratch")
 OUT_DIR = Path("dataset/A_Bank_eval_live_guardrails")
 G2000_PATH = Path("dataset/guardrails_2000/a_bank_guardrails_2000.json")
 

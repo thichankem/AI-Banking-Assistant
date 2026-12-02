@@ -359,7 +359,7 @@ def test_source_endpoint_checks_scope_identity_and_serves_the_cited_version(tmp_
 def test_reranker_deprioritizes_and_deduplicates_khdn_sheets_on_individual_fee_queries(monkeypatch):
     import json as _json
 
-    fake_cand = SimpleNamespace(name="primary", model="test-model", url="http://mock/rerank", api_key="test-key", timeout=5)
+    fake_cand = SimpleNamespace(name="primary", model="test-model", url="http://mock/rerank", timeout=5, **{"api_key": "test-key"})
     reranker = BankingReranker(model_name=fake_cand.model, api_key=fake_cand.api_key, rerank_url=fake_cand.url)
     monkeypatch.setattr("agent_banking.reranking.rag_reranker.get_model_chain", lambda *args, **kwargs: [fake_cand])
     monkeypatch.setattr("agent_banking.reranking.rag_reranker.run_fallback", lambda task, chain, call: call(chain[0]))

@@ -11,13 +11,12 @@ from pathlib import Path
 import sys
 import time
 
-from agent_banking.evaluator.config.settings import EvaluatorConfig
+from agent_banking.config.settings import settings
 
-_KB_CFG = EvaluatorConfig.KNOWLEDGE_BUILD
+_KB_CFG = settings.get("evaluator.knowledge_build")
 
 
 def build_document(path, output, ocr_docx_images=False, recheck_partial=False, include_hidden_sheets=False):
-    from agent_banking.core.settings import Config
     from agent_banking.chunking.run_chunking import load_published_chunks
     from agent_banking.chunking.policy_revision import attach_policy_revision, read_policy_history
     from agent_banking.chunking.publication import (
@@ -30,8 +29,8 @@ def build_document(path, output, ocr_docx_images=False, recheck_partial=False, i
     from agent_banking.evaluator.index_knowledge import unavailable_images
 
     started = time.perf_counter()
-    config = Config()
-    source = path.resolve().relative_to(config.CHUNKING_INPUT_DIR.resolve()).as_posix()
+    chunking_input_dir = settings.path("core.paths.chunking_input_relpath").resolve()
+    source = path.resolve().relative_to(chunking_input_dir).as_posix()
     prefix_len = int(_KB_CFG["folder_hash_prefix_len"])
     folder = output / sha256(source.encode("utf-8")).hexdigest()[:prefix_len]
     digest = file_hash(path)
@@ -63,7 +62,7 @@ def build_document(path, output, ocr_docx_images=False, recheck_partial=False, i
         chunker_options = {}
         if recheck_partial:
             chunker_options = {"workers": 1}
-        with LayoutAwareChunker(config=config, asset_dir=folder / "assets", ocr_docx_images=ocr_docx_images,
+        with LayoutAwareChunker(asset_dir=folder / "assets", ocr_docx_images=ocr_docx_images,
                                 review_incomplete_pdf=recheck_partial, previous_partial_pdf_pages=previous_partial,
                                 review_pdf_page_indexes=review_page_indexes,
                                 include_hidden_sheets=include_hidden_sheets,
@@ -118,21 +117,20 @@ def main():
     parser.add_argument("--recheck-partial", action="store_true", help="Retry partially read PDF pages and keep the better publication.")
     parser.add_argument("--only-partial", action="store_true", help="Process existing publications with partially read PDF pages")
     args = parser.parse_args()
-    from agent_banking.core.settings import Config
     from agent_banking.chunking.universal.extraction.sources import discover_documents
 
-    files = discover_documents(Config.CHUNKING_INPUT_DIR, extensions=args.extensions)
+    chunking_input_dir = settings.path("core.paths.chunking_input_relpath").resolve()
+    files = discover_documents(chunking_input_dir, extensions=args.extensions)
     if args.names:
         files = [path for path in files if any(path.name.startswith(name) for name in args.names)]
     if args.only_partial:
         args.recheck_partial = True
-        config = Config()
         partial_sources = set()
         for manifest in args.output.glob("*/chunking_manifest.json"):
             for record in json.loads(manifest.read_bytes())["records"]:
                 if record.get("quality", {}).get("ocr_partial_pages", 0):
                     partial_sources.add(record["rel_path"])
-        files = [path for path in files if path.resolve().relative_to(config.CHUNKING_INPUT_DIR.resolve()).as_posix() in partial_sources]
+        files = [path for path in files if path.resolve().relative_to(chunking_input_dir).as_posix() in partial_sources]
     # Small documents establish usable coverage before long annual reports.
     files.sort(key=lambda path: path.stat().st_size)
     args.output.mkdir(parents=True, exist_ok=True)

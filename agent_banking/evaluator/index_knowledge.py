@@ -51,7 +51,7 @@ def main():
     parser.add_argument("--require-complete", action="store_true")
     parser.add_argument("--require-docx-images", action="store_true")
     args = parser.parse_args()
-    from agent_banking.core.settings import Config
+    from types import SimpleNamespace
     from agent_banking.core.document_revisions import archive_document
     from agent_banking.pipeline import BankingRAGPipeline
     from agent_banking.chunking.run_chunking import load_published_chunks
@@ -61,8 +61,7 @@ def main():
     from agent_banking.chunking.publication_io import file_hash
     from agent_banking.chunking.universal.planning.schema import payload_index_key
 
-    config = Config()
-    config.ABANK_QDRANT_STORAGE_PATH = str(args.index.resolve())
+    config = SimpleNamespace(ABANK_QDRANT_STORAGE_PATH=str(args.index.resolve()))
     pipeline = BankingRAGPipeline(config=config)
     indexed = []
     pending = []

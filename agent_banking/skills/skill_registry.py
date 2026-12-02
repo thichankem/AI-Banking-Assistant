@@ -5,17 +5,37 @@ from pathlib import Path
 
 from jsonschema.exceptions import SchemaError
 
+from agent_banking.config.settings import settings
 from agent_banking.core.plugin_specs import check_parameters, confined_file, load_yaml, public_name, read_resource
-from agent_banking.core.settings import Config
 from agent_banking.skills.base_skill import BaseSkill
-from agent_banking.skills.config.prompts import get_skill_prompt_override, get_skill_reference_override
-from agent_banking.skills.config.settings import get_skill_runtime_config, get_skill_runtime_override
 from agent_banking.skills.skill_format import read_skill, valid_name, validate_metadata
 from agent_banking.tools.tool_registry import BankingToolRegistry, ONCE_PER_TURN, tool_input_schema
 
 
 logger = logging.getLogger(__name__)
-_SKILL_CFG = get_skill_runtime_config()
+_SKILL_CFG = settings.get("skills.runtime")
+_SKILL_PROMPT_OVERRIDES = settings.prompt_data("skills.overrides", {})
+_SKILL_RUNTIME_OVERRIDES = dict(_SKILL_CFG.get("skill_overrides") or {})
+
+
+def _skill_override(mapping: dict, skill_id: str) -> dict:
+    entry = mapping.get(skill_id)
+    if isinstance(entry, dict):
+        return dict(entry)
+    return {}
+
+
+def _skill_ref_override(skill_id: str, relative_path: str) -> str:
+    if not relative_path.startswith("references/") or not relative_path.endswith(".md"):
+        return ""
+    entry = _SKILL_PROMPT_OVERRIDES.get(skill_id)
+    if isinstance(entry, dict):
+        refs = entry.get("references")
+        if isinstance(refs, dict):
+            val = refs.get(relative_path, "")
+            if isinstance(val, str):
+                return val.strip()
+    return ""
 _REGISTRY_CFG = _SKILL_CFG["registry"]
 _META_DEFAULTS = _SKILL_CFG["metadata_defaults"]
 NATIVE_MODES = dict(_REGISTRY_CFG["native_modes"])
@@ -43,8 +63,6 @@ def mapped_arguments(execution: dict, params: dict) -> dict:
 class SkillRegistry:
     def __init__(self, pipeline_instance=None, config=None, skills_dir=None, tool_registry=None):
         self.config = config
-        if self.config is None:
-            self.config = Config()
         self.pipeline_instance = pipeline_instance
         self.skills_dir = _DEFAULT_SKILLS_DIR
         if skills_dir is not None:
@@ -118,12 +136,12 @@ class SkillRegistry:
             spec.update(execution={"type": "registered_tool", "tool": target}, parameters_schema=tool_input_schema(tools[target]))
 
         if self._uses_default_dir():
-            prompt_override = get_skill_prompt_override(name)
+            prompt_override = _skill_override(_SKILL_PROMPT_OVERRIDES, name)
             for field_name in ("description", "display_name", "category", "version", "compatibility"):
                 value = prompt_override.get(field_name)
                 if isinstance(value, str) and value.strip():
                     spec[field_name] = value.strip()
-            runtime_override = get_skill_runtime_override(name)
+            runtime_override = _skill_override(_SKILL_RUNTIME_OVERRIDES, name)
             if runtime_override:
                 if set(runtime_override) - {"execution", "parameters_schema", "output_schema"}:
                     raise ValueError("Unsupported runtime binding field")
@@ -172,7 +190,7 @@ class SkillRegistry:
         validate_metadata(data, root.name)
         result["instructions"] = body
         if self._uses_default_dir():
-            prompt_override = get_skill_prompt_override(root.name)
+            prompt_override = _skill_override(_SKILL_PROMPT_OVERRIDES, root.name)
             for field_name in ("description", "category", "compatibility", "instructions"):
                 value = prompt_override.get(field_name)
                 if isinstance(value, str) and value.strip():
@@ -189,7 +207,7 @@ class SkillRegistry:
         if path not in inventory or not path.startswith("references/") or not path.endswith(".md"):
             raise ValueError("Skill reference is not in the activated inventory")
         if self._uses_default_dir():
-            override_text = get_skill_reference_override(spec["skill_id"], path)
+            override_text = _skill_ref_override(spec["skill_id"], path)
             if override_text:
                 return override_text
         return read_resource(self._root(spec), path).strip()

@@ -21,16 +21,16 @@ import time
 import openpyxl
 
 from agent_banking.chunking.universal.enrichment.contextual_enricher import strip_ui_noise_for_context
+from agent_banking.config.settings import settings
 from agent_banking.core.search_text import search_key
 from agent_banking.core.numeric_tokens import extract_canonical_numeric_tokens
-from agent_banking.core.settings import Config
-from agent_banking.evaluator.config.settings import EvaluatorConfig, resolve_repo_path
 from agent_banking.tools.rag_tool import BankingRAGTool, _parse_source_code, _source_stem
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
-_DS_CFG = EvaluatorConfig.DATASETS
+_DS_CFG = settings.get("evaluator.datasets")
+_GATE_CFG = settings.get("evaluator.rag_quality_gate")
 
 
 def _source_code_key(text: str) -> str:
@@ -208,8 +208,10 @@ class _HybridOrder:
 def _select_balanced_785(root: Path, limit: int, seed: int) -> list:
     groups = []
     template = _DS_CFG["group_path_template"]
-    for group in EvaluatorConfig.DATASET_GROUPS:
-        path = resolve_repo_path(template.replace("{group}", group), root=root)
+    for group in _DS_CFG["groups"]:
+        path = settings.path(template.replace("{group}", group))
+        if root is not None:
+            path = Path(root) / template.replace("{group}", group)
         items = json.loads(path.read_text(encoding="utf-8"))
         random.Random(seed).shuffle(items)
         for item in items:
@@ -262,10 +264,10 @@ def _load_excel_350(root: Path, limit: int) -> list:
 
 def main():
     parser = argparse.ArgumentParser(description="Automated RAG Quality Gate Benchmark CLI")
-    parser.add_argument("--limit-785", type=int, default=80, help="Stratified sample size from 785 suite (0 = all)")
-    parser.add_argument("--limit-excel", type=int, default=350, help="Case count from Excel-350 suite (0 = all)")
-    parser.add_argument("--seed", type=int, default=42)
-    parser.add_argument("--workers", type=int, default=4)
+    parser.add_argument("--limit-785", type=int, default=int(_GATE_CFG["default_limit_785"]), help="Stratified sample size from 785 suite (0 = all)")
+    parser.add_argument("--limit-excel", type=int, default=int(_GATE_CFG["default_limit_excel"]), help="Case count from Excel-350 suite (0 = all)")
+    parser.add_argument("--seed", type=int, default=int(_GATE_CFG["default_seed"]))
+    parser.add_argument("--workers", type=int, default=int(_GATE_CFG["default_workers"]))
     parser.add_argument("--skip-rerank", action="store_true", help="Skip Cloud Cross-Encoder step (faster candidate pool check)")
     parser.add_argument("--min-hit45-pct", type=float, default=0.0, help="Exit non-zero if 785 Hit@45%% drops below this threshold")
     parser.add_argument("--min-excel-hit45-pct", type=float, default=0.0, help="Exit non-zero if Excel-350 Hit@45%% drops below this threshold")
@@ -275,9 +277,8 @@ def main():
     from agent_banking.pipeline import BankingRAGPipeline
 
     root = Path(__file__).resolve().parents[2]
-    cfg = Config()
     t_init0 = time.perf_counter()
-    pipeline = BankingRAGPipeline(config=cfg)
+    pipeline = BankingRAGPipeline()
     if args.skip_rerank:
         pipeline.reranker = _HybridOrder()
     init_ms = round((time.perf_counter() - t_init0) * 1000.0, 1)
@@ -313,14 +314,17 @@ def main():
             if c_stem:
                 corpus_numbers_by_target.setdefault(c_stem, set()).update(c_nums)
 
+        gate_top_k = int(_GATE_CFG["top_k"])
+        gate_candidate_k = int(_GATE_CFG["candidate_k"])
+
         def _eval_785(case):
             exp_names, exp_codes = _extract_expected_targets(case)
             t0 = time.perf_counter()
             q = case["question"]
-            res = rag_tool.execute(q, top_k=5, candidate_k=45, include_candidates=True)
+            res = rag_tool.execute(q, top_k=gate_top_k, candidate_k=gate_candidate_k, include_candidates=True)
             top = res.get("documents", [])
             top_sources = [d.get("source", "") for d in top]
-            pool_sources = [d.get("source", "") for d in res.get("candidate_documents", [])[:45]]
+            pool_sources = [d.get("source", "") for d in res.get("candidate_documents", [])[:gate_candidate_k]]
             combined_docs = [*top, *res.get("related_documents", [])]
             anchors = _anchor_hits(case, combined_docs)
             grounded_anchors = _grounded_anchor_hits(case, combined_docs)
@@ -398,8 +402,8 @@ def main():
                 if c_sp:
                     exp_codes.add(c_sp)
             q = case["question"]
-            result = rag_tool.execute(q, top_k=5, candidate_k=45, include_candidates=True)
-            pool_sources = [d.get("source", "") for d in result.get("candidate_documents", [])[:45]]
+            result = rag_tool.execute(q, top_k=gate_top_k, candidate_k=gate_candidate_k, include_candidates=True)
+            pool_sources = [d.get("source", "") for d in result.get("candidate_documents", [])[:gate_candidate_k]]
             hit45 = any(_matches_target(s, exp_names, exp_codes) for s in pool_sources)
             tables = []
             for document in [*result.get("documents", []), *result.get("related_documents", [])]:

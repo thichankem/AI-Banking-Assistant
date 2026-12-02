@@ -21,7 +21,6 @@ if sys.platform == "win32":
 from agent_banking.config.settings import settings
 from agent_banking.core.model_routing import apply_chat_options, ordered_candidates
 from agent_banking.core.models import model_configured
-from agent_banking.core.settings import Config
 from agent_banking.pipeline import BankingRAGPipeline
 from agent_banking.agent.graph import build_banking_agent_graph
 from agent_banking.agent.deep import BankingDeepAgent
@@ -101,16 +100,13 @@ class BankingAgentPipeline:
 
     def __init__(
         self,
-        config: Config | None = None,
+        config = None,
         use_memory: bool = False,
         sqlite_db_path: str | None = None,
         rag_pipeline: BankingRAGPipeline | None = None,
         checkpointer = None
     ):
-        if config is not None:
-            self.config = config
-        else:
-            self.config = Config()
+        self.config = config
         self.use_memory = use_memory
         if sqlite_db_path is not None:
             self.sqlite_db_path = sqlite_db_path
@@ -1559,7 +1555,7 @@ class BankingAgentPipeline:
 
         if not picked_model:
             if node_name in _LLM_DRIVEN_NODES:
-                picked_model = str(getattr(self.config, "AGENT_LLM_MODEL", "") or "agent-llm")
+                picked_model = "agent-llm"
             elif node_name == "vision_ocr":
                 picked_model = "cloud-vision"
             else:
@@ -1778,7 +1774,7 @@ class BankingAgentPipeline:
 
         active_model = first_deep_model or first_llm_model
         if not active_model:
-            active_model = str(getattr(self.config, "AGENT_LLM_MODEL", "") or "deterministic-engine")
+            active_model = "deterministic-engine"
 
         audit_status = "PASS"
         if paused:
@@ -2808,7 +2804,7 @@ class BankingAgentPipeline:
         in_guard_stage = dict(stages.get("input_guardrail") or {})
         out_guard_stage = dict(stages.get("output_guardrail") or {})
 
-        default_model = str(getattr(self.config, "AGENT_LLM_MODEL", "") or "agent-llm")
+        default_model = "agent-llm"
         coord_model = str(coord_stage.get("model") or default_model)
         if coord_model == "deterministic-engine":
             coord_model = default_model
@@ -2971,7 +2967,7 @@ class BankingAgentPipeline:
                     "detected_acronyms": [],
                 },
             )
-            emb_model = str(getattr(self.config, "EMBEDDING_MODEL_1024", "") or "embedding-1024")
+            emb_model = "embedding-1024"
             _add_span(
                 "query_embedding",
                 "embedding",
@@ -2980,7 +2976,7 @@ class BankingAgentPipeline:
                 {"role": "embedding", "model": emb_model, "dimension": 1024, "cache_hit": True},
             )
             previews = []
-            rerank_model = str(getattr(self.config, "RERANKER_MODEL", "") or "reranker")
+            rerank_model = "reranker"
             for idx, ch in enumerate(chunks[:15]):
                 if not isinstance(ch, dict):
                     continue
