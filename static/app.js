@@ -84,6 +84,8 @@ document.addEventListener("DOMContentLoaded", () => {
     sessionStorage.setItem(sessionKey, currentSessionId);
     let pendingCard = null;
     let busy = false;
+    let sessionListRequest = 0;
+    let sessionSwitchRequest = 0;
 
     const MAX_ATTACHMENTS = 3;
     const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
@@ -99,7 +101,17 @@ document.addEventListener("DOMContentLoaded", () => {
     let voiceCapturedText = "";
 
     if (window.ABankDebugInspector) {
-        window.ABankDebugInspector.init({ sessionId: currentSessionId });
+        if (window.ABankWorkspace) {
+            window.ABankWorkspace.access.then((permissions) => {
+                if (permissions.can_debug) {
+                    window.ABankDebugInspector.init({ sessionId: currentSessionId });
+                } else {
+                    window.ABankDebugInspector = null;
+                }
+            });
+        } else {
+            window.ABankDebugInspector.init({ sessionId: currentSessionId });
+        }
     }
 
     function exitWelcomeState() {
@@ -1526,10 +1538,12 @@ document.addEventListener("DOMContentLoaded", () => {
     }
 
     async function fetchSessions() {
+        const requestId = ++sessionListRequest;
         try {
             const params = new URLSearchParams();
-            if (sessionUiState.searchQuery.trim()) {
-                params.set("q", sessionUiState.searchQuery.trim());
+            const searchQuery = sessionUiState.searchQuery.trim();
+            if (searchQuery) {
+                params.set("q", searchQuery);
             }
             params.set("limit", "100");
             const resp = await fetch("/api/sessions?" + params.toString());
@@ -1537,6 +1551,9 @@ document.addEventListener("DOMContentLoaded", () => {
                 return;
             }
             const data = await resp.json();
+            if (requestId !== sessionListRequest || searchQuery !== sessionUiState.searchQuery.trim()) {
+                return;
+            }
             if (Array.isArray(data.sessions)) {
                 sessionUiState.sessions = data.sessions;
             } else {
@@ -1568,12 +1585,17 @@ document.addEventListener("DOMContentLoaded", () => {
         if (busy) {
             return;
         }
+        sessionSwitchRequest += 1;
         const nextId = newSessionId();
         currentSessionId = nextId;
         sessionStorage.setItem(sessionKey, currentSessionId);
         resetChatWorkspaceToEmpty();
         if (window.ABankDebugInspector) {
             window.ABankDebugInspector.setSessionId(currentSessionId);
+        }
+        if (focusInput && userInput) {
+            userInput.value = "";
+            userInput.focus();
         }
         try {
             await fetch("/api/sessions", {
@@ -1585,10 +1607,6 @@ document.addEventListener("DOMContentLoaded", () => {
             // ignore offline fallback
         }
         await fetchSessions();
-        if (focusInput && userInput) {
-            userInput.value = "";
-            userInput.focus();
-        }
     }
 
     async function switchToSession(targetSessionId, { restoring = false } = {}) {
@@ -1599,12 +1617,16 @@ document.addEventListener("DOMContentLoaded", () => {
             showComposerStatus("Vui lòng đợi phản hồi hiện tại hoàn tất trước khi chuyển phiên.", "info", 2500);
             return;
         }
+        const requestId = ++sessionSwitchRequest;
         try {
             const resp = await fetch("/api/sessions/" + encodeURIComponent(targetSessionId));
             if (!resp.ok) {
                 return false;
             }
             const detail = await resp.json();
+            if (requestId !== sessionSwitchRequest || (busy && !restoring)) {
+                return false;
+            }
             currentSessionId = targetSessionId;
             sessionStorage.setItem(sessionKey, currentSessionId);
             if (window.ABankDebugInspector) {
@@ -1616,8 +1638,8 @@ document.addEventListener("DOMContentLoaded", () => {
             renderAttachmentPreviewBar();
             stopVoiceRecording();
             clearComposerStatus();
-            setBusy(false);
             clearChatMessages();
+            setBusy(busy);
 
             let msgs = [];
             if (Array.isArray(detail.messages)) {
@@ -3980,6 +4002,12 @@ document.addEventListener("DOMContentLoaded", () => {
                 });
                 msgDiv.appendChild(copyBtn);
             }
+            if (content && meta?.turn_id && !["ERROR", "CANCELED"].includes(meta.audit_status)) {
+                window.ABankWorkspace?.attachFeedback(msgDiv, currentSessionId, meta.turn_id);
+            }
+            if (meta?.support_draft) {
+                window.ABankWorkspace?.attachSupportDraft(msgDiv, meta.support_draft);
+            }
         }
 
         chatMessages.appendChild(msgDiv);
@@ -3988,6 +4016,9 @@ document.addEventListener("DOMContentLoaded", () => {
     }
 
     function setBusy(value) {
+        if (value && !busy) {
+            sessionSwitchRequest += 1;
+        }
         busy = value;
         const locked = busy || Boolean(pendingCard);
         userInput.disabled = locked;
@@ -4408,6 +4439,18 @@ document.addEventListener("DOMContentLoaded", () => {
         });
     }
 
+    function streamEndpointUnavailable(response) {
+        return response.status === 404 || response.status === 405;
+    }
+
+    async function readAgentError(response, defaultMessage) {
+        const payload = await response.json().catch(() => null);
+        if (typeof payload?.detail === "string" && payload.detail.trim()) {
+            return payload.detail;
+        }
+        return defaultMessage;
+    }
+
     async function recoverInteraction(interactionId = null, restoreResult = false) {
         try {
             const response = await postAgent("/api/agent/status", {});
@@ -4547,23 +4590,53 @@ document.addEventListener("DOMContentLoaded", () => {
         let finalDoneMeta = null;
         let activeStreamTraceId = null;
 
-        while (true) {
-            const { done, value } = await reader.read();
-            if (done) {
-                break;
-            }
-            buffer = buffer + decoder.decode(value, { stream: true });
-            const parts = buffer.split("\n\n");
-            buffer = parts.pop();
-
-            for (const part of parts) {
-                const trimmedPart = part.trim();
-                if (!trimmedPart.startsWith("data: ")) {
-                    continue;
+        try {
+            while (!finalDoneMeta) {
+                const { done, value } = await reader.read();
+                buffer += decoder.decode(value, { stream: !done });
+                // A CR at a chunk boundary may be the first half of CRLF.
+                const pendingCR = !done && buffer.endsWith("\r");
+                let normalized = buffer;
+                if (pendingCR) {
+                    normalized = normalized.slice(0, -1);
                 }
-                const jsonStr = trimmedPart.substring(6).trim();
-                try {
-                    const eventData = JSON.parse(jsonStr);
+                normalized = normalized.replaceAll("\r\n", "\n").replaceAll("\r", "\n");
+                const parts = normalized.split("\n\n");
+                buffer = parts.pop();
+                if (pendingCR) {
+                    buffer += "\r";
+                }
+                if (done && buffer.trim()) {
+                    parts.push(buffer);
+                    buffer = "";
+                }
+
+                for (const part of parts) {
+                    const dataLines = [];
+                    for (const line of part.split("\n")) {
+                        if (line === "data") {
+                            dataLines.push("");
+                        } else if (line.startsWith("data:")) {
+                            let value = line.slice(5);
+                            if (value.startsWith(" ")) {
+                                value = value.slice(1);
+                            }
+                            dataLines.push(value);
+                        }
+                    }
+                    if (dataLines.length === 0) {
+                        continue;
+                    }
+                    const jsonStr = dataLines.join("\n");
+                    let eventData;
+                    try {
+                        eventData = JSON.parse(jsonStr);
+                    } catch {
+                        throw new Error("Phản hồi trực tuyến chứa dữ liệu JSON không hợp lệ.");
+                    }
+                    if (!eventData || Array.isArray(eventData) || typeof eventData !== "object") {
+                        throw new Error("Phản hồi trực tuyến không đúng định dạng.");
+                    }
                     const eventType = eventData.event_type;
 
                     if (eventType === "node_progress") {
@@ -4601,6 +4674,9 @@ document.addEventListener("DOMContentLoaded", () => {
                         }
                         finishProgressForStatus("AWAITING_INPUT", "awaiting_input");
                     } else if (eventType === "token") {
+                        if (typeof eventData.content !== "string") {
+                            throw new Error("Nội dung phản hồi trực tuyến không hợp lệ.");
+                        }
                         if (onProgressOrToken) {
                             onProgressOrToken(eventType, eventData);
                         }
@@ -4632,13 +4708,20 @@ document.addEventListener("DOMContentLoaded", () => {
                             finishProgressForStatus("ERROR", "error");
                         }
                     }
-                } catch (e) {
-                    console.warn("Parse SSE event error:", e);
+                    if (finalDoneMeta) {
+                        break;
+                    }
+                }
+                if (done) {
+                    break;
                 }
             }
-        }
 
-        return { finalDoneMeta, accumulatedText, activeStreamTraceId };
+            return { finalDoneMeta, accumulatedText, activeStreamTraceId };
+        } finally {
+            await reader.cancel().catch(() => {});
+            reader.releaseLock();
+        }
     }
 
     function renderStreamTerminalResult(finalDoneMeta, accumulatedText, activeStreamTraceId) {
@@ -4681,6 +4764,7 @@ document.addEventListener("DOMContentLoaded", () => {
             follow_up_questions: finalDoneMeta.follow_up_questions,
             trace_id: finalDoneMeta.trace_id,
             turn_id: finalDoneMeta.turn_id,
+            support_draft: finalDoneMeta.support_draft,
             audit_status: finalDoneMeta.audit_status,
             latency_ms: finalDoneMeta.latency_ms
         });
@@ -4791,18 +4875,20 @@ document.addEventListener("DOMContentLoaded", () => {
                 return;
             }
 
-            const response = await postAgent("/api/agent/resume", payload);
+            let response = streamResp;
+            if (streamEndpointUnavailable(response)) {
+                response = await postAgent("/api/agent/resume", payload);
+            }
             if (response.status === 422) {
-                const data = await response.json();
-                feedback.textContent = "Vui lòng kiểm tra lại lựa chọn.";
-                if (typeof data.detail === "string") {
-                    feedback.textContent = data.detail;
-                }
+                feedback.textContent = await readAgentError(response, "Vui lòng kiểm tra lại lựa chọn.");
                 finishProgressForStatus("AWAITING_INPUT", "awaiting_input");
                 return;
             }
             if (!response.ok) {
                 throw new Error("Không nhận được kết quả tiếp tục.");
+            }
+            if (response === streamResp) {
+                throw new Error("Phản hồi trực tuyến bị gián đoạn.");
             }
             const data = await response.json();
             pendingCard = null;
@@ -4834,6 +4920,7 @@ document.addEventListener("DOMContentLoaded", () => {
                 }
             }
         } finally {
+            streamBubbleRefs?.stopStreamTimer();
             if (pendingCard && pendingCard.id === card.id) {
                 controls.forEach(control => { control.disabled = false; });
             }
@@ -5038,8 +5125,12 @@ document.addEventListener("DOMContentLoaded", () => {
         if (files.length === 0) {
             return Promise.resolve();
         }
+        const draftAttachments = pendingAttachments;
         const runTask = async () => {
             for (let i = 0; i < files.length; i++) {
+                if (draftAttachments !== pendingAttachments) {
+                    return;
+                }
                 const file = files[i];
                 if (pendingAttachments.length >= MAX_ATTACHMENTS) {
                     showComposerStatus("Chỉ đính kèm tối đa " + MAX_ATTACHMENTS + " ảnh cho mỗi lượt gửi.", "error", 4000);
@@ -5055,6 +5146,9 @@ document.addEventListener("DOMContentLoaded", () => {
                 }
                 try {
                     const rawDataUrl = await readFileAsDataUrl(file);
+                    if (draftAttachments !== pendingAttachments) {
+                        return;
+                    }
                     const dataUrl = normalizeImageDataUrl(rawDataUrl, file.name);
                     if (!dataUrl.startsWith("data:image/")) {
                         showComposerStatus("Không đọc được dữ liệu hình ảnh hợp lệ.", "error", 4000);
@@ -5070,6 +5164,9 @@ document.addEventListener("DOMContentLoaded", () => {
                         data_url: dataUrl
                     });
                 } catch {
+                    if (draftAttachments !== pendingAttachments) {
+                        return;
+                    }
                     showComposerStatus("Không thể tải ảnh " + (file.name || "") + ".", "error", 4000);
                 }
             }
@@ -5197,49 +5294,18 @@ document.addEventListener("DOMContentLoaded", () => {
         });
     }
 
-    async function submitQueryFallback(cleanQuery, attachmentsPayload) {
-        try {
-            const reqBody = {
-                message: cleanQuery,
-                session_id: currentSessionId
-            };
-            if (Array.isArray(attachmentsPayload) && attachmentsPayload.length > 0) {
-                reqBody.attachments = attachmentsPayload;
-            }
-            const res = await fetch("/api/agent/chat", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify(reqBody)
-            });
-            if (!res.ok) {
-                const errData = await res.json().catch(() => ({ detail: "Lỗi kết nối máy chủ dịch vụ" }));
-                let detailMsg = "Không thể xử lý yêu cầu lúc này.";
-                if (errData && errData.detail) {
-                    detailMsg = errData.detail;
-                }
-                finishProgressForStatus("ERROR", "error");
-                appendMessage("bot", "**Rất tiếc:** " + detailMsg);
-            } else {
-                const data = await res.json();
-                renderAgentResult(data);
-            }
-        } catch (err) {
-            finishProgressForStatus("ERROR", "error");
-            appendMessage("bot", "**Lỗi kết nối:** Không thể liên lạc với máy chủ (" + err.message + ").");
-        }
-    }
-
     async function submitQuery(queryText, { preserveDraft = false } = {}) {
         if (busy || pendingCard) {
             return;
         }
         let attachmentsToSend = [];
         if (!preserveDraft) {
+            const draftAttachments = pendingAttachments;
             await activeImageReadPromise;
-            if (busy || pendingCard) {
+            if (busy || pendingCard || draftAttachments !== pendingAttachments) {
                 return;
             }
-            attachmentsToSend = pendingAttachments.slice();
+            attachmentsToSend = draftAttachments.slice();
         }
         let cleanQuery = "";
         if (queryText) {
@@ -5285,7 +5351,6 @@ document.addEventListener("DOMContentLoaded", () => {
         chatMessages.appendChild(botMsgDiv);
         scrollToBottom();
 
-        let streamStarted = false;
         activeStreamAbortController = new AbortController();
         if (stopStreamBtn) {
             stopStreamBtn.hidden = false;
@@ -5299,26 +5364,36 @@ document.addEventListener("DOMContentLoaded", () => {
             if (attachmentsPayload.length > 0) {
                 streamBody.attachments = attachmentsPayload;
             }
-            const response = await fetch("/api/agent/stream", {
+            const fetchOptions = {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify(streamBody),
                 signal: activeStreamAbortController.signal
-            });
+            };
+            const response = await fetch("/api/agent/stream", fetchOptions);
 
-            if (!response.ok || !response.body) {
+            if (streamEndpointUnavailable(response)) {
                 stopStreamTimer();
                 botMsgDiv.remove();
-                if (!await recoverInteraction() && response.status < 500) {
-                    await submitQueryFallback(cleanQuery, attachmentsPayload);
-                } else if (!pendingCard) {
-                    finishProgressForStatus("ERROR", "error");
-                    appendMessage("bot", "Không nhận được phản hồi từ hệ thống.");
+                const fallback = await fetch("/api/agent/chat", fetchOptions);
+                if (fallback.ok) {
+                    renderAgentResult(await fallback.json());
+                    return;
                 }
+                const message = await readAgentError(fallback, "Không thể xử lý yêu cầu lúc này.");
+                finishProgressForStatus("ERROR", "error");
+                appendMessage("bot", message);
+                return;
+            }
+            if (!response.ok) {
+                const message = await readAgentError(response, "Không nhận được phản hồi từ hệ thống.");
+                stopStreamTimer();
+                botMsgDiv.remove();
+                finishProgressForStatus("ERROR", "error");
+                appendMessage("bot", message);
                 return;
             }
 
-            streamStarted = true;
             const { finalDoneMeta, accumulatedText, activeStreamTraceId } = await consumeAgentSseResponse(
                 response,
                 streamingBubble,
@@ -5353,12 +5428,9 @@ document.addEventListener("DOMContentLoaded", () => {
             if (await recoverInteraction()) {
                 return;
             }
-            if (streamStarted) {
-                finishProgress("Kết nối bị gián đoạn");
-                appendMessage("bot", "Kết nối bị gián đoạn trước khi nhận được phản hồi.");
-            } else {
-                await submitQueryFallback(cleanQuery, attachmentsPayload);
-            }
+            finishProgress("Kết nối bị gián đoạn");
+            appendMessage("bot", "Kết nối bị gián đoạn trước khi nhận được phản hồi.");
+            fetchSessions();
         } finally {
             stopStreamTimer();
             activeStreamAbortController = null;

@@ -99,6 +99,26 @@ def _clean_think_tags(text: str) -> str:
     return cleaned.strip()
 
 
+def _financial_value(params, aliases, extracted, field, default, raw_text):
+    for name in aliases:
+        if name in params:
+            return params[name]
+    issue = extracted.get("parameter_issues", {}).get(field)
+    if issue:
+        raise ValueError(f"Cần xác nhận lại thông số {field} ({issue}).")
+    if field in extracted.get("detected_fields", ()):
+        return extracted[field]
+    if raw_text:
+        raise ValueError(f"Cần bổ sung thông số {field} để tính toán.")
+    return default
+
+
+def _whole_months(value):
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    return value
+
+
 @dataclass
 class SkillMetadata:
     """Skill metadata loaded from configuration."""
@@ -243,7 +263,7 @@ class BaseSkill:
                 get_foreign_exchange_rates,
                 parse_vietnamese_financial_params
             )
-            raw_text = params.get("raw_text", "")
+            raw_text = params.get("raw_text", "").strip()
             extracted = {}
             if raw_text:
                 extracted = parse_vietnamese_financial_params(raw_text)
@@ -267,39 +287,36 @@ class BaseSkill:
 
             if operation == "loan_amortization":
                 loan_def = fin_defaults["loan_amortization"]
-                default_principal = float(loan_def["principal_vnd"])
-                default_rate = float(loan_def["annual_rate_percent"])
-                default_term = int(loan_def["term_months"])
-                principal = params.get("principal_vnd", params.get("principal", params.get("amount_vnd", extracted.get("amount_vnd", default_principal))))
-                if float(principal or 0.0) <= 0.0:
-                    principal = default_principal
-                annual_rate = params.get("annual_rate_percent", extracted.get("annual_rate_percent", default_rate))
-                if float(annual_rate or 0.0) <= 0.0:
-                    annual_rate = default_rate
-                term_months = params.get("term_months", extracted.get("term_months", default_term))
-                if int(term_months or 0) <= 0:
-                    term_months = default_term
+                principal = _financial_value(
+                    params, ("principal_vnd", "principal", "amount_vnd"), extracted,
+                    "amount_vnd", loan_def["principal_vnd"], raw_text)
+                annual_rate = _financial_value(
+                    params, ("annual_rate_percent",), extracted, "annual_rate_percent",
+                    loan_def["annual_rate_percent"], raw_text)
+                term_months = _financial_value(
+                    params, ("term_months",), extracted, "term_months", loan_def["term_months"], raw_text)
                 result = calculate_loan_amortization(
-                    principal_vnd=float(principal),
-                    annual_rate_percent=float(annual_rate),
-                    term_months=int(term_months)
+                    principal_vnd=principal,
+                    annual_rate_percent=annual_rate,
+                    term_months=_whole_months(term_months)
                 )
+                if result["status"] == "ERROR":
+                    raise ValueError(result["message"])
                 return {"operation": "loan_amortization", "calculation_data": result}
 
             if operation == "savings_profit":
                 sav_def = fin_defaults["savings_profit"]
-                default_amount = float(sav_def["amount_vnd"])
-                default_term = int(sav_def["term_months"])
-                principal = params.get("amount_vnd", params.get("principal", params.get("principal_vnd", extracted.get("amount_vnd", default_amount))))
-                if float(principal or 0.0) <= 0.0:
-                    principal = default_amount
-                term_months = params.get("term_months", extracted.get("term_months", default_term))
-                if int(term_months or 0) <= 0:
-                    term_months = default_term
+                principal = _financial_value(
+                    params, ("amount_vnd", "principal", "principal_vnd"), extracted,
+                    "amount_vnd", sav_def["amount_vnd"], raw_text)
+                term_months = _financial_value(
+                    params, ("term_months",), extracted, "term_months", sav_def["term_months"], raw_text)
                 result = calculate_savings_profit(
-                    amount_vnd=float(principal),
-                    term_months=int(term_months)
+                    amount_vnd=principal,
+                    term_months=_whole_months(term_months)
                 )
+                if result["status"] == "ERROR":
+                    raise ValueError(result["message"])
                 return {"operation": "savings_profit", "calculation_data": result}
 
             if operation == "fx_rates":

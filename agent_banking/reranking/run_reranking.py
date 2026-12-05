@@ -177,64 +177,23 @@ def run_auto_reranking(
         except Exception:
             pass
 
-    # 2. Read previous reranked results for deduplication
+    # A signature includes content and metadata, since chunk IDs can outlive
+    # corrections to a source document or its publication.
     prev_results = {}
     out_chunks_filename = str(_RR_CFG["output_chunks_filename"])
     latest_filename = str(_RR_CFG["latest_output_filename"])
     rerank_model = settings.env("RERANKER_MODEL")
     prev_file = out_path / out_chunks_filename
-    if prev_file.exists():
-        if not force:
-            try:
-                with open(prev_file, "r", encoding="utf-8") as fp:
-                    prev_list = json.load(fp)
-                    for item in prev_list:
-                        if isinstance(item, dict):
-                            q = item.get("query", "")
-                            if q:
-                                prev_results[q] = item
-                if len(prev_results) >= len(raw_retrieval):
-                    if len(raw_retrieval) > 0:
-                        q_hash_map = {}
-                        for item in raw_retrieval:
-                            if isinstance(item, dict):
-                                iq = item.get("query")
-                                if iq is None or iq == "":
-                                    iq = item.get("raw_query", "")
-                                iq = str(iq).strip()
-                                icands = item.get("candidates", [])
-                                icand_ids = extract_candidate_ids(icands)
-                                icand_str = ",".join(icand_ids)
-                                q_hash_map[iq] = tracker.compute_text_hash(f"{iq}:{icand_str}:{top_k}")
-                        if tracker.are_all_items_processed(q_hash_map):
-                            print(f"  [SKIP ALL] All {len(raw_retrieval)} queries already reranked. Skipping in 0.0s.")
-                            latest_file = out_path / latest_filename
-                            if prev_list:
-                                try:
-                                    with open(latest_file, "w", encoding="utf-8") as fp:
-                                        json.dump(prev_list[-1], fp, ensure_ascii=False, indent=2)
-                                except Exception:
-                                    pass
-                            duration_ms = round((time.time() - start_t) * 1000, 2)
-                            _write_reranking_manifest(
-                                out_path=out_path,
-                                rerank_model=rerank_model,
-                                top_k=top_k,
-                                total_queries=len(raw_retrieval),
-                                processed_queries=0,
-                                skipped_queries=len(raw_retrieval),
-                                duration_ms=duration_ms
-                            )
-                            if output_dir is None:
-                                sync_downstream_generator(prev_file)
-                            print(f"[Reranking Complete] Exported {len(prev_list)} results to: {prev_file} in 0.0s")
-                            return prev_list
-            except Exception:
-                prev_results = {}
+    if prev_file.exists() and not force:
+        try:
+            previous = json.loads(prev_file.read_text(encoding="utf-8"))
+            for item in previous:
+                if isinstance(item, dict) and item.get("input_signature"):
+                    prev_results[item["input_signature"]] = item
+        except (ValueError, OSError, TypeError):
+            prev_results = {}
 
-    reranker = BankingReranker(
-        model_name=rerank_model
-    )
+    reranker = None
 
     reranked_results = []
     skipped_count = 0
@@ -261,27 +220,31 @@ def run_auto_reranking(
         if not isinstance(candidates, list):
             candidates = []
 
-        cand_ids = extract_candidate_ids(candidates)
-        cand_str = ",".join(cand_ids)
-        q_hash = tracker.compute_text_hash(f"{q}:{cand_str}:{top_k}")
+        q_hash = tracker.compute_dict_hash({
+            "version": "rerank-input-v2", "input": item,
+            "top_k": top_k, "model": rerank_model,
+        })
 
-        is_done = tracker.is_processed(q, q_hash)
+        is_done = tracker.is_processed(q_hash, q_hash)
 
         if is_done:
-            if q in prev_results:
-                cached_res = dict(prev_results[q])
+            if q_hash in prev_results:
+                cached_res = dict(prev_results[q_hash])
                 cached_res["query_id"] = q_id
                 reranked_results.append(cached_res)
                 skipped_count += 1
                 display_q = q[:preview_chars]
-                print(f"  [{q_id:02d}] [SKIP] '{display_q}...' (Cached)")
+                print(f"  [{q_id}] [SKIP] '{display_q}...' (Cached)")
                 continue
 
+        if reranker is None:
+            reranker = BankingReranker(model_name=rerank_model)
         t0 = time.time()
         top_chunks = reranker.rerank(q, candidates, top_k=top_k)
         dt_ms = round((time.time() - t0) * 1000, 1)
 
         res = {
+            "input_signature": q_hash,
             "query_id": q_id,
             "query": q,
             "duration_ms": dt_ms,
@@ -300,10 +263,10 @@ def run_auto_reranking(
             res["domain"] = item["domain"]
 
         reranked_results.append(res)
-        tracker.record_processed(q, q_hash, {"reranked_count": len(top_chunks)})
+        tracker.record_processed(q_hash, q_hash, {"reranked_count": len(top_chunks)})
         new_count += 1
         display_q = q[:preview_chars]
-        print(f"  [{q_id:02d}] [NEW]  '{display_q}...' -> Refined Top-{len(top_chunks)} chunks ({dt_ms}ms)")
+        print(f"  [{q_id}] [NEW]  '{display_q}...' -> Refined Top-{len(top_chunks)} chunks ({dt_ms}ms)")
 
     tracker.save()
     total_elapsed = round(time.time() - start_t, 2)

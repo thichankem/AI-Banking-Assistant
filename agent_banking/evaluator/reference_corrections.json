@@ -1,6 +1,31 @@
 {
   "version": 1,
   "purpose": "Independent source-aligned evaluation; original benchmark is scored separately.",
+  "evidence_corrections": {
+    "APP-043": {
+      "source": "A_Bank/4. Hướng dẫn sử dụng app Digital/HDSD 09 Phát hành và sử dụng thẻ ảo phi vật lý Virtual Card.pdf",
+      "source_sha256": "afa6e1cddb1c2ef2f24292a79464a5a34e587b089e75a7e23f93ee702d0df5f8",
+      "original_quote_sha256": "5678954c583e5ff64bfd4bd45c4ed4d71daf26bd4c200e0177176f1bd98d49c5",
+      "finding": "Trích dẫn cũ ghép chú thích cột 1 và cột 3 của trang 4. Giữa hai chú thích có một bước riêng. Trang in có ký tự i thừa giữa cụm Cấp lại và mã PIN.",
+      "excerpts": [
+        {"page": 4, "quote": "Truy cập thẻ bất kỳ, chọn Xem thêm"},
+        {"page": 4, "quote": "Chọn Cấp lại"},
+        {"page": 4, "quote": "mã PIN Xác thực Smart OTP"}
+      ]
+    },
+    "APP-162": {
+      "source": "A_Bank/4. Hướng dẫn sử dụng app Digital/HDSD 33 Trả nợ trước hạn một phần khoản vay cầm cố sổ tiết kiệm.pdf",
+      "source_sha256": "0b9c7279e6815872f7fe8a2e862793e454469a6e6bb39006ed8be582aa805e8d",
+      "original_quote_sha256": "44982a892f48b49a614eba7c52c12732fece8f33c1b35ea08d4c84b2fad4adee",
+      "finding": "Trích dẫn cũ ghép đề mục bên trên với chú thích phía dưới ảnh màn hình ở nhiều vị trí. PDF có hai hệ đánh số bước khác nhau.",
+      "excerpts": [
+        {"page": 1, "quote": "Chọn \"Trả nợ một phần\" tại màn hình chi tiết khoản vay"},
+        {"page": 1, "quote": "Nhập số tiền trả nợ"},
+        {"page": 2, "quote": "Xác nhận lịch trả nợ mới được tính lại"},
+        {"page": 2, "quote": "Thông báo thanh toán thành công"}
+      ]
+    }
+  },
   "corrections": [
     {
       "id": "APP-021",

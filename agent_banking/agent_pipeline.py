@@ -5,7 +5,7 @@ import json
 import sys
 import time
 from datetime import datetime, timedelta, timezone
-from threading import Lock, Thread
+from threading import Lock, RLock, Thread
 from pathlib import Path
 from uuid import uuid4
 from langgraph.types import Command
@@ -84,7 +84,13 @@ def _utc_now_iso() -> str:
 
 
 def _default_sqlite_db_path():
-    return str(settings.path(str(_AP_CFG["default_sqlite_relpath"])))
+    configured = settings.env("ABANK_AGENT_DB").strip()
+    if configured:
+        return str(settings.path(configured))
+    default = settings.path(str(_AP_CFG["default_sqlite_relpath"]))
+    if settings.env("ABANK_ACCOUNTS_FILE").strip():
+        return str(default.with_name(default.stem + "_workspace" + default.suffix))
+    return str(default)
 
 
 class InteractionError(ValueError):
@@ -122,7 +128,7 @@ class BankingAgentPipeline:
         self.rag_pipeline = rag_pipeline
         if self.rag_pipeline is None:
             self.rag_pipeline = BankingRAGPipeline(config=self.config, use_memory=self.use_memory)
-        self._session_locks = [Lock() for _ in range(_SESSION_LOCK_BUCKETS)]
+        self._session_locks = [RLock() for _ in range(_SESSION_LOCK_BUCKETS)]
         self._session_store_lock = Lock()
         self._memory_sessions = {}
         self._memory_debug_traces = {}
@@ -248,7 +254,7 @@ class BankingAgentPipeline:
     ) -> dict:
         run = None
         try:
-            with self._trace("resume", session_id) as run:
+            with self._session_lock(session_id), self._trace("resume", session_id) as run:
                 return run.result(self._resume(run, session_id, interaction_id, choice_id, text, choice_ids))
         except Exception as error:
             if run is not None and run.trace_id:
@@ -435,7 +441,7 @@ class BankingAgentPipeline:
         """
         Execute chat turn with LangGraph Agent and persistent session memory (Thread ID).
         """
-        with self._trace("chat", session_id) as run:
+        with self._session_lock(session_id), self._trace("chat", session_id) as run:
             return run.result(self._chat(run, query, session_id, persona, tone, format_type, custom_persona))
 
     def _chat(self, run, query, session_id, persona, tone, format_type, custom_persona):
@@ -1055,8 +1061,6 @@ class BankingAgentPipeline:
         import threading
 
         clean_stream_query = str(query or "").strip()
-        if clean_stream_query:
-            self._touch_session_on_turn_start(session_id, clean_stream_query)
         thread_config = self._thread_config(session_id)
 
         loop = asyncio.get_running_loop()
@@ -1070,6 +1074,8 @@ class BankingAgentPipeline:
                 if stop_event.is_set():
                     run.outcome = "disconnected"
                     return None
+                if clean_stream_query:
+                    self._touch_session_on_turn_start(session_id, clean_stream_query)
                 snapshot = self._snapshot(thread_config)
                 if snapshot.interrupts:
                     run.link_turn(snapshot.values)
@@ -1163,7 +1169,7 @@ class BankingAgentPipeline:
         def _worker():
             run = None
             try:
-                with self._trace("stream", session_id) as run:
+                with self._session_lock(session_id), self._trace("stream", session_id) as run:
                     terminal = _stream(run)
                 if terminal is not None:
                     loop.call_soon_threadsafe(queue.put_nowait, ("event", terminal))
@@ -1293,7 +1299,7 @@ class BankingAgentPipeline:
         def _worker():
             run = None
             try:
-                with self._trace("resume", session_id) as run:
+                with self._session_lock(session_id), self._trace("resume", session_id) as run:
                     terminal = _stream(run)
                 if terminal is not None:
                     loop.call_soon_threadsafe(queue.put_nowait, ("event", terminal))
@@ -2719,9 +2725,10 @@ class BankingAgentPipeline:
                         session_id, title, pinned, created_at, updated_at, deleted,
                         preview, message_count, status, audit_status, title_source
                     )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+                    WHERE EXISTS (SELECT 1 FROM checkpoints WHERE thread_id = ?)
                     """,
-                    rec,
+                    rec + (rec[0],),
                 )
             db_conn.commit()
 
@@ -4094,21 +4101,36 @@ class BankingAgentPipeline:
             "audit_status": audit_val,
         }
 
-    def list_sessions(self, search_query: str = "", limit: int = 100) -> dict:
+    def list_sessions(self, search_query: str = "", limit: int = 100, *, session_prefix: str = "") -> dict:
         self._sync_checkpoints_to_session_meta()
         q_lower = str(search_query or "").strip().lower()
         bounded_limit = max(1, min(int(limit), 500))
+        from agent_banking.core.workspace_access import ACCOUNT_SESSION_PREFIX
+
+        match = " NOT GLOB "
+        pattern = ACCOUNT_SESSION_PREFIX + "*"
+        if session_prefix:
+            match = " GLOB "
+            pattern = session_prefix + "*"
 
         conn = getattr(self.graph.checkpointer, "conn", None)
         if conn is None:
+            raw_items = []
             with self._session_store_lock:
-                raw_items = [dict(v) for v in self._memory_sessions.values() if not v.get("deleted")]
+                for sid, record in self._memory_sessions.items():
+                    if record.get("deleted"):
+                        continue
+                    if session_prefix and not sid.startswith(session_prefix):
+                        continue
+                    if not session_prefix and sid.startswith(ACCOUNT_SESSION_PREFIX):
+                        continue
+                    raw_items.append(dict(record))
             summaries = []
             for mem in raw_items:
                 turns = list(mem.get("turns") or [])
                 item = self._build_session_summary_item(mem, turns)
                 if q_lower:
-                    haystack_parts = [item["title"], item["preview"], item["session_id"]]
+                    haystack_parts = [item["title"], item["preview"], item["session_id"].removeprefix(session_prefix)]
                     for t in turns:
                         haystack_parts.append(str(t.get("user_query") or ""))
                         haystack_parts.append(str(t.get("assistant_answer") or ""))
@@ -4118,17 +4140,19 @@ class BankingAgentPipeline:
         else:
             def _fetch_all(db_conn):
                 meta_rows = db_conn.execute(
-                    """
+                    f"""
                     SELECT session_id, title, created_at, updated_at,
                            preview, message_count, status, audit_status
                     FROM session_meta
-                    WHERE deleted = 0
-                    """
+                    WHERE deleted = 0 AND session_id {match} ?
+                    """,
+                    (pattern,),
                 ).fetchall()
                 turn_rows = []
                 if q_lower:
                     turn_rows = db_conn.execute(
-                        "SELECT session_id, user_query, assistant_answer FROM session_turns ORDER BY id ASC"
+                        f"SELECT session_id, user_query, assistant_answer FROM session_turns WHERE session_id {match} ? ORDER BY id ASC",
+                        (pattern,),
                     ).fetchall()
                 return meta_rows, turn_rows
 
@@ -4161,7 +4185,7 @@ class BankingAgentPipeline:
                     "audit_status": str(mr[7] or ""),
                 }
                 if q_lower:
-                    haystack_parts = [item["title"], item["preview"], item["session_id"]]
+                    haystack_parts = [item["title"], item["preview"], item["session_id"].removeprefix(session_prefix)]
                     haystack_parts.extend(turns_text_by_sid.get(sid, []))
                     if q_lower not in " ".join(haystack_parts).lower():
                         continue
@@ -4495,6 +4519,10 @@ class BankingAgentPipeline:
         return self._run_sqlite(_update)
 
     def delete_session(self, session_id: str) -> bool:
+        with self._session_lock(session_id):
+            return self._delete_session_locked(session_id)
+
+    def _delete_session_locked(self, session_id: str) -> bool:
         if not session_id:
             return False
         sref = str(fingerprint(session_id) or "")

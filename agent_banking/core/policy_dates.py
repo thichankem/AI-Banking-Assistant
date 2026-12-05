@@ -1,6 +1,7 @@
 """Effective-date parsing and query as-of extraction (0% Regex, Zero Ternary)."""
 
 from datetime import date, datetime, timedelta, timezone
+from unicodedata import normalize
 
 from agent_banking.core.search_text import search_key
 
@@ -129,10 +130,10 @@ _CURRENT_TIME_PHRASES = (
 
 
 def _split_digits_token(text, start_idx):
-    """Consume contiguous ASCII digits starting at start_idx."""
+    """Consume decimal digits accepted by int(), starting at start_idx."""
     pos = start_idx
     n = len(text)
-    while pos < n and text[pos].isdigit():
+    while pos < n and text[pos].isdecimal():
         pos += 1
     return text[start_idx:pos], pos
 
@@ -147,111 +148,96 @@ def _build_iso_date(year, month, day):
         return None
 
 
-def _try_parse_date_at(text, start_idx):
-    """
-    Attempt to parse a numeric or Vietnamese spelled-out calendar date at start_idx.
-    Returns (iso_date, end_idx) or (None, start_idx).
-    """
-    n = len(text)
-    pos = start_idx
-    while pos < n and text[pos] in " \t,:;-":
+def _skip_space(text, pos):
+    while pos < len(text) and text[pos].isspace():
         pos += 1
-    if pos >= n:
+    return pos
+
+
+def _date_word_end(text, pos, word):
+    end = pos + len(word)
+    if end < len(text) and text[end].isspace() and search_key(text[pos:end]) == word:
+        return _skip_space(text, end)
+    return pos
+
+
+def _try_parse_date_at(text, start_idx, *, reject_invalid=False):
+    """Read one calendar date and return its end offset in the source."""
+    pos = _skip_space(text, start_idx)
+    pos = _date_word_end(text, pos, "ngay")
+    first, end = _split_digits_token(text, pos)
+    if len(first) not in (1, 2, 4):
         return None, start_idx
 
-    low = text[pos:pos + 16].lower()
-    if low.startswith("ngay "):
-        pos += 5
-        while pos < n and text[pos] == " ":
-            pos += 1
-        if pos >= n or not text[pos].isdigit():
+    separator = _skip_space(text, end)
+    if separator >= len(text):
+        return None, start_idx
+    if text[separator] in "/-.":
+        mark = text[separator]
+        middle, after_middle = _split_digits_token(text, _skip_space(text, separator + 1))
+        second_separator = _skip_space(text, after_middle)
+        if not middle or second_separator >= len(text) or text[second_separator] != mark:
             return None, start_idx
+        last, end = _split_digits_token(text, _skip_space(text, second_separator + 1))
+        if not last or (end < len(text) and (text[end].isalnum() or text[end] == "_")):
+            return None, start_idx
+        # A numeric continuation is part of the same token, not a complete date.
+        if end + 1 < len(text) and text[end] in "/." and text[end + 1].isdecimal():
+            if reject_invalid:
+                raise ValueError("invalid_as_of")
+            return None, start_idx
+        if len(first) == 4 and mark in "-/" and len(middle) <= 2 and len(last) <= 2:
+            year, month, day = first, middle, last
+        elif len(first) <= 2 and len(middle) <= 2 and len(last) == 4:
+            day, month, year = first, middle, last
+        elif mark in "/-" and len(last) == 2 and 1 <= int(first) <= 31 and 1 <= int(middle) <= 12:
+            if reject_invalid:
+                raise ValueError("imprecise_as_of")
+            return None, start_idx
+        else:
+            return None, start_idx
+    else:
+        month_start = _date_word_end(text, separator, "thang")
+        if len(first) > 2 or month_start == separator or separator == end:
+            return None, start_idx
+        month, after_month = _split_digits_token(text, month_start)
+        year_word = _skip_space(text, after_month)
+        year_start = _date_word_end(text, year_word, "nam")
+        if not 1 <= len(month) <= 2 or year_start == year_word or year_word == after_month:
+            return None, start_idx
+        year, end = _split_digits_token(text, year_start)
+        if len(year) != 4 or (end < len(text) and (text[end].isalnum() or text[end] == "_")):
+            return None, start_idx
+        day = first
 
-    if not text[pos].isdigit():
+    iso = _build_iso_date(int(year), int(month), int(day))
+    if iso is None:
+        if reject_invalid:
+            raise ValueError("invalid_as_of")
         return None, start_idx
-
-    first_str, next_pos = _split_digits_token(text, pos)
-
-    # Case 1: YYYY-MM-DD or YYYY/MM/DD
-    if len(first_str) == 4 and next_pos < n and text[next_pos] in "-/":
-        sep = text[next_pos]
-        if next_pos + 1 < n and text[next_pos + 1].isdigit():
-            mon_str, after_mon = _split_digits_token(text, next_pos + 1)
-            if after_mon < n and text[after_mon] == sep and after_mon + 1 < n and text[after_mon + 1].isdigit():
-                day_str, end_pos = _split_digits_token(text, after_mon + 1)
-                if len(mon_str) in (1, 2) and len(day_str) in (1, 2):
-                    if end_pos >= n or not text[end_pos].isdigit():
-                        iso = _build_iso_date(int(first_str), int(mon_str), int(day_str))
-                        if iso is not None:
-                            return iso, end_pos
-
-    # Case 2: DD/MM/YYYY, DD-MM-YYYY, or DD.MM.YYYY
-    if len(first_str) in (1, 2) and next_pos < n and text[next_pos] in "/-.":
-        sep = text[next_pos]
-        if next_pos + 1 < n and text[next_pos + 1].isdigit():
-            mon_str, after_mon = _split_digits_token(text, next_pos + 1)
-            if after_mon < n and text[after_mon] == sep and after_mon + 1 < n and text[after_mon + 1].isdigit():
-                year_str, end_pos = _split_digits_token(text, after_mon + 1)
-                if len(mon_str) in (1, 2) and len(year_str) == 4:
-                    if end_pos >= n or not text[end_pos].isdigit():
-                        iso = _build_iso_date(int(year_str), int(mon_str), int(first_str))
-                        if iso is not None:
-                            return iso, end_pos
-
-    # Case 3: DD thang MM nam YYYY (also covers unaccented or accented "tháng"/"năm")
-    if len(first_str) in (1, 2):
-        rest = search_key(text[next_pos:next_pos + 40])
-        if rest.startswith("thang "):
-            raw_after_day = text[next_pos:].lstrip()
-            lower_after_day = search_key(raw_after_day)
-            if lower_after_day.startswith("thang "):
-                cur = next_pos
-                while cur < n and text[cur] == " ":
-                    cur += 1
-                # skip word "thang" / "tháng"
-                while cur < n and not text[cur].isspace():
-                    cur += 1
-                while cur < n and text[cur] == " ":
-                    cur += 1
-                if cur < n and text[cur].isdigit():
-                    mon_str, after_mon = _split_digits_token(text, cur)
-                    if len(mon_str) in (1, 2):
-                        cur2 = after_mon
-                        while cur2 < n and text[cur2] == " ":
-                            cur2 += 1
-                        if search_key(text[cur2:cur2 + 8]).startswith("nam "):
-                            while cur2 < n and not text[cur2].isspace():
-                                cur2 += 1
-                            while cur2 < n and text[cur2] == " ":
-                                cur2 += 1
-                            if cur2 < n and text[cur2].isdigit():
-                                year_str, end_pos = _split_digits_token(text, cur2)
-                                if len(year_str) == 4 and (end_pos >= n or not text[end_pos].isdigit()):
-                                    iso = _build_iso_date(int(year_str), int(mon_str), int(first_str))
-                                    if iso is not None:
-                                        return iso, end_pos
-
-    return None, start_idx
+    return iso, end
 
 
 def parse_calendar_date(raw_date):
     """Parse a calendar date string (YYYY-MM-DD, DD/MM/YYYY, DD tháng MM năm YYYY) -> ISO YYYY-MM-DD or None."""
     if not raw_date:
         return None
-    text = str(raw_date).strip()
-    iso, _ = _try_parse_date_at(text, 0)
+    text = normalize("NFC", str(raw_date)).strip()
+    iso, end = _try_parse_date_at(text, 0)
+    if text[end:].strip():
+        return None
     return iso
 
 
-def _find_all_dates(text):
+def _find_all_dates(text, *, reject_invalid=False):
     """Return list of (start_idx, end_idx, iso_date) occurrences across text."""
     results = []
     pos = 0
     n = len(text)
     while pos < n:
-        if text[pos].isdigit():
-            if pos == 0 or not text[pos - 1].isdigit():
-                iso, end_pos = _try_parse_date_at(text, pos)
+        if text[pos].isdecimal():
+            if pos == 0 or not (text[pos - 1].isalnum() or text[pos - 1] == "_"):
+                iso, end_pos = _try_parse_date_at(text, pos, reject_invalid=reject_invalid)
                 if iso is not None:
                     results.append((pos, end_pos, iso))
                     pos = end_pos
@@ -321,6 +307,8 @@ def policy_query_date(query, as_of=None, *, today=None):
     """
     if today is not None:
         if isinstance(today, datetime):
+            if today.utcoffset() is not None:
+                today = today.astimezone(_VIETNAM)
             current_day = today.date()
         else:
             current_day = today
@@ -334,14 +322,14 @@ def policy_query_date(query, as_of=None, *, today=None):
             raise ValueError("invalid_as_of")
         return date.fromisoformat(parsed_iso), current_day
 
-    raw_query = str(query or "").strip()
+    raw_query = normalize("NFC", str(query or "")).strip()
     if not raw_query:
         return None, current_day
 
     norm_query = search_key(raw_query)
     padded_norm = " " + norm_query + " "
 
-    all_dates = _find_all_dates(raw_query)
+    all_dates = _find_all_dates(raw_query, reject_invalid=True)
     policy_isos = []
     seen_iso = set()
     for start_idx, end_idx, iso in all_dates:
@@ -356,7 +344,8 @@ def policy_query_date(query, as_of=None, *, today=None):
     if len(policy_isos) == 1:
         return date.fromisoformat(policy_isos[0]), current_day
 
-    if _contains_token_phrase(padded_norm, "hom qua"):
+    yesterday = padded_norm.find(" hom qua ")
+    if yesterday >= 0 and not _is_event_date(padded_norm, yesterday + 1, yesterday + len(" hom qua")):
         return current_day - timedelta(days=1), current_day
 
     # Prevent 'thực hiện tại (quầy)' -> 'thuc hien tai' from false-matching 'hien tai'.
@@ -379,14 +368,21 @@ def _split_clauses(text):
     for idx, ch in enumerate(text):
         if ch in "\n\r;|•":
             piece = "".join(current).strip()
+            if ch in "\n\r" and piece.endswith(":"):
+                following = _skip_space(text, idx + 1)
+                if following < n and text[following].isdecimal():
+                    current.append(" ")
+                    continue
             if piece:
                 clauses.append(piece)
             current = []
             continue
         if ch == ".":
-            prev_is_dig = idx > 0 and text[idx - 1].isdigit()
-            next_is_dig = idx + 1 < n and text[idx + 1].isdigit()
-            if prev_is_dig and next_is_dig:
+            following = _skip_space(text, idx + 1)
+            preceding = idx - 1
+            while preceding >= 0 and text[preceding] in " \t\u00a0\u202f":
+                preceding -= 1
+            if preceding >= 0 and text[preceding].isdecimal() and following < n and text[following].isdecimal():
                 current.append(ch)
             else:
                 piece = "".join(current).strip()
@@ -406,6 +402,11 @@ def _strip_vietnamese_for_match(clause):
     return search_key(clause)
 
 
+def _ends_with_date_trigger(prefix, trigger):
+    trigger = trigger.rstrip(":")
+    return (" " + prefix).endswith((" " + trigger, " " + trigger.removesuffix(" ngay"), " " + trigger + " ngay"))
+
+
 def _extract_clause_dates(clause, source_is_circular=False):
     """
     Extract (is_self_doc, is_promo, start_iso, end_iso, snippet) from a single clause.
@@ -417,8 +418,8 @@ def _extract_clause_dates(clause, source_is_circular=False):
 
     has_eff_kw = (
         "hieu luc" in norm
-        or "ap dung ke tu ngay" in norm
-        or "ap dung tu ngay" in norm
+        or "ap dung ke tu " in norm
+        or "ap dung tu " in norm
         or "co hieu luc den" in norm
         or "ap dung den" in norm
     )
@@ -459,8 +460,8 @@ def _extract_clause_dates(clause, source_is_circular=False):
     if not all_dates:
         return None
 
-    start_iso = None
-    end_iso = None
+    starts = set()
+    ends = set()
     for d_start, _d_end, iso in all_dates:
         prefix_raw = clause[max(0, d_start - 72):d_start]
         prefix_norm = search_key(prefix_raw)
@@ -479,24 +480,23 @@ def _extract_clause_dates(clause, source_is_circular=False):
 
         matched_end = False
         for etrig in _END_TRIGGERS:
-            if etrig in ("den het ngay", "den ngay") and start_iso is None and "hieu luc" not in prefix_norm and "ap dung" not in prefix_norm:
+            if etrig in ("den het ngay", "den ngay") and not starts and "hieu luc" not in prefix_norm and "ap dung" not in prefix_norm:
                 continue
-            if prefix_norm.endswith(etrig) or (etrig + " ngay") in prefix_norm[-45:]:
-                if end_iso is None:
-                    end_iso = iso
+            if _ends_with_date_trigger(prefix_norm, etrig):
+                if etrig.startswith("het hieu luc"):
+                    iso = (date.fromisoformat(iso) - timedelta(days=1)).isoformat()
+                ends.add(iso)
                 matched_end = True
                 break
         if matched_end:
             continue
 
         for strig in _START_TRIGGERS:
-            clean_trig = strig.rstrip(":")
-            if prefix_norm.endswith(clean_trig) or (clean_trig + " ngay") in prefix_norm[-45:] or clean_trig in prefix_norm[-48:]:
-                if start_iso is None:
-                    start_iso = iso
+            if _ends_with_date_trigger(prefix_norm, strig):
+                starts.add(iso)
                 break
 
-    if start_iso is None and end_iso is None:
+    if not starts and not ends:
         return None
     if not is_self and is_promo:
         return None
@@ -506,8 +506,9 @@ def _extract_clause_dates(clause, source_is_circular=False):
     return {
         "is_self": is_self,
         "is_promo": is_promo,
-        "effective_from": start_iso,
-        "effective_to": end_iso,
+        "effective_from": next(iter(starts), None),
+        "effective_to": next(iter(ends), None),
+        "conflict": len(starts) > 1 or len(ends) > 1,
         "snippet": snippet,
     }
 
@@ -558,7 +559,7 @@ def extract_policy_dates(chunks):
             texts.append(parent)
 
         for block in texts:
-            for clause in _split_clauses(block):
+            for clause in _split_clauses(normalize("NFC", block)):
                 hit = _extract_clause_dates(clause, source_is_circular=source_is_circular)
                 if hit is None:
                     continue
@@ -582,6 +583,8 @@ def extract_policy_dates(chunks):
             non_promo_exists = any(not c["is_promo"] for c in self_candidates)
             if non_promo_exists:
                 continue
+        if item["conflict"]:
+            return {"effective_date_status": "conflict"}
         if item["effective_from"] is not None:
             if item["effective_from"] not in starts:
                 starts.append(item["effective_from"])
@@ -604,6 +607,9 @@ def extract_policy_dates(chunks):
     effective_to = None
     if ends:
         effective_to = ends[0]
+
+    if effective_from and effective_to and effective_to < effective_from:
+        return {"effective_date_status": "conflict"}
 
     if effective_from is None and effective_to is None:
         return {}

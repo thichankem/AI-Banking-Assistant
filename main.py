@@ -24,8 +24,10 @@ import asyncio
 import hmac
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import aclosing
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Annotated
 from urllib.parse import quote
 from uuid import uuid4
 
@@ -45,12 +47,17 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from PIL import Image
-from pydantic import BaseModel, Field
+from pydantic import AfterValidator, BaseModel, Field
 import uvicorn
 
 from agent_banking.core.cloud_rate_limit import acquire_cloud_slot
+from agent_banking.core.workspace_access import (
+    ACCOUNT_SESSION_PREFIX, authenticate, current_account, internal_session_id, parse_basic, public_session_id,
+)
 from agent_banking.core.attachment_privacy import prepare_vision_image
 from agent_banking.core.document_revisions import document_matches_version, is_document_version, revision_path
+from agent_banking.core.knowledge_release import active_release_path
+from agent_banking.core.operations import support_draft
 from agent_banking.chunking.universal.extraction.sources import source_key
 from agent_banking.document_viewer import (
     _configure_tesseract,
@@ -70,6 +77,7 @@ from agent_banking.pipeline import BankingRAGPipeline
 from agent_banking.node_pipeline import NodePipeline
 from agent_banking.agent_pipeline import BankingAgentPipeline, InteractionError
 from agent_banking.tracing.tracer import trace_span
+from agent_banking.web_operations import build_operations_router
 
 _PROFILES_DATA = app_settings.prompt_data("profiles")
 PERSONA_PROFILES = dict(_PROFILES_DATA.get("personas", {}))
@@ -93,6 +101,7 @@ _STATIC_DIR_NAME = str(_API_CFG["static_dir"])
 _INDEX_FILE_NAME = str(_API_CFG["index_file"])
 _STREAM_STEP_DELAY = float(_API_CFG["stream_step_delay_sec"])
 _STREAM_TOKEN_DELAY = float(_API_CFG["stream_token_delay_sec"])
+_STREAM_KEEPALIVE_SECONDS = 15
 _FINAL_METADATA_KEYS = tuple(_API_CFG["final_metadata_keys"])
 _TRACE_METADATA_KEYS = tuple(_API_CFG["trace_metadata_keys"])
 
@@ -116,7 +125,17 @@ _DEFAULT_PUBLICATION_SCOPE = (
 )
 config = SimpleNamespace(KNOWLEDGE_PUBLICATION_SCOPE=_DEFAULT_PUBLICATION_SCOPE)
 
-rag_pipeline = BankingRAGPipeline(use_memory=use_memory_env)
+release_file = app_settings.env("ABANK_KNOWLEDGE_RELEASE_FILE").strip()
+if release_file:
+    if use_memory_env:
+        raise RuntimeError("A knowledge release requires a persistent local index")
+    release_index = active_release_path(app_settings.path(release_file))
+    release_config = SimpleNamespace(
+        ABANK_QDRANT_STORAGE_PATH=str(release_index), QDRANT_SERVER_URL="", QDRANT_SERVER_API_KEY="",
+    )
+    rag_pipeline = BankingRAGPipeline(use_memory=False, config=release_config)
+else:
+    rag_pipeline = BankingRAGPipeline(use_memory=use_memory_env)
 
 # Manage indexing and diagnostic folders.
 node_pipe = NodePipeline()
@@ -151,6 +170,20 @@ def _safe_rel_dir(path_obj: Path) -> str:
         return path_obj.name
 
 
+def _clean_session_id(value: str) -> str:
+    clean = value.strip()
+    if not clean or clean.startswith(ACCOUNT_SESSION_PREFIX) or len(clean) > int(_API_CFG["session_id_max_length"]):
+        raise ValueError("Invalid session_id")
+    if any(ord(character) < 32 for character in clean):
+        raise ValueError("Invalid session_id")
+    if "/" in clean or "\\" in clean or ".." in clean:
+        raise ValueError("Invalid session_id")
+    return clean
+
+
+SessionId = Annotated[str, AfterValidator(_clean_session_id)]
+
+
 # Pydantic Schemas
 class ImageAttachment(BaseModel):
     name: str = Field(default="", max_length=120)
@@ -163,7 +196,7 @@ class ChatRequest(BaseModel):
     tone: str | None = _DEFAULT_TONE
     format_style: str | None = _DEFAULT_FORMAT_TYPE
     custom_persona: str | None = _DEFAULT_CUSTOM_PERSONA
-    session_id: str | None = None
+    session_id: SessionId | None = None
     attachments: list[ImageAttachment] | None = None
 
 
@@ -173,7 +206,7 @@ class VisionAnalyzeRequest(BaseModel):
 
 
 class SessionRequest(BaseModel):
-    session_id: str = Field(
+    session_id: SessionId = Field(
         min_length=int(_API_CFG["session_id_min_length"]),
         max_length=int(_API_CFG["session_id_max_length"])
     )
@@ -194,7 +227,7 @@ class ResumeRequest(SessionRequest):
 
 
 class SessionCreateRequest(BaseModel):
-    session_id: str | None = Field(default=None, max_length=128)
+    session_id: SessionId | None = None
     title: str = Field(default="", max_length=120)
 
 
@@ -304,7 +337,12 @@ def _mask_frontend_value(value):
                 cleaned = cleaned.replace(model_name, "configured")
         return cleaned
     if isinstance(value, dict):
-        return {k: _mask_frontend_value(v) for k, v in value.items()}
+        result = {}
+        for key, item in value.items():
+            if key == "session_id" and isinstance(item, str):
+                item = public_session_id(item)
+            result[key] = _mask_frontend_value(item)
+        return result
     if isinstance(value, list):
         return [_mask_frontend_value(item) for item in value]
     return value
@@ -364,6 +402,39 @@ _agent_pipeline_instance = BankingAgentPipeline(
 
 @app.middleware("http")
 async def require_configured_access(request: Request, call_next):
+    accounts = app_settings.env("ABANK_ACCOUNTS_FILE").strip()
+    if accounts:
+        if request.method not in {"GET", "HEAD", "OPTIONS"} and request.headers.get("sec-fetch-site") in {
+            "cross-site", "same-site",
+        }:
+            return Response(status_code=403)
+        scheme, _, credential = request.headers.get("authorization", "").partition(" ")
+        account = None
+        if scheme.casefold() == "basic":
+            username, password = parse_basic(credential)
+            try:
+                account = await asyncio.to_thread(authenticate, app_settings.path(accounts).resolve(), username, password)
+            except (OSError, ValueError, RuntimeError):
+                return Response(status_code=503)
+        if account is None:
+            return Response(status_code=401, headers={"WWW-Authenticate": 'Basic realm="A-Bank Workspace", charset="UTF-8"'})
+        path = request.url.path
+        if account.role != "operator" and (
+            path == "/api/config" or path == "/api/nodes"
+            or path.startswith(("/api/debug/", "/api/nodes/", "/api/operator/"))
+        ):
+            return Response(status_code=403)
+        context = current_account.set(account)
+        draft_token = support_draft.set({})
+        try:
+            response = await call_next(request)
+            if path.startswith("/api/") and not path.startswith(("/api/assets/", "/api/documents/")):
+                response.headers["Cache-Control"] = "no-store"
+            return response
+        finally:
+            support_draft.reset(draft_token)
+            current_account.reset(context)
+
     token = app_settings.secret("ABANK_KNOWLEDGE_ACCESS_TOKEN").get_secret_value()
     if not token:
         return await call_next(request)
@@ -394,6 +465,16 @@ def _get_vision_client():
     return client
 
 
+def _include_support_draft(payload):
+    draft = support_draft.get()
+    if not draft or payload.get("status") != "completed" or payload.get("audit_status") in {"ERROR", "BLOCKED"}:
+        return payload
+    description = get_agent_pipeline().runtime.guard_artifact(draft["description"])
+    if not description:
+        return payload
+    return {**payload, "support_draft": {**draft, "description": description[:1000]}}
+
+
 def _decode_image_data_url(data_url: str) -> bytes:
     """Validate and decode a base64 image data URL without regex."""
     if not isinstance(data_url, str):
@@ -414,9 +495,13 @@ def _decode_image_data_url(data_url: str) -> bytes:
             status_code=400,
             detail="Định dạng ảnh đính kèm không hợp lệ (chỉ hỗ trợ PNG, JPEG, WEBP, GIF)."
         )
+    encoded = encoded.strip()
+    max_encoded_length = 4 * ((_MAX_IMAGE_BYTES + 2) // 3)
+    if len(encoded) > max_encoded_length:
+        raise HTTPException(status_code=400, detail="Mỗi ảnh đính kèm không được vượt quá 5 MB.")
     try:
-        raw = base64.b64decode(encoded.strip(), validate=True)
-    except Exception:
+        raw = base64.b64decode(encoded, validate=True)
+    except (binascii.Error, ValueError):
         raise HTTPException(status_code=400, detail="Dữ liệu ảnh base64 không hợp lệ.") from None
 
     if len(raw) == 0:
@@ -424,11 +509,17 @@ def _decode_image_data_url(data_url: str) -> bytes:
     if len(raw) > _MAX_IMAGE_BYTES:
         raise HTTPException(status_code=400, detail="Mỗi ảnh đính kèm không được vượt quá 5 MB.")
 
-    is_png = raw.startswith(b"\x89PNG\r\n\x1a\n")
-    is_jpeg = raw.startswith(b"\xff\xd8")
-    is_gif = raw.startswith((b"GIF87a", b"GIF89a"))
-    is_webp = len(raw) >= 12 and raw[:4] == b"RIFF" and raw[8:12] == b"WEBP"
-    if not (is_png or is_jpeg or is_gif or is_webp):
+    if mime_sub == "png":
+        matches_mime = raw.startswith(b"\x89PNG\r\n\x1a\n")
+    elif mime_sub in ("jpeg", "jpg"):
+        matches_mime = raw.startswith(b"\xff\xd8")
+    elif mime_sub == "gif":
+        matches_mime = raw.startswith((b"GIF87a", b"GIF89a"))
+    elif mime_sub == "webp":
+        matches_mime = raw[:4] == b"RIFF" and raw[8:12] == b"WEBP"
+    else:
+        matches_mime = False
+    if not matches_mime:
         raise HTTPException(
             status_code=400,
             detail="Định dạng ảnh đính kèm không hợp lệ (chỉ hỗ trợ PNG, JPEG, WEBP, GIF)."
@@ -695,7 +786,7 @@ def handle_agent_chat(req: ChatRequest):
     if not query_text and not decoded_items:
         raise HTTPException(status_code=400, detail=_API_MESSAGES["empty_query_error"])
 
-    session_id = req.session_id or uuid4().hex
+    session_id = internal_session_id(req.session_id or uuid4().hex)
 
     style = _resolve_chat_style(req)
 
@@ -719,6 +810,7 @@ def handle_agent_chat(req: ChatRequest):
         )
         if isinstance(result, dict):
             _schedule_pdf_prewarm(result.get("citations"))
+            result = _include_support_draft(result)
         return _mask_frontend_value(result)
     except Exception as error:
         print(f"[Deep agent chat] {type(error).__name__}")
@@ -727,19 +819,20 @@ def handle_agent_chat(req: ChatRequest):
 
 @app.post("/api/agent/status")
 def agent_status(req: SessionRequest):
-    return _mask_frontend_value(get_agent_pipeline().status(req.session_id))
+    return _mask_frontend_value(get_agent_pipeline().status(internal_session_id(req.session_id)))
 
 
 @app.post("/api/agent/resume")
 def agent_resume(req: ResumeRequest):
     try:
-        return _mask_frontend_value(get_agent_pipeline().resume(
-            req.session_id,
+        result = get_agent_pipeline().resume(
+            internal_session_id(req.session_id),
             req.interaction_id,
             req.choice_id,
             req.text,
             choice_ids=req.choice_ids,
-        ))
+        )
+        return _mask_frontend_value(_include_support_draft(result))
     except InteractionError as error:
         headers = None
         if getattr(error, "trace_id", None):
@@ -755,6 +848,7 @@ def agent_resume(req: ResumeRequest):
 
 async def _emit_graph_sse_events(step_stream, session_id: str, stream_started: float, error_label: str, default_error_msg: str):
     final_response_text = ""
+    has_final_output = False
     audit_status_used = "PASS"
     citations = []
     sources = []
@@ -768,7 +862,7 @@ async def _emit_graph_sse_events(step_stream, session_id: str, stream_started: f
             for node_name, node_state in step_event.items():
                 if node_name == "awaiting_input":
                     event = {"event_type": "awaiting_input", **node_state}
-                    yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
+                    yield _encode_sse_event(event)
                     return
                 if "audit_status" in node_state:
                     audit_status_used = str(node_state["audit_status"])
@@ -780,6 +874,7 @@ async def _emit_graph_sse_events(step_stream, session_id: str, stream_started: f
                 if action:
                     node_description = f"{action['kind']} · {action['name']} · {action['status']}"
                 if node_name == "output_guardrail":
+                    has_final_output = True
                     final_response_text = node_state["final_answer"]
                     citations = node_state["citations"]
                     sources = node_state["sources"]
@@ -814,19 +909,20 @@ async def _emit_graph_sse_events(step_stream, session_id: str, stream_started: f
                     step_payload["dag_node"] = node_state["dag_node"]
                 if "dag_telemetry" in node_state:
                     step_payload["dag_telemetry"] = node_state["dag_telemetry"]
-                data_str = json.dumps(_mask_frontend_value(step_payload), ensure_ascii=False)
-                yield f"data: {data_str}\n\n"
+                yield _encode_sse_event(step_payload)
                 await asyncio.sleep(_STREAM_STEP_DELAY)
 
-        words = []
-        if final_response_text:
-            words = final_response_text.split(" ")
-        chunk_size = 3
-        for idx in range(0, len(words), chunk_size):
-            piece = " ".join(words[idx:idx + chunk_size]) + " "
+        if not has_final_output:
+            raise RuntimeError("Agent stream ended before its final output")
+
+        # Redact the complete answer before splitting so secrets that span chunks
+        # cannot reach the browser. Keep the original Markdown whitespace.
+        answer = _mask_frontend_value(final_response_text)
+        chunk_size = 256
+        for idx in range(0, len(answer), chunk_size):
             token_payload = {
                 "event_type": "token",
-                "content": piece
+                "content": answer[idx:idx + chunk_size]
             }
             token_str = json.dumps(token_payload, ensure_ascii=False)
             yield f"data: {token_str}\n\n"
@@ -852,8 +948,7 @@ async def _emit_graph_sse_events(step_stream, session_id: str, stream_started: f
             "full_answer": final_response_text,
             **final_metadata
         }
-        done_str = json.dumps(_mask_frontend_value(done_payload), ensure_ascii=False)
-        yield f"data: {done_str}\n\n"
+        yield _encode_sse_event(_include_support_draft(done_payload))
 
     except InteractionError as err:
         error_payload = {
@@ -863,7 +958,7 @@ async def _emit_graph_sse_events(step_stream, session_id: str, stream_started: f
         }
         if getattr(err, "trace_id", None):
             error_payload["trace_id"] = err.trace_id
-        yield f"data: {json.dumps(error_payload, ensure_ascii=False)}\n\n"
+        yield _encode_sse_event(error_payload)
     except Exception as err:
         print(f"[{error_label}] {type(err).__name__}")
         error_payload = {
@@ -872,8 +967,41 @@ async def _emit_graph_sse_events(step_stream, session_id: str, stream_started: f
         }
         if getattr(err, "trace_id", None):
             error_payload["trace_id"] = err.trace_id
-        err_str = json.dumps(error_payload, ensure_ascii=False)
-        yield f"data: {err_str}\n\n"
+        yield _encode_sse_event(error_payload)
+    finally:
+        await step_stream.aclose()
+
+
+def _encode_sse_event(payload: dict) -> str:
+    return f"data: {json.dumps(_mask_frontend_value(payload), ensure_ascii=False)}\n\n"
+
+
+def _agent_sse_response(events) -> StreamingResponse:
+    async def with_keepalive():
+        async with aclosing(events):
+            while True:
+                pending = asyncio.create_task(anext(events))
+                try:
+                    while not pending.done():
+                        ready, _ = await asyncio.wait(
+                            (pending,), timeout=_STREAM_KEEPALIVE_SECONDS
+                        )
+                        if not ready:
+                            yield ": keep-alive\n\n"
+                    chunk = pending.result()
+                except StopAsyncIteration:
+                    return
+                finally:
+                    if not pending.done():
+                        pending.cancel()
+                    await asyncio.gather(pending, return_exceptions=True)
+                yield chunk
+
+    return StreamingResponse(
+        with_keepalive(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"},
+    )
 
 
 @app.post("/api/agent/resume/stream")
@@ -883,29 +1011,24 @@ async def stream_agent_resume(req: ResumeRequest):
         stream_started = time.perf_counter()
         agent = get_agent_pipeline()
         step_stream = agent.astream_resume(
-            req.session_id,
+            internal_session_id(req.session_id),
             req.interaction_id,
             req.choice_id,
             req.text,
             choice_ids=req.choice_ids,
         )
-        async for chunk in _emit_graph_sse_events(
+        events = _emit_graph_sse_events(
             step_stream,
-            req.session_id,
+            internal_session_id(req.session_id),
             stream_started,
             "Deep agent resume stream",
             _API_MESSAGES["resume_internal_error"],
-        ):
-            yield chunk
+        )
+        async with aclosing(events):
+            async for chunk in events:
+                yield chunk
 
-    return StreamingResponse(
-        event_generator(),
-        media_type="text/event-stream",
-        headers={
-            "Cache-Control": "no-cache",
-            "Connection": "keep-alive"
-        }
-    )
+    return _agent_sse_response(event_generator())
 
 
 @app.post("/api/agent/stream")
@@ -914,11 +1037,13 @@ async def stream_agent_chat(req: ChatRequest):
     Server-Sent Events (SSE) streaming endpoint for real-time node progress and token streaming.
     """
     query_text = req.message.strip()
-    decoded_items = _validate_and_decode_attachments(req.attachments)
+    decoded_items = []
+    if req.attachments:
+        decoded_items = await asyncio.to_thread(_validate_and_decode_attachments, req.attachments)
     if query_text == "" and not decoded_items:
         raise HTTPException(status_code=400, detail=_API_MESSAGES["empty_query_error"])
 
-    session_id = req.session_id or uuid4().hex
+    session_id = internal_session_id(req.session_id or uuid4().hex)
 
     style = _resolve_chat_style(req)
 
@@ -947,7 +1072,7 @@ async def stream_agent_chat(req: ChatRequest):
                         "output_summary": {},
                     },
                 }
-                yield f"data: {json.dumps(vision_start_payload, ensure_ascii=False)}\n\n"
+                yield _encode_sse_event(vision_start_payload)
                 await asyncio.sleep(_STREAM_STEP_DELAY)
                 final_query, vision_analyses = await asyncio.to_thread(
                     _prepare_query_with_attachments,
@@ -991,7 +1116,7 @@ async def stream_agent_chat(req: ChatRequest):
                         "output_summary": {"extracted_images": len(vision_analyses)},
                     },
                 }
-                yield f"data: {json.dumps(vision_done_payload, ensure_ascii=False)}\n\n"
+                yield _encode_sse_event(vision_done_payload)
                 await asyncio.sleep(_STREAM_STEP_DELAY)
 
             step_stream = agent.astream_chat(
@@ -1002,14 +1127,16 @@ async def stream_agent_chat(req: ChatRequest):
                 format_type=style["format_style"],
                 custom_persona=style["custom_persona"]
             )
-            async for chunk in _emit_graph_sse_events(
+            events = _emit_graph_sse_events(
                 step_stream,
                 session_id,
                 stream_started,
                 "Deep agent stream",
                 _API_MESSAGES["chat_internal_error"],
-            ):
-                yield chunk
+            )
+            async with aclosing(events):
+                async for chunk in events:
+                    yield chunk
         except Exception as err:
             print(f"[Deep agent stream] {type(err).__name__}")
             error_payload = {
@@ -1018,16 +1145,9 @@ async def stream_agent_chat(req: ChatRequest):
             }
             if getattr(err, "trace_id", None):
                 error_payload["trace_id"] = err.trace_id
-            yield f"data: {json.dumps(error_payload, ensure_ascii=False)}\n\n"
+            yield _encode_sse_event(error_payload)
 
-    return StreamingResponse(
-        event_generator(),
-        media_type="text/event-stream",
-        headers={
-            "Cache-Control": "no-cache",
-            "Connection": "keep-alive"
-        }
-    )
+    return _agent_sse_response(event_generator())
 
 
 # -----------------------------------------------------------------------------
@@ -1099,6 +1219,8 @@ def list_debug_traces(
     if clean_scope not in ("session", "all"):
         raise HTTPException(status_code=400, detail="Invalid scope; expected 'session' or 'all'")
     bounded_limit = max(1, min(int(limit), 200))
+    if session_id:
+        session_id = internal_session_id(_validate_session_id_param(session_id))
 
     tracer_obj = _get_active_tracer()
     sys_cfg = _build_debug_system_config(tracer_obj)
@@ -1145,6 +1267,8 @@ def clear_debug_traces(session_id: str | None = None, scope: str = "session"):
         raise HTTPException(status_code=400, detail="Invalid scope; expected 'session' or 'all'")
     tracer_obj = _get_active_tracer()
     cleared = 0
+    if session_id:
+        session_id = internal_session_id(_validate_session_id_param(session_id))
     if tracer_obj is not None and hasattr(tracer_obj, "clear_debug_traces"):
         cleared = int(tracer_obj.clear_debug_traces(session_id=session_id, scope=clean_scope))
     return {"cleared": cleared}
@@ -1154,24 +1278,30 @@ def clear_debug_traces(session_id: str | None = None, scope: str = "session"):
 # 4B. MULTI-SESSION HISTORY MANAGEMENT (SYNCED WITH SQLITE CHECKPOINTER)
 # -----------------------------------------------------------------------------
 def _validate_session_id_param(session_id: str) -> str:
-    if not isinstance(session_id, str) or "\x00" in session_id:
+    try:
+        return _clean_session_id(session_id)
+    except ValueError:
         raise HTTPException(status_code=400, detail="Invalid session_id")
-    clean = session_id.strip()
-    if not clean or len(clean) > 128:
-        raise HTTPException(status_code=400, detail="Invalid session_id")
-    if "/" in clean or "\\" in clean or ".." in clean:
-        raise HTTPException(status_code=400, detail="Invalid session_id")
-    return clean
+
+
+app.include_router(build_operations_router(
+    lambda: get_agent_pipeline(), lambda: rag_pipeline.vector_store, _validate_session_id_param,
+))
 
 
 @app.get("/api/sessions")
 def list_chat_sessions(q: str = "", limit: int = 100):
     """List persisted chat sessions from SQLite checkpointer/session_meta."""
     bounded_limit = max(1, min(int(limit), 500))
-    return get_agent_pipeline().list_sessions(
-        search_query=q,
-        limit=bounded_limit,
-    )
+    account = current_account.get()
+    options = {}
+    if account is not None:
+        options["session_prefix"] = account.session_prefix
+    result = get_agent_pipeline().list_sessions(search_query=q, limit=bounded_limit, **options)
+    if account is not None:
+        for session in result["sessions"]:
+            session["session_id"] = public_session_id(session["session_id"])
+    return result
 
 
 @app.post("/api/sessions")
@@ -1180,16 +1310,22 @@ def create_chat_session(req: SessionCreateRequest):
     clean_id = None
     if req.session_id is not None and req.session_id.strip():
         clean_id = _validate_session_id_param(req.session_id)
-    return get_agent_pipeline().create_session(session_id=clean_id, title=req.title)
+    if current_account.get() is not None:
+        clean_id = internal_session_id(clean_id or uuid4().hex)
+    result = get_agent_pipeline().create_session(session_id=clean_id, title=req.title)
+    result["session_id"] = public_session_id(result["session_id"])
+    return result
 
 
 @app.get("/api/sessions/{session_id}")
 def get_chat_session_detail(session_id: str):
     """Restore full conversation history, citations, images, and DAG telemetry for a session."""
     clean_id = _validate_session_id_param(session_id)
-    detail = get_agent_pipeline().get_session_detail(clean_id)
+    detail = get_agent_pipeline().get_session_detail(internal_session_id(clean_id))
     if detail is None:
         raise HTTPException(status_code=404, detail="Session not found")
+    if current_account.get() is not None:
+        return _mask_frontend_value(detail)
     return detail
 
 
@@ -1200,11 +1336,13 @@ def update_chat_session(session_id: str, req: SessionUpdateRequest):
     if req.title is None:
         raise HTTPException(status_code=400, detail="Nothing to update")
     updated = get_agent_pipeline().update_session_meta(
-        clean_id,
+        internal_session_id(clean_id),
         title=req.title,
     )
     if updated is None:
         raise HTTPException(status_code=404, detail="Session not found")
+    if current_account.get() is not None:
+        return _mask_frontend_value(updated)
     return updated
 
 
@@ -1212,7 +1350,7 @@ def update_chat_session(session_id: str, req: SessionUpdateRequest):
 def delete_chat_session(session_id: str):
     """Delete a chat session and its checkpoints/turns from SQLite."""
     clean_id = _validate_session_id_param(session_id)
-    deleted = get_agent_pipeline().delete_session(clean_id)
+    deleted = get_agent_pipeline().delete_session(internal_session_id(clean_id))
     return {"deleted": bool(deleted), "session_id": clean_id}
 
 
@@ -1296,7 +1434,9 @@ def get_node_file_content(node_name: str, io_type: str, file_name: str):
         )
 
 
-_SHARED_ASSETS_DIR = (ROOT_DIR / "agent_banking" / "chunking" / "output" / "assets").resolve()
+_SHARED_ASSETS_DIR = app_settings.path(
+    app_settings.env("ABANK_ASSET_ROOT").strip() or "agent_banking/chunking/output/assets"
+).resolve()
 _PUBLICATION_KNOWLEDGE_DIR = app_settings.path(_PATHS_CFG["chunking_output_relpath"]).resolve()
 _ASSET_INDEX_CACHE = {}
 _HEX_CHARS = "0123456789abcdef"
@@ -1371,6 +1511,12 @@ def get_visual_asset(asset_id: str):
 
 def _allowed_pdf_dirs() -> list:
     """Return deduplicated resolved directories permitted for PDF preview."""
+    override = app_settings.env("ABANK_DOCUMENT_ROOT").strip()
+    if override:
+        folder = app_settings.path(override).resolve()
+        if folder.is_dir():
+            return [folder]
+        return []
     raw_dirs = [
         app_settings.path(_PATHS_CFG["chunking_input_relpath"]),
         app_settings.path(_PATHS_CFG["retrieval_dataset_relpath"]),
@@ -1679,8 +1825,8 @@ def search_source_pdf(source: str, q: str = "", version: str = ""):
 if __name__ == "__main__":
     host = str(_API_CFG["host"])
     access_token = app_settings.secret("ABANK_KNOWLEDGE_ACCESS_TOKEN").get_secret_value()
-    if host not in {"127.0.0.1", "localhost", "::1"} and not access_token:
-        raise RuntimeError("Set a knowledge access token before starting a shared API")
+    if host not in {"127.0.0.1", "localhost", "::1"} and not (access_token or app_settings.env("ABANK_ACCOUNTS_FILE").strip()):
+        raise RuntimeError("Configure workspace accounts or an access token before starting a shared API")
     port = int(_API_CFG["port"])
     print("=" * 70)
     print(_STARTUP_BANNER["title"])

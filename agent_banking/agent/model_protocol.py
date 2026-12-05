@@ -1,7 +1,6 @@
 """Structured model calls used by planning, delegation, memory and review."""
 
 import json
-import math
 import time
 
 from jsonschema import Draft202012Validator
@@ -9,6 +8,7 @@ from jsonschema import Draft202012Validator
 from agent_banking.config.settings import settings
 from agent_banking.core.chat import CHAT_TRACE_METADATA
 from agent_banking.core.cloud_rate_limit import retry_delay
+from agent_banking.core.llm_rag_cache import decode_json_response
 from agent_banking.core.fallback import ModelFallbackError, is_temporary_error
 from agent_banking.core.model_routing import apply_chat_options, ordered_candidates, request_metadata, usage_metadata
 from agent_banking.tracing.tracer import trace_span
@@ -134,16 +134,13 @@ def _coerce_line_int(value):
             if low.startswith(prefix):
                 s = s[len(prefix):].strip()
                 break
-        if len(s) >= 2 and s[0] in ("d", "D", "l", "L") and s[1].isdigit():
+        if len(s) >= 2 and s[0] in ("d", "D", "l", "L") and s[1].isdecimal():
             s = s[1:]
-        digits = ""
-        for ch in s:
-            if ch.isdigit():
-                digits += ch
-            else:
-                break
-        if digits:
-            return int(digits)
+        end = 0
+        while end < len(s) and s[end].isdecimal():
+            end += 1
+        if 1 <= end <= 10 and (end == len(s) or not s[end].isdigit()):
+            return int(s[:end])
     return None
 
 
@@ -448,92 +445,28 @@ def _non_retryable(error: Exception) -> Exception:
 
 
 def _parse(text: str) -> dict:
-    text = text.strip()
-    while "</think>" in text:
-        text = text.split("</think>", 1)[1].strip()
-    if text.startswith("<think>"):
-        raise ValueError("Structured response was truncated inside think tags")
-
-    def reject_constant(value):
-        raise ValueError("Non-finite JSON number")
-
-    def finite_float(value):
-        number = float(value)
-        if not math.isfinite(number):
-            reject_constant(value)
-        return number
-
-    def distinct_keys(pairs):
-        result = {}
-        for key, value in pairs:
-            if key in result:
-                raise ValueError("Repeated JSON key")
-            result[key] = value
-        return result
-
-    cleaned = text
-    fence = chr(96) * 3
-    if fence in cleaned:
-        open_pos = cleaned.find(fence)
-        rest = cleaned[open_pos + 3:]
-        if rest.startswith("json"):
-            rest = rest[4:]
-        if rest.startswith("\n"):
-            rest = rest[1:]
-        close_pos = rest.rfind(fence)
-        if close_pos != -1:
-            rest = rest[:close_pos].strip()
-        cleaned = rest
-
-    candidates = [cleaned, text]
-    first_brace = text.find("{")
-    last_brace = text.rfind("}")
-    if first_brace != -1:
-        if last_brace != -1:
-            if last_brace > first_brace:
-                candidates.append(text[first_brace : last_brace + 1])
-
-    last_error = None
-    non_empty = []
-    for cand in candidates:
-        cand = cand.strip()
-        if cand:
-            non_empty.append(cand)
-
-    def _try_load(cand_str: str) -> dict:
-        result = json.loads(
-            cand_str,
-            strict=False,
-            parse_constant=reject_constant,
-            parse_float=finite_float,
-            object_pairs_hook=distinct_keys
-        )
+    def load(candidate):
+        result = decode_json_response(candidate)
         if not isinstance(result, dict):
             raise ValueError("Expected a JSON object")
         if result.get("kind") == "final":
-            ans_text = str(result.get("answer") or "").strip()
-            if not ans_text or not any(ch.isalnum() for ch in ans_text):
+            answer = result.get("answer")
+            if not isinstance(answer, str) or not any(ch.isalnum() for ch in answer):
                 raise ValueError("Final answer must contain readable text")
         return result
 
-    for cand in non_empty:
-        try:
-            return _try_load(cand)
-        except (json.JSONDecodeError, ValueError) as err:
-            last_error = err
-
-    for cand in non_empty:
-        repaired = _repair_minor_json(cand)
-        if repaired == cand:
-            continue
-        try:
-            return _try_load(repaired)
-        except (json.JSONDecodeError, ValueError):
-            pass
-
-    if last_error is not None:
-        raise _non_retryable(last_error)
-    raise _non_retryable(ValueError("No valid JSON content found"))
+    try:
+        return load(text)
+    except ValueError as error:
+        if not isinstance(text, str):
+            raise _non_retryable(error)
+        repaired = _repair_minor_json(text)
+        if repaired != text:
+            try:
+                return load(repaired)
+            except ValueError:
+                pass
+        raise _non_retryable(error)
 
 
 class StructuredModel:

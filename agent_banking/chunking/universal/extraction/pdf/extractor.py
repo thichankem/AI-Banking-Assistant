@@ -5,6 +5,7 @@ import math
 from pathlib import Path
 
 from agent_banking.config.settings import settings
+from agent_banking.core.search_text import leading_step_number
 from .layout import has_meaningful_layout
 from .page_review import CloudOCRUnavailable, PdfVisualReviewer
 
@@ -52,7 +53,6 @@ class PdfExtractor:
 
     def extract(self, source, source_name):
         import pymupdf
-        from ...models.text_client import ordered_parallel
 
         data = source
         if not isinstance(data, (bytes, bytearray)):
@@ -71,21 +71,9 @@ class PdfExtractor:
             ir["extraction_method"] = "pdf_cloud_ocr"
             ir["visual_policy"] = "pdf_cloud_ocr"
             page_count = len(document)
-            rendered = []
-            for page_index, page in enumerate(document):
-                rendered.append(self._render_page(ir, page, page_index))
-
-            def process_rendered(item):
-                page_index, pixels, width, height, sha, rotation = item
-                return self._read_rendered_page(pixels, width, height, sha, page_index, rotation)
-
-            if self.workers > 1 and len(rendered) > 1:
-                outcomes = ordered_parallel(process_rendered, rendered, min(self.workers, len(rendered)))
-            else:
-                outcomes = [process_rendered(item) for item in rendered]
 
             failed_pages = []
-            for outcome in outcomes:
+            for outcome in self._page_outcomes(ir, document):
                 page_index, sha, rotation, layout, error = outcome
                 if error is not None:
                     error.pdf_page_number = page_index + 1
@@ -134,6 +122,21 @@ class PdfExtractor:
                 "tables": sum(block["type"] == "table" for block in ir["blocks"]),
             }
         return ir
+
+    def _page_outcomes(self, ir, document):
+        from ...models.text_client import ordered_parallel
+
+        def process_rendered(item):
+            page_index, pixels, width, height, sha, rotation = item
+            return self._read_rendered_page(pixels, width, height, sha, page_index, rotation)
+
+        # Rendering uses one PyMuPDF document on this thread. Keep only one
+        # batch of page images in memory while the cloud requests run.
+        for start in range(0, len(document), self.workers):
+            stop = min(start + self.workers, len(document))
+            rendered = [self._render_page(ir, document[index], index) for index in range(start, stop)]
+            yield from ordered_parallel(process_rendered, rendered, len(rendered))
+            del rendered
 
     def _render_page(self, ir, page, page_index):
         import pymupdf
@@ -214,37 +217,22 @@ class PdfExtractor:
                                 "block_id": block["id"], "text": text, **location})
 
 
-def _strip_page_digits(text):
-    tokens = []
-    for raw in " ".join(str(text).split()).casefold().split():
-        cleaned = raw.strip(".,:;()[]|/-–—")
-        if not cleaned:
-            continue
-        if cleaned in ("trang", "page"):
-            tokens.append("#page")
-        elif all(ch.isdecimal() or ch in "/-" for ch in cleaned):
-            tokens.append("#num")
-        else:
-            tokens.append(cleaned)
-    return " ".join(tokens)
-
-
-def _is_explicit_page_label(text, page_index, page_count):
+def _is_explicit_page_label(text, page_index, page_count, *, allow_bare=True):
     clean = " ".join(str(text).split()).casefold().strip("-–—|()[] ")
     if not clean or len(clean) > _FURN_CFG["max_page_label_len"]:
         return False
     for prefix in _FURNITURE_PREFIXES:
         if clean.startswith(prefix):
-            rest = clean[len(prefix):].strip()
-            parts = [part.strip() for part in rest.split("/") if part.strip()]
-            if parts and len(parts) <= 2 and all(part.isdecimal() for part in parts):
-                if int(parts[0]) in (page_index, page_index + 1) or (len(parts) == 2 and int(parts[1]) == page_count):
-                    return True
-    if "/" in clean:
+            parts = [part.strip() for part in clean[len(prefix):].split("/")]
+            if len(parts) not in (1, 2) or not all(part.isdecimal() for part in parts):
+                return False
+            if int(parts[0]) not in (page_index, page_index + 1):
+                return False
+            return len(parts) == 1 or int(parts[1]) >= int(parts[0])
+    if allow_bare and "/" in clean:
         parts = [part.strip() for part in clean.split("/")]
-        if len(parts) == 2 and all(part.isdecimal() for part in parts):
-            if int(parts[1]) == page_count and 1 <= int(parts[0]) <= page_count:
-                return True
+        return (len(parts) == 2 and all(part.isdecimal() for part in parts)
+                and int(parts[0]) == page_index + 1 and int(parts[1]) == page_count)
     return False
 
 
@@ -284,7 +272,7 @@ def _mark_pdf_furniture(ir, page_count):
                 at_bottom = pos >= max(0, total - bottom_offset)
             if not (at_top or at_bottom):
                 continue
-            if _is_explicit_page_label(text, page_index, page_count):
+            if _is_explicit_page_label(text, page_index, page_count, allow_bare=at_bottom):
                 prov["region"] = "furniture:page_number"
                 block.pop("level", None)
                 block["type"] = "paragraph"
@@ -293,8 +281,8 @@ def _mark_pdf_furniture(ir, page_count):
                 band = "top"
                 if at_bottom and not at_top:
                     band = "bottom"
-                sig = (band, _strip_page_digits(text))
-                if sig[1] and not sig[1].startswith(_NON_FURNITURE_PREFIXES):
+                sig = (band, " ".join(text.casefold().split()))
+                if not sig[1].startswith(_NON_FURNITURE_PREFIXES) and leading_step_number(text) is None:
                     candidates.append((block, page_index, sig))
                     signature_pages.setdefault(sig, set()).add(page_index)
     min_repeat = max(min_repeat_pages, int(page_count * _FURN_CFG["min_repeat_ratio"] + _FURN_CFG["repeat_round_up"]))

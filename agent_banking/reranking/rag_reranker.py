@@ -1077,16 +1077,20 @@ class BankingReranker:
                 }
                 data = json.dumps(payload).encode("utf-8")
                 resp_data = _post_rerank_json(candidate.url, data, headers, candidate.timeout)
+                if not isinstance(resp_data, dict):
+                    raise ValueError("Invalid reranker response")
                 sub_results = resp_data.get("results", [])
                 if not isinstance(sub_results, list) or not sub_results:
                     raise ValueError("Empty reranker response")
                 seen_sub = set()
                 for result in sub_results:
+                    if not isinstance(result, dict):
+                        raise ValueError("Invalid reranker result")
                     index = result.get("index")
                     score = result.get("relevance_score")
                     if type(index) is not int or index in seen_sub or not 0 <= index < len(batch_docs):
                         raise ValueError("Invalid reranker index")
-                    if not isinstance(score, (int, float)) or not math.isfinite(score):
+                    if type(score) not in (int, float) or not math.isfinite(score):
                         raise ValueError("Invalid reranker score")
                     seen_sub.add(index)
                     orig_idx = batch_orig_indices[index]

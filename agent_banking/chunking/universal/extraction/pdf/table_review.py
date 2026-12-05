@@ -31,19 +31,25 @@ def numeric_signature(text):
     return numbers
 
 
-def repair_tables(layout, pixels, reviewer, asset_dir, use_decision):
+def repair_tables(layout, pixels, reviewer, asset_dir, use_decision, *, attempt_budget):
     """Text-model schema repair grounded in raw VLM cells, then pixel audit.
 
     This is model interpretation of table structure, never padding ragged
     rows, dropping cells or manufacturing values with formatting heuristics.
     """
     from ...models.text_client import cloud_json
+    from ...models.vision_client import CloudVisionClient
     from agent_banking.core.models import model_primary
     for element in layout.get("elements", []):
         if element.get("type") != "table":
             continue
         if element.get("table_html") is not None:
-            element["table_data"] = table_from_html(element["table_html"], element.get("header_row_count"))
+            try:
+                element["table_data"] = table_from_html(element["table_html"], element.get("header_row_count"))
+            except (ValueError, TypeError, KeyError):
+                # The page OCR retry can correct malformed HTML from pixels.
+                # A schema repair needs a structured observation to ground it.
+                continue
         original = element.get("table_data")
         try:
             validate_table(original, require_complete=True)
@@ -52,16 +58,28 @@ def repair_tables(layout, pixels, reviewer, asset_dir, use_decision):
             pass
         endpoint = model_primary("chunking.text")
         labels = []
+
         def collect(value):
             if isinstance(value, str):
                 labels.append(value)
             elif isinstance(value, list):
                 for item in value:
                     collect(item)
-            elif isinstance(value, dict):
-                for item in value.values():
-                    collect(item)
-        collect(original)
+
+        if isinstance(original, dict):
+            collect(original.get("header_grid"))
+            collect(original.get("rows"))
+            if not original.get("header_grid"):
+                collect(original.get("headers"))
+            cells = original.get("cells")
+            if isinstance(cells, list):
+                for cell in cells:
+                    if isinstance(cell, dict):
+                        collect(cell.get("text"))
+        else:
+            collect(original)
+        if not any(value.strip() for value in labels):
+            continue
         system = TABLE_REPAIR_SYSTEM_PROMPT
         messages = [{"role": "system", "content": system},
                     {"role": "user", "content": json.dumps({"raw_table": original}, ensure_ascii=False)}]
@@ -70,10 +88,12 @@ def repair_tables(layout, pixels, reviewer, asset_dir, use_decision):
         repair_max_tokens = _PDF_CFG["table_repair_max_tokens"]
         enable_thinking = _PDF_CFG["table_repair_enable_thinking"]
         for repair_attempt in range(repair_attempts):
+            if attempt_budget.remaining < 2:
+                return
             value = cloud_json(endpoint.url.rstrip("/") + "/chat/completions", endpoint.api_key,
                 {"model": endpoint.model, "messages": messages,
                  "temperature": repair_temp, "chat_template_kwargs": {"enable_thinking": enable_thinking},
-                 "max_tokens": repair_max_tokens})
+                 "max_tokens": repair_max_tokens}, retries=0, attempt_budget=attempt_budget)
             repaired = value.get("table_data")
             try:
                 validate_table(repaired, require_complete=True)
@@ -97,10 +117,12 @@ def repair_tables(layout, pixels, reviewer, asset_dir, use_decision):
         combined = compact("\n".join(strings))
         if any(compact(source) and compact(source) not in combined for source in labels):
             raise ValueError("Table repair dropped a source label or value")
-        audit = reviewer.analyze_page_layout(
-            pixels,
-            render_prompt(TABLE_PIXEL_AUDIT_PROMPT, proposed_table=json.dumps(repaired, ensure_ascii=False)),
-        )
+        prompt = render_prompt(TABLE_PIXEL_AUDIT_PROMPT, proposed_table=json.dumps(repaired, ensure_ascii=False))
+        if isinstance(reviewer, CloudVisionClient):
+            audit = reviewer.analyze_page_layout(pixels, prompt, attempt_budget=attempt_budget, single_request=True)
+        else:
+            attempt_budget.consume()
+            audit = reviewer.analyze_page_layout(pixels, prompt)
         adjudication = None
         if isinstance(audit, dict):
             review = audit.get("review")
@@ -108,8 +130,8 @@ def repair_tables(layout, pixels, reviewer, asset_dir, use_decision):
             review = None
         if not isinstance(review, dict):
             raise ValueError("Table pixel review must return a review object")
-        if audit.get("uncertainties") == [] and review.get("verdict") == "unresolved":
-            adjudication = _adjudicate_table_cells(repaired, audit, use_decision)
+        if attempt_budget.remaining and audit.get("uncertainties") == [] and review.get("verdict") == "unresolved":
+            adjudication = _adjudicate_table_cells(repaired, audit, use_decision, attempt_budget)
         accepted = audit.get("uncertainties") == [] and (
             review.get("verdict") == "accepted" or adjudication is not None)
         if not accepted:
@@ -124,7 +146,7 @@ def repair_tables(layout, pixels, reviewer, asset_dir, use_decision):
             "raw_table_sha256": hashlib.sha256(json.dumps(original, sort_keys=True).encode()).hexdigest()}
 
 
-def _adjudicate_table_cells(proposed, audit, use_decision):
+def _adjudicate_table_cells(proposed, audit, use_decision, attempt_budget):
     """Resolve an inconclusive verdict only with complete matching cell OCR.
 
     A classifier never waives missing, contradictory or uncertain visual
@@ -156,7 +178,8 @@ def _adjudicate_table_cells(proposed, audit, use_decision):
     questions = deepcopy(TABLE_ADJUDICATION_QUESTION)
     result = cloud_json(endpoint.url.rstrip("/") + "/systemone", endpoint.api_key,
         {"model": endpoint.model, "state": {"proposed": proposed, "independent_visual_cells": observations,
-         "initial_verdict": audit["review"], "all_cells_exact": True}, "questions": questions}, model_module="chunking.decision")
+         "initial_verdict": audit["review"], "all_cells_exact": True}, "questions": questions},
+        model_module="chunking.decision", attempt_budget=attempt_budget)
     validate_decisions(result, questions)
     if result["answers"]["table"]["choice"] == "ACCEPT":
         return {"model": endpoint.model, "decision": result, "basis": "complete_exact_independent_cell_witnesses"}

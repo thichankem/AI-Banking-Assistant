@@ -2,9 +2,10 @@
 
 from collections import namedtuple
 from dataclasses import dataclass
-from datetime import datetime, timedelta
-from decimal import Decimal, InvalidOperation
+from datetime import date, datetime, time, timedelta
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP, localcontext
 from functools import lru_cache
+import operator
 from pathlib import PurePosixPath
 import posixpath
 import unicodedata
@@ -17,6 +18,8 @@ from lxml import etree
 _MAX_PACKAGE_BYTES = 512 * 1024 * 1024
 _MAX_COLUMN = 16384
 _MAX_ROW = 1048576
+_SHEET_NAMESPACES = ("http://schemas.openxmlformats.org/spreadsheetml/2006/main",
+                     "http://purl.oclc.org/ooxml/spreadsheetml/main")
 _BUILTIN_FORMATS = {
     0: "General", 1: "0", 2: "0.00", 3: "#,##0", 4: "#,##0.00",
     5: "$#,##0", 6: "$#,##0", 7: "$#,##0.00", 8: "$#,##0.00",
@@ -64,13 +67,52 @@ def attribute(node, name):
 def text_runs(node):
     if node is None:
         return ""
-    raw_text = "".join(part.text or "" for part in node.iter()
-                       if local_name(part) == "t" and local_name(part.getparent()) != "rPh")
-    return unicodedata.normalize("NFC", raw_text)
+    fragments = []
+    for part in node.iter():
+        if local_name(part) != "t" or local_name(part.getparent()) == "rPh":
+            continue
+        text = part.text or ""
+        if part.tag in {"{http://schemas.openxmlformats.org/spreadsheetml/2006/main}t",
+                        "{http://purl.oclc.org/ooxml/spreadsheetml/main}t"}:
+            text = _decode_excel_text(text)
+        fragments.append(text)
+    return unicodedata.normalize("NFC", "".join(fragments))
+
+
+def _decode_excel_text(text):
+    """Decode ST_Xstring escapes once, including escaped literal underscores."""
+    output = []
+    cursor = 0
+    hexadecimal = frozenset("0123456789abcdefABCDEF")
+    while cursor < len(text):
+        token = text[cursor:cursor + 7]
+        if (len(token) != 7 or not token.startswith("_x") or token[-1] != "_"
+                or any(char not in hexadecimal for char in token[2:6])):
+            output.append(text[cursor])
+            cursor += 1
+            continue
+        code = int(token[2:6], 16)
+        length = 7
+        if 0xD800 <= code <= 0xDBFF:
+            following = text[cursor + 7:cursor + 14]
+            if (len(following) == 7 and following.startswith("_x") and following[-1] == "_"
+                    and all(char in hexadecimal for char in following[2:6])
+                    and 0xDC00 <= int(following[2:6], 16) <= 0xDFFF):
+                code = 0x10000 + (code - 0xD800) * 1024 + int(following[2:6], 16) - 0xDC00
+                length = 14
+        if 0xD800 <= code <= 0xDFFF:
+            output.append(token)
+        else:
+            output.append(chr(code))
+        cursor += length
+    return "".join(output)
 
 
 def address(value):
-    label = str(value or "").upper().lstrip("$")
+    label = str(value or "")
+    if not label.isascii():
+        raise ValueError("Invalid Excel cell address")
+    label = label.upper().removeprefix("$")
     end = 0
     while end < len(label) and "A" <= label[end] <= "Z":
         end += 1
@@ -104,9 +146,11 @@ class CellRange(namedtuple("_CellRange", "top left bottom right")):
 
     @classmethod
     def parse(cls, value):
-        start, _, end = str(value or "").partition(":")
+        start, separator, end = str(value or "").partition(":")
         top, left = address(start)
-        bottom, right = address(end or start)
+        bottom, right = top, left
+        if separator:
+            bottom, right = address(end)
         if bottom < top or right < left:
             raise ValueError("Reversed Excel range")
         return cls(top, left, bottom, right)
@@ -180,11 +224,14 @@ class Package:
         tags = ("row", "mergeCell", "hyperlink", "drawing", "picture", "tablePart", "pivotTablePart",
                 "legacyDrawing", "legacyDrawingHF", "oleObject", "control")
         with self.archive.open(name) as stream:
-            parser = etree.iterparse(stream, events=("end",), tag=tuple("{*}" + tag for tag in tags),
+            qualified = tuple("{" + namespace + "}" + tag for namespace in _SHEET_NAMESPACES for tag in tags)
+            parser = etree.iterparse(stream, events=("end",), tag=qualified,
                                      resolve_entities=False, load_dtd=False, no_network=True)
             for _, node in parser:
                 if node.getroottree().docinfo.doctype:
                     raise InvalidWorkbook("XLSX XML contains a document type declaration")
+                if local_name(node) == "row" and local_name(node.getparent()) != "sheetData":
+                    continue
                 yield local_name(node), node
                 if local_name(node) == "row":
                     parent = node.getparent()
@@ -224,6 +271,41 @@ class Package:
         return self.archive.read(part)
 
 
+def row_cells(node, previous_row):
+    """Read a row's cell coordinates, including OpenXML's optional references."""
+    declared = node.get("r")
+    cells = list(children(node, "c"))
+    first_address = None
+    if cells:
+        first_address = cells[0].get("r")
+    if declared is not None:
+        digits = declared.strip().lstrip("0")
+        if not 1 <= len(digits) <= 7 or not digits.isascii() or not digits.isdecimal():
+            raise InvalidWorkbook("Invalid XLSX row number")
+        row = int(digits)
+    elif first_address:
+        row, _ = address(first_address)
+    else:
+        row = previous_row + 1
+    if row <= previous_row or row > _MAX_ROW:
+        raise InvalidWorkbook("XLSX contains repeated or unordered rows")
+    column = 0
+    coordinates = []
+    for cell in cells:
+        label = cell.get("r")
+        if label is not None:
+            cell_row, next_column = address(label)
+            if cell_row != row or next_column <= column:
+                raise InvalidWorkbook("XLSX cell coordinates disagree with their row or column order")
+            column = next_column
+        else:
+            column += 1
+            if column > _MAX_COLUMN:
+                raise InvalidWorkbook("Excel cell address is out of bounds")
+        coordinates.append(((row, column), cell))
+    return row, coordinates
+
+
 @lru_cache(maxsize=512)
 def currency_unit(value):
     text = value or ""
@@ -251,6 +333,67 @@ def currency_unit(value):
         if word in _CURRENCIES or word.upper() in _CURRENCIES:
             return _CURRENCIES.get(word) or _CURRENCIES[word.upper()]
     return next((_CURRENCIES[char] for char in text if char in _CURRENCY_SYMBOLS), "")
+
+
+@lru_cache(maxsize=256)
+def _format_sections(number_format):
+    sections = []
+    start = cursor = 0
+    closer = ""
+    while cursor < len(number_format):
+        char = number_format[cursor]
+        if closer:
+            if char == closer:
+                closer = ""
+        elif char in "\\_*":
+            cursor += 1
+        elif char == "[":
+            closer = "]"
+        elif char == '"':
+            closer = '"'
+        elif char == ";":
+            sections.append(number_format[start:cursor])
+            start = cursor + 1
+        cursor += 1
+    return tuple(sections + [number_format[start:]])
+
+
+_FORMAT_COMPARISONS = ((">=", operator.ge), ("<=", operator.le), ("<>", operator.ne),
+                       (">", operator.gt), ("<", operator.lt), ("=", operator.eq))
+
+
+@lru_cache(maxsize=256)
+def _format_condition(section):
+    tail = section
+    while tail.startswith("["):
+        condition, end, tail = tail[1:].partition("]")
+        if not end:
+            break
+        for sign, compare in _FORMAT_COMPARISONS:
+            if condition.startswith(sign):
+                try:
+                    threshold = Decimal(condition[len(sign):])
+                except InvalidOperation:
+                    return None
+                if threshold.is_finite():
+                    return compare, threshold
+                return None
+    return None
+
+
+def _number_section(number_format, number):
+    sections = _format_sections(number_format)[:3]
+    conditions = [_format_condition(section) for section in sections]
+    if any(conditions):
+        for section, condition in zip(sections, conditions):
+            if condition is None or condition[0](number, condition[1]):
+                return section
+        return ""
+    if len(sections) > 1 and number < 0:
+        return sections[1]
+    if len(sections) > 2 and not number:
+        return sections[2]
+    return sections[0]
 
 
 @lru_cache(maxsize=256)
@@ -282,8 +425,26 @@ def _number_pattern(number_format):
 
 def _decimal_text(value, places=None):
     if places is not None:
-        return format(value, f".{places}f")
+        with localcontext() as context:
+            context.rounding = ROUND_HALF_UP
+            return format(value, f".{places}f")
     return format(value, "f")
+
+
+def _percentage_text(number, pattern):
+    places = required = 0
+    for char in pattern.partition(".")[2]:
+        if char not in "0#?":
+            break
+        places += 1
+        if char == "0":
+            required = places
+    value = _decimal_text(number * 100, places)
+    whole, dot, fraction = value.partition(".")
+    fraction = fraction.rstrip("0").ljust(required, "0")
+    if fraction:
+        return whole + dot + fraction + "%"
+    return whole + "%"
 
 
 def _temporal(number, pattern, date1904, elapsed):
@@ -342,12 +503,20 @@ def parse_cell(node, shared, number_formats, date1904):
     elif cell_type == "e":
         cell = Cell(raw, "error")
     elif cell_type == "d":
-        kind = "date"
-        if "T" in raw:
-            kind = "datetime"
-        cell = Cell(raw, kind, raw)
+        try:
+            if "T" in raw:
+                value = datetime.fromisoformat(raw)
+                cell = Cell(value.isoformat(sep=" "), "datetime", value.isoformat())
+            elif ":" in raw:
+                value = time.fromisoformat(raw)
+                cell = Cell(value.isoformat(), "time", value.isoformat())
+            else:
+                value = date.fromisoformat(raw)
+                cell = Cell(value.isoformat(), "date", value.isoformat())
+        except ValueError:
+            cell = Cell(raw, "error")
     elif cell_type != "n":
-        norm_raw = unicodedata.normalize("NFC", raw)
+        norm_raw = unicodedata.normalize("NFC", _decode_excel_text(raw))
         cell = Cell(norm_raw, "text", norm_raw)
     else:
         try:
@@ -356,15 +525,11 @@ def parse_cell(node, shared, number_formats, date1904):
             return Cell(raw, "error", style=style, number_format=number_format)
         if not number.is_finite() or abs(number.adjusted()) > 350:
             return Cell(raw, "error", style=style, number_format=number_format)
-        cleaned, elapsed = _number_pattern(number_format)
-        currency = currency_unit(number_format)
+        active_format = _number_section(number_format, number)
+        cleaned, elapsed = _number_pattern(active_format)
+        currency = currency_unit(active_format)
         if "%" in cleaned:
-            places = 0
-            for char in cleaned.partition(".")[2]:
-                if char not in "0#":
-                    break
-                places += 1
-            cell = Cell(_decimal_text(number * 100, places) + "%", "percent", raw, "%")
+            cell = Cell(_percentage_text(number, cleaned), "percent", raw, "%")
         elif currency:
             cell = Cell(_decimal_text(number) + " " + currency, "currency", raw, currency)
         elif (time_value := _temporal(number, cleaned, date1904, elapsed)) is not None:

@@ -53,9 +53,14 @@ class _Cells(HTMLParser):
                 raise ValueError("Invalid serialized cell")
             while (self.row, self.column) in self.occupied:
                 self.column += 1
-            values = dict(attrs)
-            raw_rowspan = str(values.get("rowspan") or "1").strip()
-            raw_colspan = str(values.get("colspan") or "1").strip()
+            spans = {}
+            for name, value in attrs:
+                if name in ("rowspan", "colspan"):
+                    if name in spans or value is None:
+                        raise ValueError("Ambiguous serialized table span")
+                    spans[name] = value.strip()
+            raw_rowspan = spans.get("rowspan", "1")
+            raw_colspan = spans.get("colspan", "1")
             if not raw_rowspan.isdecimal() or not raw_colspan.isdecimal():
                 raise ValueError("Invalid non-integer span attribute")
             height, width = int(raw_rowspan), int(raw_colspan)
@@ -117,6 +122,9 @@ class _Cells(HTMLParser):
             if self.section != tag or self.in_row:
                 raise ValueError("Unexpected serialized table section ending")
             self.section = None
+        elif tag in _BLOCK_TAGS and self.cell is not None:
+            if self.cell["text"] and not self.cell["text"].endswith("\n"):
+                self.cell["text"] += "\n"
         elif tag not in _FORMAT_TAGS and tag not in _BLOCK_TAGS and tag not in _COL_TAGS and tag != "br":
             raise ValueError("Unexpected serialized tag ending")
 
@@ -139,8 +147,8 @@ def table_from_html(markup, header_rows):
     grid = [[""] * width for _ in range(height)]
     for cell in parser.cells:
         grid[cell["row"]][cell["column"]] = cell["text"]
-        if cell["row"] >= header_rows and (cell["row_span"] > 1 or cell["column_span"] > 1):
-            for r in range(cell["row"], cell["row"] + cell["row_span"]):
+        if cell["row_span"] > 1 or cell["column_span"] > 1:
+            for r in range(max(cell["row"], header_rows), cell["row"] + cell["row_span"]):
                 for c in range(cell["column"], cell["column"] + cell["column_span"]):
                     if not grid[r][c]:
                         grid[r][c] = cell["text"]
@@ -183,6 +191,8 @@ def validate_table(table, *, require_complete=False):
     if not isinstance(header_grid, list) or len(header_grid) != count or any(not isinstance(row, list) or len(row) != len(headers) or any(not isinstance(value, str) for value in row) for row in header_grid):
         raise ValueError("Invalid PDF header grid: expected " + str(count) + " rows of " + str(len(headers)) + " string cells; received " + repr(header_grid)[:_TABLE_ERROR_PREVIEW])
     grid = header_grid + rows
+    if len(headers) > _MAX_COLS or len(grid) > _MAX_ROWS:
+        raise ValueError("Structured PDF table exceeds grid limits")
     occupied = set()
     cells = table.get("cells", [])
     if not isinstance(cells, list):

@@ -145,8 +145,16 @@ class PdfVisualReviewer:
             if isinstance(cached, dict):
                 try:
                     evidence = cached["visual_review"]
-                    if not evidence.get("incomplete") and evidence.get("layout_sha256") == _layout_hash(cached):
+                    saved_hash = evidence.get("layout_sha256")
+                    if not evidence.get("incomplete") and saved_hash == _layout_hash(cached):
+                        for element in cached["elements"]:
+                            if element.get("type") == "table" and element.get("table_html") is not None:
+                                element["table_data"] = table_from_html(element["table_html"], element.get("header_row_count"))
                         _validate_layout(cached, pixels)
+                        layout_hash = _layout_hash(cached)
+                        if layout_hash != saved_hash:
+                            evidence["layout_sha256"] = layout_hash
+                            self.cache.put(cache_key, cached, width, height)
                         annotate_span(cache_hit=True)
                         return deepcopy(cached)
                 except (AttributeError, KeyError, TypeError, ValueError):
@@ -188,14 +196,16 @@ class PdfVisualReviewer:
                     else:
                         attempt_budget.consume()
                         raw = client.analyze_page_layout(pixels, prompt)
-                    if self.use_decision and self.asset_dir is not None and _needs_table_repair(raw):
+                    if (self.use_decision and self.asset_dir is not None
+                            and attempt_budget.remaining - reserved >= 2 and _needs_table_repair(raw)):
                         reviewer = backup or client
                         if reviewer is not None:
                             try:
                                 from pathlib import Path
                                 from .table_review import repair_tables
                                 candidate_raw = deepcopy(raw)
-                                repair_tables(candidate_raw, pixels, reviewer, Path(self.asset_dir), self.use_decision)
+                                repair_tables(candidate_raw, pixels, reviewer, Path(self.asset_dir), self.use_decision,
+                                              attempt_budget=attempt_budget)
                                 raw = candidate_raw
                             except Exception:
                                 pass

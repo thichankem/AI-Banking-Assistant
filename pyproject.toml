@@ -39,6 +39,17 @@ testpaths = [
     "agent_banking/chunking/tests",
     "agent_banking/evaluator/policy_retrieval_check.py",
     "agent_banking/evaluator/rag_regression_check.py",
+    "agent_banking/evaluator/runtime_check.py",
+    "agent_banking/evaluator/request_parsing_check.py",
+    "agent_banking/evaluator/financial_parsing_check.py",
+    "agent_banking/evaluator/document_parsing_check.py",
+    "agent_banking/evaluator/protocol_parsing_check.py",
+    "agent_banking/evaluator/session_concurrency_check.py",
+    "agent_banking/evaluator/batch_parsing_check.py",
+    "agent_banking/evaluator/reference_anchor_check.py",
+    "agent_banking/evaluator/vector_contract_check.py",
+    "agent_banking/evaluator/publication_cli_check.py",
+    "agent_banking/evaluator/workspace_features_check.py",
 ]
 python_files = ["test_*.py", "*_check.py"]
 norecursedirs = [

@@ -109,6 +109,12 @@ def plan_table(planner, block, parent_id, lead_in_blocks=None):
     header_count = table["header_row_count"]
     header_grid = table["grid"][:header_count]
     row_provenance = table.get("row_provenance", [])
+    canonical_header_sources = row_provenance[:header_count]
+    headers_by_source = {
+        occurrence["row_provenance"][0]["source_block_id"]: occurrence["row_provenance"]
+        for occurrence in table.get("header_occurrences", ())
+        if occurrence["row_provenance"]
+    }
     foreign_cells = {}
     projected_cells = {}
     if planner.search_language == "vi":
@@ -168,9 +174,11 @@ def plan_table(planner, block, parent_id, lead_in_blocks=None):
 
     def table_chunk(content, data, block_ids):
         source_rows = data.get("row_provenance", [])
-        header_sources = row_provenance[:header_count]
-        for occurrence in table.get("header_occurrences", []):
-            header_sources = [*header_sources, *occurrence["row_provenance"]]
+        header_sources = canonical_header_sources
+        if headers_by_source and source_rows:
+            sources = dict.fromkeys(row.get("source_block_id") for row in source_rows)
+            header_sources = [location for source in sources
+                              for location in headers_by_source.get(source, canonical_header_sources)]
         chunk = planner._prototype("table", content, parent_id, block_ids, table_data=data, retrieval=retrieval)
         if "excel" in data:
             chunk["business_metadata"]["excel_table_id"] = data["excel"]["id"]
@@ -237,6 +245,22 @@ def plan_table(planner, block, parent_id, lead_in_blocks=None):
             planner._bound_passage(chunk, preferred)
         else:
             planner._bound_passage(chunk)
+        if "excel" not in table:
+            search = chunk["business_metadata"]["retrieval"]
+            if search.get("role") == "child" and "passage_content" in search:
+                # Keep every searchable value and its column label available to
+                # the embedding windowing step, while the canonical row stays whole.
+                lines = []
+                if searchable_header:
+                    lines.extend(" | ".join(row) for row in projected_grid)
+                for row in filtered_rows:
+                    for label, value in zip(projected_headers, row, strict=True):
+                        if not has_visible_text(value):
+                            continue
+                        if label:
+                            value = label + ": " + value
+                        lines.append(value)
+                search["embedding_content"] = with_lead("\n".join(lines))
         return attach_lead_metadata(chunk)
 
     header_overflow = not fits(table_markdown(projected_headers, []))

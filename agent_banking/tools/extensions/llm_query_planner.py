@@ -12,10 +12,25 @@ COMPLIANCE WITH GEMINI.md:
 
 from agent_banking.config.settings import settings
 from agent_banking.core.llm_rag_cache import call_rag_llm_json, rag_llm_available
+from jsonschema import Draft202012Validator
 
 _QP_CFG = settings.get("tools.query_planner")
 _PLANNER_CACHE_NAMESPACE = str(_QP_CFG["cache_namespace"])
 _PLANNER_SYSTEM_PROMPT = settings.prompt("tools.query_planner_system")
+_PLAN_VALIDATOR = Draft202012Validator({
+    "type": "object",
+    "required": ["rewritten_query"],
+    "properties": {
+        "rewritten_query": {"type": "string", "minLength": 1},
+        "sub_queries": {"type": "array", "items": {"type": "string"}},
+        "semantic_terms": {"type": "array", "items": {"type": "string"}},
+        "needs_app_guide": {"type": "boolean"},
+        "needs_policy_doc": {"type": "boolean"},
+        "needs_fee_schedule": {"type": "boolean"},
+        "needs_network_lookup": {"type": "boolean"},
+        "dense_weight": {"type": "number"},
+    },
+})
 
 
 class LLMQueryPlanner:
@@ -69,7 +84,7 @@ class LLMQueryPlanner:
             temperature=float(_QP_CFG["temperature"]),
             cache_db_path=self.cache_db_path,
             chat_client=self.chat_client,
-            validator=lambda d: bool(str(d.get("rewritten_query") or "").strip()),
+            validator=lambda d: _PLAN_VALIDATOR.is_valid(d) and bool(d["rewritten_query"].strip()),
         )
         if not isinstance(raw, dict):
             return {
@@ -116,10 +131,10 @@ class LLMQueryPlanner:
         return {
             "rewritten_query": rewritten,
             "sub_queries": sub_queries,
-            "needs_app_guide": bool(raw.get("needs_app_guide", False)),
-            "needs_policy_doc": bool(raw.get("needs_policy_doc", True)),
-            "needs_fee_schedule": bool(raw.get("needs_fee_schedule", False)),
-            "needs_network_lookup": bool(raw.get("needs_network_lookup", False)),
+            "needs_app_guide": raw.get("needs_app_guide", False),
+            "needs_policy_doc": raw.get("needs_policy_doc", True),
+            "needs_fee_schedule": raw.get("needs_fee_schedule", False),
+            "needs_network_lookup": raw.get("needs_network_lookup", False),
             "dense_weight": round(dw, 2),
             "semantic_terms": semantic_terms,
             "method": "llm_model",

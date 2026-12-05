@@ -8,7 +8,7 @@ from pathlib import PurePosixPath
 import unicodedata
 
 from agent_banking.chunking.universal.extraction.sources import source_key
-from agent_banking.core.numeric_tokens import extract_canonical_numeric_tokens
+from agent_banking.core.numeric_tokens import extract_canonical_numeric_tokens, parse_localized_number
 from agent_banking.core.search_text import search_key
 
 
@@ -179,10 +179,21 @@ def _typed_value(cell, query_value):
         try:
             actual = Decimal(source)
             if kind == "percent":
-                clean_expected = value.removesuffix("%")
+                clean_expected = value.removesuffix("%").strip()
             else:
                 clean_expected = value
-            expected = Decimal(clean_expected)
+            if "," in clean_expected:
+                magnitude = clean_expected
+                if magnitude.startswith(("-", "+")):
+                    magnitude = magnitude[1:]
+                parsed = parse_localized_number(magnitude, prefer_decimal=kind == "percent")
+                if parsed is None:
+                    return None
+                expected = Decimal(str(parsed))
+                if clean_expected.startswith("-"):
+                    expected = -expected
+            else:
+                expected = Decimal(clean_expected)
             if not (actual.is_finite() and expected.is_finite()):
                 return None
             if kind == "percent":

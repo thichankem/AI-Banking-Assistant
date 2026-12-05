@@ -21,14 +21,37 @@ RULES:
 """
 
 import datetime
+import math
 import time
+import unicodedata
+from decimal import Decimal
 
 from agent_banking.config.settings import settings
+from agent_banking.core.numeric_tokens import (
+    has_foreign_currency,
+    is_negative_number,
+    numeric_words,
+    parse_localized_number,
+    split_numeric_unit,
+    strip_numeric_punctuation,
+    vnd_multiplier,
+)
+from agent_banking.core.operations import support_draft
+from agent_banking.core.search_text import search_key
 
 COMPETITOR_DEFLECTION_DIRECTIVE = settings.prompt("tools.deflect_competitor")
 TOOL_TEMPLATES = settings.prompt_data("tools.templates")
 _DATA = settings.get("tools.banking_data")
 _PARSER_RULES = settings.get("tools.query_rules.financial_param_parser", {})
+
+
+def _finite_number(value) -> bool:
+    if type(value) not in (int, float):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
 
 
 def get_interest_rates(deposit_type: str = "vnd") -> dict:
@@ -79,10 +102,16 @@ def calculate_savings_profit(amount_vnd: float, term_months: int) -> dict:
     Calculate estimated savings profit and total maturity balance.
     Formula: Interest = Deposit amount * Rate (%/year) * (Months / 12)
     """
-    if amount_vnd <= 0:
+    if not _finite_number(amount_vnd) or amount_vnd <= 0:
         return {
             "status": "ERROR",
             "message": TOOL_TEMPLATES["savings_amount_error"]
+        }
+
+    if type(term_months) is not int or term_months <= 0 or not _finite_number(term_months):
+        return {
+            "status": "ERROR",
+            "message": "Kỳ hạn gửi phải là số tháng nguyên lớn hơn 0.",
         }
 
     sav_cfg = _DATA["savings_profit"]
@@ -94,6 +123,8 @@ def calculate_savings_profit(amount_vnd: float, term_months: int) -> dict:
 
     interest_earned = amount_vnd * (rate / 100.0) * (term_months / 12.0)
     total_received = amount_vnd + interest_earned
+    if not _finite_number(interest_earned) or not _finite_number(total_received):
+        return {"status": "ERROR", "message": "Giá trị tính toán vượt phạm vi số được hỗ trợ."}
 
     return {
         "status": "SUCCESS",
@@ -120,49 +151,46 @@ def calculate_loan_amortization(
     """
     Calculate loan repayment schedule using declining balance amortization method.
     """
-    if principal_vnd <= 0:
+    if not _finite_number(principal_vnd) or principal_vnd <= 0:
         return {
             "status": "ERROR",
             "message": TOOL_TEMPLATES["loan_principal_error"]
         }
 
-    if term_months <= 0:
+    if type(term_months) is not int or term_months <= 0 or not _finite_number(term_months):
         return {
             "status": "ERROR",
             "message": TOOL_TEMPLATES["loan_term_error"]
         }
 
+    if not _finite_number(annual_rate_percent) or annual_rate_percent < 0:
+        return {"status": "ERROR", "message": "Lãi suất năm phải là số hữu hạn lớn hơn hoặc bằng 0."}
+
     preview_months = int(_DATA["loan_amortization"]["preview_leading_months"])
     monthly_principal = principal_vnd / float(term_months)
     monthly_rate = (annual_rate_percent / 100.0) / 12.0
 
-    remaining_balance = principal_vnd
-    total_interest = 0.0
+    # Opening balances form an arithmetic series. Compute the total directly
+    # and materialize only the sample requested by the output contract.
+    total_interest = principal_vnd * monthly_rate * ((term_months + 1) / 2)
+    total_payable = principal_vnd + total_interest
+    if not _finite_number(total_interest) or not _finite_number(total_payable):
+        return {"status": "ERROR", "message": "Giá trị tính toán vượt phạm vi số được hỗ trợ."}
     schedule_preview = []
-
-    for month_idx in range(1, term_months + 1):
+    sample_months = list(range(1, min(preview_months, term_months) + 1))
+    if term_months > preview_months:
+        sample_months.append(term_months)
+    for month_idx in sample_months:
+        remaining_balance = principal_vnd * ((term_months - month_idx + 1) / term_months)
         interest_for_month = remaining_balance * monthly_rate
         total_payment_for_month = monthly_principal + interest_for_month
-        total_interest = total_interest + interest_for_month
-
-        should_record = False
-        if month_idx <= preview_months:
-            should_record = True
-        elif month_idx == term_months:
-            should_record = True
-
-        if should_record is True:
-            schedule_preview.append({
-                "month": month_idx,
-                "opening_balance_vnd": round(remaining_balance, 0),
-                "principal_payment_vnd": round(monthly_principal, 0),
-                "interest_payment_vnd": round(interest_for_month, 0),
-                "total_monthly_payment_vnd": round(total_payment_for_month, 0)
-            })
-
-        remaining_balance = remaining_balance - monthly_principal
-
-    total_payable = principal_vnd + total_interest
+        schedule_preview.append({
+            "month": month_idx,
+            "opening_balance_vnd": round(remaining_balance, 0),
+            "principal_payment_vnd": round(monthly_principal, 0),
+            "interest_payment_vnd": round(interest_for_month, 0),
+            "total_monthly_payment_vnd": round(total_payment_for_month, 0)
+        })
     first_month_payment = 0.0
     if len(schedule_preview) > 0:
         first_month_payment = schedule_preview[0]["total_monthly_payment_vnd"]
@@ -237,72 +265,118 @@ def create_support_ticket(
     description: str,
     priority: str = "NORMAL"
 ) -> dict:
-    """Create customer support ticket and dispatch to banking specialist."""
+    """Prepare a customer-confirmed form or return a demo ticket."""
     cfg = _DATA["support_ticket"]
-    ts = int(time.time())
-    ticket_id = f"{cfg['ticket_id_prefix']}{ts}"
-
     clean_priority = priority.strip().upper()
     if clean_priority not in cfg["allowed_priorities"]:
         clean_priority = cfg["default_priority"]
 
-    return {
-        "status": "created",
-        "ticket_id": ticket_id,
+    result = {
         "customer_name": customer_name.strip(),
         "issue_type": issue_type.strip(),
         "description": description.strip(),
         "priority": clean_priority,
-        "created_at": datetime.datetime.now().strftime(cfg["timestamp_format"]),
         "emergency_hotline": cfg["emergency_hotline"],
-        "message": TOOL_TEMPLATES["support_ticket_created_message"].format(ticket_id=ticket_id)
+    }
+    draft = support_draft.get()
+    if draft is not None:
+        draft.update(issue_type=result["issue_type"], description=result["description"])
+        return {
+            **result, "status": "draft", "ticket_id": "", "created_at": "",
+            "message": "Đã chuẩn bị bản nháp. Mở phiếu hỗ trợ để kiểm tra nội dung và tự gửi.",
+        }
+    ticket_id = f"{cfg['ticket_id_prefix']}{int(time.time())}"
+    return {
+        **result, "status": "created", "ticket_id": ticket_id,
+        "created_at": datetime.datetime.now().strftime(cfg["timestamp_format"]),
+        "message": TOOL_TEMPLATES["support_ticket_created_message"].format(ticket_id=ticket_id),
     }
 
 
 def _clean_token_number_str(token: str) -> str:
-    strip_chars = _PARSER_RULES["strip_punctuation"]
-    cleaned = token.strip()
-    while len(cleaned) > 0 and cleaned[-1] in strip_chars:
-        cleaned = cleaned[:-1]
-    while len(cleaned) > 0 and cleaned[0] in strip_chars:
-        cleaned = cleaned[1:]
-    return cleaned
+    return strip_numeric_punctuation(token, _PARSER_RULES["strip_punctuation"] + ".")
 
 
-def _parse_float_or_int(tok: str) -> float | None:
-    t = tok.strip()
-    if t == "":
-        return None
-    if t.endswith("%"):
-        t = t[:-1].strip()
+def _parse_float_or_int(tok: str, *, prefer_decimal: bool = False) -> float | None:
+    number = tok.strip().removeprefix("+").removesuffix("%")
+    return parse_localized_number(number, prefer_decimal=prefer_decimal)
 
-    if "," in t and "." not in t:
-        comma_parts = t.split(",")
-        if len(comma_parts) == 2:
-            if len(comma_parts[1]) <= 2:
-                if comma_parts[0].isdigit() and comma_parts[1].isdigit():
-                    return float(comma_parts[0] + "." + comma_parts[1])
-        pure_digits = t.replace(",", "")
-        if pure_digits.isdigit():
-            return float(pure_digits)
 
-    if "." in t:
-        dot_parts = t.split(".")
-        if len(dot_parts) > 2:
-            pure_digits = t.replace(".", "")
-            if pure_digits.isdigit():
-                return float(pure_digits)
-        elif len(dot_parts) == 2:
-            if len(dot_parts[1]) == 3:
-                if dot_parts[0].isdigit() and dot_parts[1].isdigit():
-                    return float(t.replace(".", ""))
-            if dot_parts[0].isdigit() and dot_parts[1].isdigit():
-                return float(t)
+def _annual_rate_period(words, start, month_tokens, year_tokens):
+    """Return annual periods, the first token after the qualifier, and any issue."""
+    if start >= len(words) or words[start] not in ("/", "mỗi", "moi", "một", "mot"):
+        return Decimal(1), start, None
+    index = start + 1
+    count = 1
+    if index < len(words):
+        stated_count = _parse_float_or_int(words[index], prefer_decimal=True)
+        if stated_count is not None:
+            count = stated_count
+            index += 1
+        elif words[index] in ("một", "mot"):
+            index += 1
+    if index >= len(words) or count <= 0:
+        return Decimal(1), index, "unsupported_period"
+    unit = words[index]
+    if unit in month_tokens:
+        return Decimal(12) / Decimal(str(count)), index + 1, None
+    if unit in year_tokens:
+        return Decimal(1) / Decimal(str(count)), index + 1, None
+    if unit in ("quý", "quí", "quy", "qui"):
+        return Decimal(4) / Decimal(str(count)), index + 1, None
+    return Decimal(1), index + 1, "unsupported_period"
 
-    if t.isdigit():
-        return float(t)
 
-    return None
+_RANGE_DASHES = ("-", "–", "—", "−", "﹣", "－")
+_RANGE_MARKERS = (*_RANGE_DASHES, "đến", "tới", "den", "toi")
+_IDENTIFIER_LABELS = (
+    "so tai khoan", "so the", "so dien thoai", "ma giao dich", "ma otp", "ma khach hang",
+    "ma xac thuc", "cccd", "cmnd", "stk", "sdt",
+)
+
+
+def _financial_words(text):
+    words = []
+    range_units = {*_PARSER_RULES["month_tokens"], *_PARSER_RULES["year_tokens"], "%"}
+    for token in numeric_words(text, _PARSER_RULES["strip_punctuation"] + ".", keep_slash=True):
+        # Split a dash only when it has numeric endpoints. A leading dash
+        # without a left endpoint remains the sign of the number.
+        for dash in _RANGE_DASHES:
+            left, marker, right = token.partition(dash)
+            if not marker:
+                continue
+            left_number, left_unit = split_numeric_unit(left)
+            right_number, _ = split_numeric_unit(right)
+            if (not left and words and _parse_float_or_int(words[-1]) is not None
+                    and _parse_float_or_int(right_number) is not None):
+                words.append(marker)
+                token = right
+                break
+            if (_parse_float_or_int(left_number) is not None
+                    and (not left_unit or vnd_multiplier(left_unit) or left_unit in range_units)
+                    and (not right or _parse_float_or_int(right_number) is not None)
+                    and not any(other in right for other in _RANGE_DASHES)):
+                words.append(left_number)
+                if left_unit:
+                    words.append(left_unit)
+                words.append(marker)
+                token = right
+                break
+        number, unit = split_numeric_unit(token)
+        if number and unit and not unit.startswith(_RANGE_DASHES + ("+",)):
+            words.extend((number, unit))
+        elif token:
+            words.append(token)
+    return words
+
+
+def _has_range_start(words, index, units):
+    if index < 2 or words[index - 1] not in _RANGE_MARKERS:
+        return False
+    start = index - 2
+    if start > 0 and words[start] in units:
+        start -= 1
+    return _parse_float_or_int(words[start]) is not None
 
 
 def parse_vietnamese_financial_params(query: str) -> dict:
@@ -310,15 +384,17 @@ def parse_vietnamese_financial_params(query: str) -> dict:
     Extract Vietnamese financial parameters (0% Regex Law, Zero Ternary).
     Extracts principal/amount, term, interest percentage, device status, and chip CCCD status.
     """
-    cleaned_q = query.lower().replace("/", " ")
-    words = cleaned_q.split()
+    cleaned_q = unicodedata.normalize("NFC", query).lower()
+    words = _financial_words(cleaned_q)
 
-    amount_vnd = 0.0
-    single_tx_amount_vnd = 0.0
-    daily_cumulative_amount_vnd = 0.0
-    term_months = 0
-    annual_rate_percent = 0.0
     amounts_found = []
+    rate_values = set()
+    term_values = []
+    parameter_issues = {}
+    last_year_term_end = -1
+    rate_period_end = 0
+    last_amount_end = 0
+    foreign_amount_seen = False
 
     percent_tokens = _PARSER_RULES["percent_tokens"]
     year_tokens = _PARSER_RULES["year_tokens"]
@@ -328,80 +404,144 @@ def parse_vietnamese_financial_params(query: str) -> dict:
     ctx_window = int(_PARSER_RULES["context_window_words"])
 
     for i in range(len(words)):
-        raw_tok = words[i]
-        clean_tok = _clean_token_number_str(raw_tok)
+        if i < rate_period_end:
+            continue
+        clean_tok = words[i]
+        negative = is_negative_number(words, i)
+        number = clean_tok
+        if number.startswith(("-", "−", "﹣", "－")):
+            number = number[1:]
 
         # 1. Parse rate percentage
-        if "%" in raw_tok:
-            num = _parse_float_or_int(clean_tok)
-            if num is not None:
-                annual_rate_percent = num
-                continue
-        elif i + 1 < len(words):
-            next_clean = _clean_token_number_str(words[i + 1])
-            if next_clean in percent_tokens:
-                num = _parse_float_or_int(clean_tok)
+        if i + 1 < len(words):
+            percent_phrase = " ".join(words[i + 1:i + 3])
+            if words[i + 1] in percent_tokens or percent_phrase in percent_tokens:
+                num = _parse_float_or_int(number, prefer_decimal=True)
                 if num is not None:
-                    annual_rate_percent = num
+                    period_start = i + 2
+                    if percent_phrase in percent_tokens:
+                        period_start = i + 3
+                    multiplier, rate_period_end, issue = _annual_rate_period(words, period_start, month_tokens, year_tokens)
+                    if _has_range_start(words, i, percent_tokens):
+                        parameter_issues["annual_rate_percent"] = "ambiguous"
+                    elif negative:
+                        parameter_issues["annual_rate_percent"] = "negative_value"
+                    elif issue:
+                        parameter_issues["annual_rate_percent"] = issue
+                    else:
+                        rate_values.add(float(Decimal(str(num)) * multiplier))
                     continue
 
         # 2. Parse term (months / years)
         if i + 1 < len(words):
             next_clean = _clean_token_number_str(words[i + 1])
-            if next_clean in year_tokens:
-                num = _parse_float_or_int(clean_tok)
+            if next_clean in year_tokens or next_clean in month_tokens:
+                num = _parse_float_or_int(number, prefer_decimal=True)
                 if num is not None:
-                    term_months = int(num * 12)
-                    continue
-            elif next_clean in month_tokens:
-                num = _parse_float_or_int(clean_tok)
-                if num is not None:
-                    term_months = int(num)
-                    continue
+                    months = Decimal(str(num))
+                    if next_clean in year_tokens:
+                        months *= 12
+                    if _has_range_start(words, i, (*month_tokens, *year_tokens)):
+                        parameter_issues["term_months"] = "ambiguous"
+                    elif negative or months <= 0 or months != int(months):
+                        parameter_issues["term_months"] = "invalid_term"
+                    elif next_clean in year_tokens:
+                        term_values.append(int(months))
+                        last_year_term_end = i + 2
+                    else:
+                        if last_year_term_end >= 0 and (
+                            i == last_year_term_end or (i == last_year_term_end + 1 and words[i - 1] in ("và", "va"))
+                        ):
+                            term_values[-1] += int(months)
+                        else:
+                            term_values.append(int(months))
+                        last_year_term_end = -1
+                continue
 
         # 3. Parse monetary amounts
-        num = _parse_float_or_int(clean_tok)
+        num = _parse_float_or_int(number)
         if num is not None:
-            multiplier = 1.0
-            has_suffix = False
+            if has_foreign_currency(words, i):
+                foreign_amount_seen = True
+                continue
+            multiplier = 0
+            end = i + 1
             if i + 1 < len(words):
                 next_clean = _clean_token_number_str(words[i + 1])
+                multiplier = vnd_multiplier(next_clean)
                 for rule in amount_multipliers:
                     if next_clean in rule["tokens"]:
-                        multiplier = float(rule["multiplier"])
-                        has_suffix = True
+                        multiplier = rule["multiplier"]
                         break
-
-            if has_suffix is True:
-                total_val = num * multiplier
-                start_context = max(0, i - ctx_window)
+                if multiplier:
+                    end += 1
+            if not multiplier and i > 0 and vnd_multiplier(words[i - 1]) == 1:
+                multiplier = 1
+            if multiplier or num >= min_raw_amount:
+                if not multiplier:
+                    context = search_key(" ".join(words[max(0, i - ctx_window):i]))
+                    context = context.removesuffix(" la").removesuffix(" so")
+                    if any((" " + context).endswith(" " + label) for label in _IDENTIFIER_LABELS):
+                        continue
+                if (i > 1 and words[i - 1] in _RANGE_MARKERS
+                        and (_parse_float_or_int(words[i - 2]) is not None
+                             or i > 2 and vnd_multiplier(words[i - 2])
+                             and _parse_float_or_int(words[i - 3]) is not None)):
+                    parameter_issues["amount_vnd"] = "ambiguous"
+                elif negative or num == 0:
+                    parameter_issues["amount_vnd"] = "invalid_amount"
+                    continue
+                if not multiplier:
+                    multiplier = 1
+                total_val = float(Decimal(str(num)) * Decimal(str(multiplier)))
+                start_context = max(last_amount_end, i - ctx_window)
                 context_prev = " ".join(words[start_context:i])
                 amounts_found.append((total_val, context_prev))
-            else:
-                if num >= min_raw_amount:
-                    start_context = max(0, i - ctx_window)
-                    context_prev = " ".join(words[start_context:i])
-                    amounts_found.append((num, context_prev))
+                last_amount_end = end
 
     # Allocate single vs daily cumulative amounts
     daily_kws = _PARSER_RULES["daily_context_keywords"]
-    for val, ctx in amounts_found:
-        if any(kw in ctx for kw in daily_kws):
-            if daily_cumulative_amount_vnd == 0.0:
-                daily_cumulative_amount_vnd = val
+    simple_amounts = set()
+    daily_amounts = set()
+    for value, context in amounts_found:
+        if any(f" {keyword} " in f" {context} " for keyword in daily_kws):
+            daily_amounts.add(value)
         else:
-            if single_tx_amount_vnd == 0.0:
-                single_tx_amount_vnd = val
-            elif daily_cumulative_amount_vnd == 0.0:
-                daily_cumulative_amount_vnd = val
+            simple_amounts.add(value)
 
-        if amount_vnd == 0.0:
-            amount_vnd = val
+    if len(simple_amounts) > 1 or len(daily_amounts) > 1:
+        parameter_issues["amount_vnd"] = "ambiguous"
+    elif not amounts_found and foreign_amount_seen:
+        parameter_issues.setdefault("amount_vnd", "foreign_currency")
+    if len(set(term_values)) > 1:
+        parameter_issues["term_months"] = "ambiguous"
+    if len(rate_values) > 1:
+        parameter_issues["annual_rate_percent"] = "ambiguous"
 
-    if single_tx_amount_vnd > 0.0 and daily_cumulative_amount_vnd == 0.0:
-        daily_cumulative_amount_vnd = single_tx_amount_vnd
-    elif daily_cumulative_amount_vnd > 0.0 and single_tx_amount_vnd == 0.0:
-        single_tx_amount_vnd = daily_cumulative_amount_vnd
+    single_tx_amount_vnd = 0.0
+    daily_cumulative_amount_vnd = 0.0
+    if "amount_vnd" not in parameter_issues:
+        if len(simple_amounts) == 1:
+            single_tx_amount_vnd = next(iter(simple_amounts))
+        if len(daily_amounts) == 1:
+            daily_cumulative_amount_vnd = next(iter(daily_amounts))
+        elif not daily_amounts:
+            daily_cumulative_amount_vnd = single_tx_amount_vnd
+    extracted = {
+        "amount_vnd": single_tx_amount_vnd or daily_cumulative_amount_vnd,
+        "term_months": next(iter(term_values), 0),
+        "annual_rate_percent": next(iter(rate_values), 0.0),
+    }
+    detected_fields = set()
+    if amounts_found:
+        detected_fields.add("amount_vnd")
+    if term_values:
+        detected_fields.add("term_months")
+    if rate_values:
+        detected_fields.add("annual_rate_percent")
+    for field in parameter_issues:
+        extracted[field] = 0
+        detected_fields.discard(field)
 
     # Detect new device activation
     is_first_time_new_device = False
@@ -422,17 +562,17 @@ def parse_vietnamese_financial_params(query: str) -> dict:
     requires_biometric = False
     if is_first_time_new_device is True:
         requires_biometric = True
-    if single_tx_amount_vnd > float(qd_cfg["single_tx_threshold_vnd"]):
+    if max(simple_amounts, default=0) > float(qd_cfg["single_tx_threshold_vnd"]):
         requires_biometric = True
-    if daily_cumulative_amount_vnd > float(qd_cfg["daily_cumulative_threshold_vnd"]):
+    if max(daily_amounts | simple_amounts, default=0) > float(qd_cfg["daily_cumulative_threshold_vnd"]):
         requires_biometric = True
 
     return {
-        "amount_vnd": amount_vnd,
+        **extracted,
         "single_tx_amount_vnd": single_tx_amount_vnd,
         "daily_cumulative_amount_vnd": daily_cumulative_amount_vnd,
-        "term_months": term_months,
-        "annual_rate_percent": annual_rate_percent,
+        "detected_fields": sorted(detected_fields),
+        "parameter_issues": parameter_issues,
         "is_first_time_new_device": is_first_time_new_device,
         "has_verified_chip_cccd": has_verified_chip_cccd,
         "requires_biometric": requires_biometric

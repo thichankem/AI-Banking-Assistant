@@ -14,9 +14,32 @@ import time
 from agent_banking.config.settings import settings
 
 _KB_CFG = settings.get("evaluator.knowledge_build")
+_CHUNKING_INPUT_PATH = settings.get("core.paths.chunking_input_relpath")
 
 
 def build_document(path, output, ocr_docx_images=False, recheck_partial=False, include_hidden_sheets=False):
+    from agent_banking.chunking.publication_io import publication_lock
+
+    started = time.perf_counter()
+    result = {"source": path.name, "status": "ERROR"}
+    try:
+        chunking_input_dir = settings.path(_CHUNKING_INPUT_PATH).resolve()
+        source = path.resolve().relative_to(chunking_input_dir).as_posix()
+        prefix_len = int(_KB_CFG["folder_hash_prefix_len"])
+        folder = output.resolve() / sha256(source.encode("utf-8")).hexdigest()[:prefix_len]
+        result.update(source=source, publication=str(folder))
+        if folder.resolve() != folder:
+            raise ValueError("Document publication folder points outside its expected directory")
+        with publication_lock(folder):
+            return _build_document(path, folder, result, started, ocr_docx_images, recheck_partial,
+                                   include_hidden_sheets)
+    except Exception as error:
+        result.update(error_type=type(error).__name__, error=settings.mask_text(error))
+    result["seconds"] = round(time.perf_counter() - started, 2)
+    return result
+
+
+def _build_document(path, folder, result, started, ocr_docx_images, recheck_partial, include_hidden_sheets):
     from agent_banking.chunking.run_chunking import load_published_chunks
     from agent_banking.chunking.policy_revision import attach_policy_revision, read_policy_history
     from agent_banking.chunking.publication import (
@@ -28,37 +51,32 @@ def build_document(path, output, ocr_docx_images=False, recheck_partial=False, i
     from agent_banking.core.document_revisions import archive_document
     from agent_banking.evaluator.index_knowledge import unavailable_images
 
-    started = time.perf_counter()
-    chunking_input_dir = settings.path("core.paths.chunking_input_relpath").resolve()
-    source = path.resolve().relative_to(chunking_input_dir).as_posix()
-    prefix_len = int(_KB_CFG["folder_hash_prefix_len"])
-    folder = output / sha256(source.encode("utf-8")).hexdigest()[:prefix_len]
+    source = result["source"]
     digest = file_hash(path)
-    result = {"source": source, "publication": str(folder), "status": "ERROR"}
+    manifest_path = folder / "chunking_manifest.json"
+    previous_partial = 0
+    review_page_indexes = None
+    cached = None
     try:
-        previous_partial = 0
-        review_page_indexes = None
-        cached_chunks = 0
-        if (folder / "chunking_manifest.json").exists():
+        if manifest_path.exists():
             chunks, manifest = load_published_chunks(folder, return_manifest=True)
+            if len(manifest["records"]) != 1 or manifest["records"][0]["rel_path"] != source:
+                raise ValueError("Existing publication belongs to a different source")
             record = manifest["records"][0]
-            quality = record.get("quality", {})
-            usable = not (quality.get("ocr_failed_pages", 0) or quality.get("excel_ocr_unresolved", 0))
-            if ocr_docx_images:
+            if (record["status"] != "FAILED" and record["input_sha256"] == digest
+                    and bool(record.get("ocr_docx_images")) == ocr_docx_images
+                    and bool(record.get("include_hidden_sheets")) == include_hidden_sheets):
                 previous = read_verified_json(folder / record["artifact_file"], record["artifact_sha256"])
-                usable = usable and not unavailable_images(previous["document"])
-            if usable and record["input_sha256"] == digest and bool(record.get("ocr_docx_images")) == ocr_docx_images and bool(record.get("include_hidden_sheets")) == include_hidden_sheets:
-                previous_partial = quality.get("ocr_partial_pages", 0)
-                if recheck_partial and previous_partial:
-                    previous = read_verified_json(folder / record["artifact_file"], record["artifact_sha256"])
-                    review_page_indexes = {review["page_index"] for review in previous["document"]["page_reviews"]
-                                           if review.get("incomplete")}
-                if (not recheck_partial or not previous_partial) and (
-                    path.suffix.lower() == ".xlsx" or record.get("policy_revision")
-                ):
-                    archive_document(folder / "revisions", path, digest)
-                    return {**result, "status": "CACHED", "chunks": len(chunks), "seconds": 0}
-                cached_chunks = len(chunks)
+                quality = previous["quality"]
+                usable = not (quality.get("ocr_failed_pages", 0) or quality.get("excel_ocr_unresolved", 0)
+                              or unavailable_images(previous["document"]))
+                if usable:
+                    cached = (record, len(chunks))
+                    if recheck_partial:
+                        previous_partial = quality.get("ocr_partial_pages", 0)
+                        if previous_partial:
+                            review_page_indexes = {review["page_index"] for review in previous["document"]["page_reviews"]
+                                                   if review.get("incomplete")}
         chunker_options = {}
         if recheck_partial:
             chunker_options = {"workers": 1}
@@ -67,22 +85,28 @@ def build_document(path, output, ocr_docx_images=False, recheck_partial=False, i
                                 review_pdf_page_indexes=review_page_indexes,
                                 include_hidden_sheets=include_hidden_sheets,
                                 **chunker_options) as chunker:
+            fingerprint = chunker.fingerprint()
+            if cached and not previous_partial:
+                record, cached_chunks = cached
+                if record["pipeline_fingerprint"] == fingerprint:
+                    archive_document(folder / "revisions", path, digest)
+                    return {**result, "status": "CACHED", "chunks": cached_chunks, "seconds": 0}
             chunks = chunker.chunk_file(path, source_name=source)
             artifact = chunker.last_artifact
             if previous_partial and (not artifact["quality"].get("index_ready") or artifact["quality"].get("ocr_failed_pages", 0)
                                      or artifact["quality"].get("ocr_partial_pages", 0) >= previous_partial):
-                return {**result, "status": "RETAINED", "chunks": cached_chunks, "ocr_partial_pages": previous_partial,
+                return {**result, "status": "RETAINED", "chunks": cached[1], "ocr_partial_pages": previous_partial,
                         "seconds": round(time.perf_counter() - started, 2)}
             use_relative_asset_paths(folder, chunks, artifact)
-            history = read_policy_history(folder / "chunking_manifest.json", "2.0")
+            history = read_policy_history(manifest_path, "2.0")
             revision = attach_policy_revision(artifact["document"], chunks, history.get(source, {}).get(digest))
             if revision is not None:
                 history.setdefault(source, {})[digest] = revision
-            fingerprint = chunker.fingerprint()
             _validate_document(folder, chunks, artifact, source, digest, fingerprint)
             if not artifact["quality"].get("index_ready"):
                 raise ValueError("Document interpretation is unresolved")
-            if artifact["quality"].get("ocr_failed_pages", 0) or unavailable_images(artifact["document"]):
+            if (artifact["quality"].get("ocr_failed_pages", 0) or artifact["quality"].get("excel_ocr_unresolved", 0)
+                    or unavailable_images(artifact["document"])):
                 raise ValueError("Some source pixels still have no usable cloud transcription")
             archive_document(folder / "revisions", path, digest)
             record = _publish_document_files(folder, chunks, artifact, digest, fingerprint)
@@ -96,9 +120,9 @@ def build_document(path, output, ocr_docx_images=False, recheck_partial=False, i
             publish_snapshot(folder, chunks, manifest, {artifact["document"]["document_id"]: chunks})
             result.update(status="SUCCESS", chunks=len(chunks), quality=artifact["quality"])
     except PartialOCRNotImproved:
-        result.update(status="RETAINED", chunks=cached_chunks, ocr_partial_pages=previous_partial)
-    except Exception as error:
-        result.update(error_type=type(error).__name__, error=str(error))
+        if not previous_partial:
+            raise
+        result.update(status="RETAINED", chunks=cached[1], ocr_partial_pages=previous_partial)
     result["seconds"] = round(time.perf_counter() - started, 2)
     return result
 
@@ -119,7 +143,7 @@ def main():
     args = parser.parse_args()
     from agent_banking.chunking.universal.extraction.sources import discover_documents
 
-    chunking_input_dir = settings.path("core.paths.chunking_input_relpath").resolve()
+    chunking_input_dir = settings.path(_CHUNKING_INPUT_PATH).resolve()
     files = discover_documents(chunking_input_dir, extensions=args.extensions)
     if args.names:
         files = [path for path in files if any(path.name.startswith(name) for name in args.names)]
@@ -131,6 +155,8 @@ def main():
                 if record.get("quality", {}).get("ocr_partial_pages", 0):
                     partial_sources.add(record["rel_path"])
         files = [path for path in files if path.resolve().relative_to(chunking_input_dir).as_posix() in partial_sources]
+    elif not files:
+        parser.error("No source documents match the requested input")
     # Small documents establish usable coverage before long annual reports.
     files.sort(key=lambda path: path.stat().st_size)
     args.output.mkdir(parents=True, exist_ok=True)

@@ -96,6 +96,10 @@ def _legacy_value(value, convert):
         if type(value) in (bool, int) and value in (0, 1):
             return bool(value)
         raise ValueError("Invalid boolean argument")
+    if convert in (int, float) and isinstance(value, bool):
+        raise ValueError("Invalid numeric argument")
+    if convert is int and isinstance(value, float) and not value.is_integer():
+        raise ValueError("Invalid integer argument")
     if convert is not None:
         return convert(value)
     return value

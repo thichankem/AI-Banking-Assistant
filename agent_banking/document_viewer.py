@@ -32,6 +32,10 @@ from lxml import etree
 from PIL import Image
 
 from agent_banking.config.settings import settings
+from agent_banking.chunking.universal.extraction.docx.openxml import (
+    content_children, is_noncontent, native_math, native_text, table_items,
+)
+from agent_banking.chunking.universal.extraction.xlsx import package as xlsx_package
 
 
 _W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
@@ -287,9 +291,10 @@ def load_document_chunks_for_source(source: str, knowledge_root: Path) -> list[d
 # -----------------------------------------------------------------------------
 # DOCX Structured HTML Preview (1:1 XPath Mapping + Embedded Media + Tables)
 # -----------------------------------------------------------------------------
-def _parse_docx_relationships(zf: ZipFile) -> dict[str, dict]:
+def _parse_docx_relationships(zf: ZipFile, part: str = "word/document.xml") -> dict[str, dict]:
     rels = {}
-    rels_name = "word/_rels/document.xml.rels"
+    part_path = Path(part)
+    rels_name = (part_path.parent / "_rels" / (part_path.name + ".rels")).as_posix()
     if rels_name not in zf.namelist():
         return rels
     try:
@@ -434,6 +439,8 @@ def _render_docx_run(run_el, rels: dict[str, dict], source: str) -> str:
             chunks.append("&emsp;")
         elif lname == "br" or lname == "cr":
             chunks.append("<br>")
+        elif lname in ("noBreakHyphen", "softHyphen", "sym", "ptab"):
+            chunks.append(escape_html(native_text(child)))
         elif lname == "drawing" or lname == "pict":
             for blip in child.iter(_a_tag("blip")):
                 rid = blip.get(_r_tag("embed")) or blip.get(_r_tag("link")) or ""
@@ -518,16 +525,17 @@ def _infer_visual_heading_level(p_el, plain_text: str) -> int:
     return 0
 
 
-def _collect_docx_inline_nodes(container, rels: dict[str, dict], source: str, outline: list[dict], parts: list[str], plain_parts: list[str]) -> None:
-    for child in container:
+def _collect_docx_inline_nodes(container, rels: dict[str, dict], source: str, outline: list[dict], parts: list[str], plain_parts: list[str],
+                                 hidden_run=None) -> None:
+    for child in content_children(container):
+        if is_noncontent(child) or hidden_run is not None and hidden_run(child):
+            continue
         lname = etree.QName(child).localname
         if lname == "r":
             rendered = _render_docx_run(child, rels, source)
             if rendered:
                 parts.append(rendered)
-            for t_el in child.findall(_w_tag("t")):
-                if t_el.text:
-                    plain_parts.append(t_el.text)
+            plain_parts.append(native_text(child))
             for node in child.iter():
                 if etree.QName(node).localname == "txbxContent":
                     for sub_node in node:
@@ -540,7 +548,7 @@ def _collect_docx_inline_nodes(container, rels: dict[str, dict], source: str, ou
             rel = rels.get(rid)
             link_inner = []
             link_plain = []
-            _collect_docx_inline_nodes(child, rels, source, outline, link_inner, link_plain)
+            _collect_docx_inline_nodes(child, rels, source, outline, link_inner, link_plain, hidden_run)
             plain_parts.extend(link_plain)
             if link_inner:
                 joined = "".join(link_inner)
@@ -555,12 +563,16 @@ def _collect_docx_inline_nodes(container, rels: dict[str, dict], source: str, ou
                         parts.append(joined)
                 else:
                     parts.append(joined)
-        elif lname in ("ins", "smartTag"):
-            _collect_docx_inline_nodes(child, rels, source, outline, parts, plain_parts)
+        elif lname in ("ins", "moveTo", "customXml", "smartTag", "fldSimple"):
+            _collect_docx_inline_nodes(child, rels, source, outline, parts, plain_parts, hidden_run)
+        elif lname in ("oMath", "oMathPara"):
+            text = native_math(child)
+            parts.append(escape_html(text))
+            plain_parts.append(text)
         elif lname == "sdt":
             sdt_content = child.find(_w_tag("sdtContent"))
             if sdt_content is not None:
-                _collect_docx_inline_nodes(sdt_content, rels, source, outline, parts, plain_parts)
+                _collect_docx_inline_nodes(sdt_content, rels, source, outline, parts, plain_parts, hidden_run)
         elif lname == "AlternateContent":
             chosen = None
             fallback = None
@@ -574,7 +586,7 @@ def _collect_docx_inline_nodes(container, rels: dict[str, dict], source: str, ou
             if target_branch is None:
                 target_branch = fallback
             if target_branch is not None:
-                _collect_docx_inline_nodes(target_branch, rels, source, outline, parts, plain_parts)
+                _collect_docx_inline_nodes(target_branch, rels, source, outline, parts, plain_parts, hidden_run)
 
 
 def _render_docx_paragraph(
@@ -584,6 +596,8 @@ def _render_docx_paragraph(
     source: str,
     outline: list[dict],
     in_table: bool = False,
+    list_labels=None,
+    hidden_run=None,
 ) -> str:
     xpath = p_el.getroottree().getpath(p_el)
     ppr = p_el.find(_w_tag("pPr"))
@@ -609,10 +623,17 @@ def _render_docx_paragraph(
 
     parts = []
     plain_parts = []
-    _collect_docx_inline_nodes(p_el, rels, source, outline, parts, plain_parts)
+    _collect_docx_inline_nodes(p_el, rels, source, outline, parts, plain_parts, hidden_run)
 
     content_html = "".join(parts)
     plain_text = " ".join("".join(plain_parts).split())
+    numbering = (list_labels or {}).get(p_el)
+    if numbering:
+        prefix = numbering["prefix"]
+        content_html = '<span class="docx-list-marker" style="white-space:pre">' + escape_html(prefix) + '</span>' + content_html
+        plain_text = " ".join((prefix + plain_text).split())
+        is_list = True
+        list_ilvl = min(4, numbering["level"])
     if not content_html.strip():
         return '<div class="docx-spacer" data-xpath="' + escape_html(xpath) + '"></div>'
 
@@ -645,23 +666,13 @@ def _render_docx_paragraph(
 
 
 def _iter_docx_tr_cells(tr_el):
-    for child in tr_el:
-        lname = etree.QName(child).localname
-        if lname == "tc":
-            yield child
-        elif lname in ("ins", "smartTag"):
-            for sub in _iter_docx_tr_cells(child):
-                yield sub
-        elif lname == "sdt":
-            sdt_content = child.find(_w_tag("sdtContent"))
-            if sdt_content is not None:
-                for sub in _iter_docx_tr_cells(sdt_content):
-                    yield sub
+    yield from table_items(tr_el, _w_tag("tc"))
 
 
-def _render_docx_table(tbl_el, rels: dict[str, dict], styles: dict[str, dict], source: str, outline: list[dict]) -> str:
+def _render_docx_table(tbl_el, rels: dict[str, dict], styles: dict[str, dict], source: str, outline: list[dict],
+                       list_labels=None, hidden_run=None) -> str:
     tbl_xpath = tbl_el.getroottree().getpath(tbl_el)
-    tr_nodes = tbl_el.findall(_w_tag("tr"))
+    tr_nodes = list(table_items(tbl_el, _w_tag("tr")))
     if not tr_nodes:
         return ""
 
@@ -721,13 +732,13 @@ def _render_docx_table(tbl_el, rels: dict[str, dict], styles: dict[str, dict], s
                         if valid_hex:
                             bg_hex = "#" + fill
 
-            inner_parts = []
-            for child in tc:
-                lname = etree.QName(child).localname
-                if lname == "p":
-                    inner_parts.append(_render_docx_paragraph(child, rels, styles, source, outline, in_table=True))
-                elif lname == "tbl":
-                    inner_parts.append(_render_docx_table(child, rels, styles, source, outline))
+            inner_parts = _walk_docx_container(
+                tc, rels, styles, source, outline, list_labels, hidden_run, in_table=True)
+            cell_html = "".join(inner_parts)
+            rendered_cell = etree.HTML(cell_html)
+            cell_text = ""
+            if rendered_cell is not None:
+                cell_text = " ".join("".join(rendered_cell.itertext()).split())
             cells_meta.append({
                 "col_start": col_cursor,
                 "colspan": colspan,
@@ -735,7 +746,8 @@ def _render_docx_table(tbl_el, rels: dict[str, dict], styles: dict[str, dict], s
                 "vmerge": vmerge,
                 "skip": False,
                 "bg": bg_hex,
-                "html": "".join(inner_parts),
+                "html": cell_html,
+                "text": cell_text,
             })
             col_cursor += colspan
         rows_meta.append({"xpath": tr_xpath, "is_header": is_header_row, "cells": cells_meta})
@@ -743,17 +755,22 @@ def _render_docx_table(tbl_el, rels: dict[str, dict], styles: dict[str, dict], s
     # Compute rowspan for vMerge cells across rows
     active_anchors = {}
     for row in rows_meta:
+        next_anchors = {}
         for cell in row["cells"]:
             col = cell["col_start"]
             vm = cell["vmerge"]
+            origin = active_anchors.get(col)
             if vm == "restart":
-                active_anchors[col] = cell
-            elif vm and col in active_anchors:
-                active_anchors[col]["rowspan"] += 1
+                next_anchors[col] = cell
+            elif (vm == "continue" and origin is not None and cell["colspan"] == origin["colspan"]
+                  and "<img " not in cell["html"]
+                  and (not cell.get("text") or cell.get("text") == origin.get("text"))):
+                origin["rowspan"] += 1
                 cell["skip"] = True
-            else:
-                if col in active_anchors:
-                    del active_anchors[col]
+                next_anchors[col] = origin
+            elif vm == "continue":
+                next_anchors[col] = cell
+        active_anchors = next_anchors
 
     head_rows = []
     body_rows = []
@@ -798,33 +815,67 @@ def _render_docx_table(tbl_el, rels: dict[str, dict], styles: dict[str, dict], s
     )
 
 
-def _walk_docx_container(container, rels: dict[str, dict], styles: dict[str, dict], source: str, outline: list[dict]) -> list[str]:
+def _walk_docx_container(container, rels: dict[str, dict], styles: dict[str, dict], source: str, outline: list[dict],
+                          list_labels=None, hidden_run=None, in_table=False) -> list[str]:
     html_parts = []
-    for child in container:
+    for child in content_children(container):
+        if is_noncontent(child):
+            continue
         lname = etree.QName(child).localname
         if lname == "p":
-            html_parts.append(_render_docx_paragraph(child, rels, styles, source, outline))
+            html_parts.append(_render_docx_paragraph(
+                child, rels, styles, source, outline, in_table=in_table,
+                list_labels=list_labels, hidden_run=hidden_run))
         elif lname == "tbl":
-            tbl_html = _render_docx_table(child, rels, styles, source, outline)
+            tbl_html = _render_docx_table(child, rels, styles, source, outline, list_labels, hidden_run)
             if tbl_html:
                 html_parts.append(tbl_html)
         elif lname == "sdt":
             sdt_content = child.find(_w_tag("sdtContent"))
             if sdt_content is not None:
-                html_parts.extend(_walk_docx_container(sdt_content, rels, styles, source, outline))
+                html_parts.extend(_walk_docx_container(
+                    sdt_content, rels, styles, source, outline, list_labels, hidden_run, in_table))
+        elif lname in ("ins", "moveTo", "customXml", "smartTag"):
+            html_parts.extend(_walk_docx_container(
+                child, rels, styles, source, outline, list_labels, hidden_run, in_table))
     return html_parts
 
 
 def render_docx_preview(doc_path: Path, source: str, chunk_id: str = "", knowledge_root: Path | None = None,
                         *, indexed_chunk=None, document_version="") -> dict:
     """Render a DOCX file into structured HTML preserving 1:1 XML XPath anchors."""
+    from docx import Document
+    from docx.oxml import parse_xml
+    from agent_banking.chunking.universal.extraction.docx.numbering import WordNumbering
+    from agent_banking.chunking.universal.extraction.docx.openxml import content_nodes
+    from agent_banking.chunking.universal.extraction.docx.typography import hidden_run_checker
+
     try:
         with ZipFile(str(doc_path), "r") as zf:
             if "word/document.xml" not in zf.namelist():
                 raise ValueError("DOCX missing word/document.xml")
             rels = _parse_docx_relationships(zf)
             styles = _parse_docx_styles(zf)
-            doc_root = etree.fromstring(zf.read("word/document.xml"))
+            document = Document(str(doc_path))
+            doc_root = document.element
+            warnings = []
+            numbering = WordNumbering(document, warnings)
+            hidden_run = hidden_run_checker(document)
+            notes = []
+            for kind in ("footnote", "endnote"):
+                referenced = {node.get(_w_tag("id")) for node in content_nodes(doc_root, hidden_run=hidden_run)
+                              if node.tag == _w_tag(kind + "Reference")}
+                if not referenced:
+                    continue
+                relation = next((rel for rel in document.part.rels.values()
+                                 if not rel.is_external and rel.reltype.endswith("/" + kind + "s")), None)
+                if relation is None:
+                    continue
+                part = str(relation.target_part.partname).lstrip("/")
+                note_rels = _parse_docx_relationships(zf, part)
+                for note in parse_xml(relation.target_part.blob):
+                    if note.tag == _w_tag(kind) and note.get(_w_tag("id")) in referenced:
+                        notes.append((note, note_rels))
     except BadZipFile as exc:
         raise ValueError("Invalid DOCX archive") from exc
 
@@ -832,7 +883,12 @@ def render_docx_preview(doc_path: Path, source: str, chunk_id: str = "", knowled
     outline = []
     blocks_html = []
     if body is not None:
-        blocks_html = _walk_docx_container(body, rels, styles, source, outline)
+        list_labels = numbering.scan(body, hidden_run)
+        blocks_html = _walk_docx_container(body, rels, styles, source, outline, list_labels, hidden_run)
+        for note, note_rels in notes:
+            note_labels = numbering.scan(note, hidden_run)
+            blocks_html.extend(_walk_docx_container(
+                note, note_rels, styles, source, outline, note_labels, hidden_run))
         if document_version:
             media = "/api/documents/docx/media?source=" + quote(source, safe="")
             encoded_media = escape_html(media)
@@ -856,6 +912,7 @@ def render_docx_preview(doc_path: Path, source: str, chunk_id: str = "", knowled
         "html": '<article class="docx-paper">' + "".join(blocks_html) + "</article>",
         "outline": outline,
         "fallback_xpaths": fallback_xpaths,
+        "warnings": warnings,
     }
 
 
@@ -888,14 +945,6 @@ def read_docx_media(doc_path: Path, part_path: str) -> tuple[bytes, str]:
 # -----------------------------------------------------------------------------
 # XLSX Multi-Sheet Preview + A1 Coordinate Parsing
 # -----------------------------------------------------------------------------
-def _col_letters_to_index(letters: str) -> int:
-    total = 0
-    for ch in letters.upper():
-        if "A" <= ch <= "Z":
-            total = (total * 26) + (ord(ch) - ord("A") + 1)
-    return total
-
-
 def _col_index_to_letters(index: int) -> str:
     if index < 1:
         return ""
@@ -910,27 +959,25 @@ def _col_index_to_letters(index: int) -> str:
 
 
 def _split_a1_cell(token: str) -> tuple[int, int] | None:
-    clean = str(token or "").replace("$", "").strip().upper()
-    if not clean:
+    try:
+        return xlsx_package.address(str(token or "").strip())
+    except ValueError:
         return None
-    letters = []
-    digits = []
-    seen_digit = False
-    for ch in clean:
-        if "A" <= ch <= "Z" and not seen_digit:
-            letters.append(ch)
-        elif ch.isdigit():
-            seen_digit = True
-            digits.append(ch)
-        else:
-            return None
-    if not letters or not digits:
-        return None
-    col = _col_letters_to_index("".join(letters))
-    row = int("".join(digits))
-    if row <= 0 or col <= 0:
-        return None
-    return (row, col)
+
+
+def _split_a1_ranges(value: str) -> list[str]:
+    """Split a union of ranges while retaining commas in quoted sheet names."""
+    ranges = []
+    start = 0
+    quoted = False
+    for index, character in enumerate(value):
+        if character == "'":
+            quoted = not quoted
+        elif character == "," and not quoted:
+            ranges.append(value[start:index].strip())
+            start = index + 1
+    ranges.append(value[start:].strip())
+    return [part for part in ranges if part]
 
 
 def parse_a1_range(range_text: str) -> dict | None:
@@ -984,6 +1031,24 @@ def _format_excel_cell_value(val) -> str:
     return str(val)
 
 
+def _xlsx_preview_values(package, part, row_start, row_end, col_start, col_end, frozen_count,
+                         shared, formats, date1904):
+    """Use the ingestion parser for displayed cells, preserving cached formulas in the preview."""
+    values = {}
+    row = 0
+    for kind, row_node in package.sheet_events(part):
+        if kind != "row":
+            continue
+        row, entries = xlsx_package.row_cells(row_node, row)
+        for (_, column), node in entries:
+            if not (row <= frozen_count or row_start <= row <= row_end) or not col_start <= column <= col_end:
+                continue
+            parsed = xlsx_package.parse_cell(node, shared, formats, date1904)
+            if parsed is not None and parsed.kind != "skipped":
+                values[row, column] = parsed.text
+    return values
+
+
 def render_xlsx_preview(
     doc_path: Path,
     source: str,
@@ -995,13 +1060,40 @@ def render_xlsx_preview(
     indexed_chunk=None,
 ) -> dict:
     """Extract all sheets of an XLSX workbook with cell grid, merged regions, and target highlight bounds."""
+    with xlsx_package.Package(doc_path) as package:
+        return _render_xlsx_workbook(package, doc_path, source, target_sheet, target_range,
+                                     chunk_id, knowledge_root, indexed_chunk)
+
+
+def _render_xlsx_workbook(package, doc_path, source, target_sheet, target_range,
+                          chunk_id, knowledge_root, indexed_chunk):
+    workbook = package.xml(package.workbook)
+    relationships = package.relationships(package.workbook)
+    related = {rel.kind: rel.target for rel in relationships.values() if not rel.external}
+    shared = []
+    if "sharedStrings" in related:
+        shared = [xlsx_package.text_runs(node)
+                  for node in xlsx_package.children(package.xml(related["sharedStrings"]), "si")]
+    formats = []
+    if "styles" in related:
+        formats, _ = xlsx_package.read_styles(package.xml(related["styles"]))
+    props = xlsx_package.child(workbook, "workbookPr")
+    date1904 = props is not None and props.get("date1904") in {"1", "true"}
+    worksheet_parts = {}
+    sheets = xlsx_package.child(workbook, "sheets")
+    if sheets is not None:
+        for sheet in xlsx_package.children(sheets, "sheet"):
+            relation = relationships.get(xlsx_package.attribute(sheet, "id"))
+            if relation is not None and not relation.external and relation.kind == "worksheet":
+                worksheet_parts[sheet.get("name")] = relation.target
+
     wb = openpyxl.load_workbook(str(doc_path), data_only=True, read_only=False)
     try:
         resolved_sheet = str(target_sheet or "").strip()
         resolved_range = str(target_range or "").strip()
         extra_range_texts = []
         if "," in resolved_range:
-            parts = [seg.strip() for seg in resolved_range.split(",") if seg.strip()]
+            parts = _split_a1_ranges(resolved_range)
             if parts:
                 resolved_range = parts[0]
                 extra_range_texts.extend(parts)
@@ -1084,12 +1176,28 @@ def render_xlsx_preview(
             for c_idx in range(col_start, col_end + 1):
                 col_headers.append({"col": c_idx, "label": _col_index_to_letters(c_idx)})
 
+            frozen_row_count = 0
+            if ws.freeze_panes:
+                fp_cell = _split_a1_cell(str(ws.freeze_panes))
+                if fp_cell and fp_cell[0] > 1:
+                    frozen_row_count = min(4, fp_cell[0] - 1)
+            if frozen_row_count == 0 and row_start > 1:
+                frozen_row_count = min(4, row_start - 1)
+            text_values = {}
+            part = worksheet_parts.get(ws.title)
+            if part:
+                text_values = _xlsx_preview_values(
+                    package, part, row_start, row_end, col_start, col_end, frozen_row_count,
+                    shared, formats, date1904,
+                )
             rows_data = []
             for r_idx in range(row_start, row_end + 1):
                 cells_row = []
                 for c_idx in range(col_start, col_end + 1):
                     cell = ws.cell(row=r_idx, column=c_idx)
-                    text = _format_excel_cell_value(cell.value)
+                    text = text_values.get((r_idx, c_idx))
+                    if text is None:
+                        text = _format_excel_cell_value(cell.value)
                     is_bold = False
                     if cell.font is not None and bool(cell.font.bold):
                         is_bold = True
@@ -1107,23 +1215,19 @@ def render_xlsx_preview(
                 rows_data.append({"row_num": r_idx, "cells": cells_row})
 
             frozen_rows_data = []
-            frozen_row_count = 0
-            if ws.freeze_panes:
-                fp_cell = _split_a1_cell(str(ws.freeze_panes))
-                if fp_cell and fp_cell[0] > 1:
-                    frozen_row_count = min(4, fp_cell[0] - 1)
-            if frozen_row_count == 0 and row_start > 1:
-                frozen_row_count = min(4, row_start - 1)
             if frozen_row_count > 0 and row_start > 1:
                 for fr_idx in range(1, frozen_row_count + 1):
                     f_cells = []
                     for c_idx in range(col_start, col_end + 1):
                         f_cell = ws.cell(row=fr_idx, column=c_idx)
+                        text = text_values.get((fr_idx, c_idx))
+                        if text is None:
+                            text = _format_excel_cell_value(f_cell.value)
                         f_cells.append({
                             "r": fr_idx,
                             "c": c_idx,
                             "a1": _col_index_to_letters(c_idx) + str(fr_idx),
-                            "v": _format_excel_cell_value(f_cell.value),
+                            "v": text,
                             "b": True,
                             "al": "",
                         })

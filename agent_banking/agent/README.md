@@ -1,5 +1,22 @@
 # Mở rộng agent ngân hàng
 
+## Khởi động từ bản checkout mới
+
+Tạo môi trường từ `uv.lock` bằng `uv sync --locked` ở thư mục gốc dự án.
+Tạo `.env` từ `.env.example` và điền thông tin Cloud API của môi trường sử dụng.
+Để chạy embedding và truy xuất, cấu hình `TOKENIZER_URL` hoặc
+`CHUNKING_TOKENIZER_PATH` trỏ tới tokenizer khớp mã SHA-256 trong `config/app.yaml`.
+Chạy `uv run --locked python main.py` rồi mở [giao diện A-Bank](http://127.0.0.1:8000).
+
+Các prompt mặc định nằm trong `agent_banking/config/prompt_defaults/`.
+Để tùy chỉnh, đặt tệp YAML cùng tên trong `agent_banking/config/prompts/`
+với các khóa cần ghi đè. Thư mục tùy chỉnh được Git bỏ qua.
+
+Nếu chạy trên WSL với mã nguồn trên ổ Windows, có thể trỏ
+`ABANK_CLOUD_RATE_LIMIT_DB` tới một tệp SQLite trên hệ thống tệp Linux,
+chẳng hạn `/home/<user>/.cache/abank/cloud_requests.db`. Các tiến trình dùng
+cùng hạn mức Cloud API cần dùng chung đường dẫn này.
+
 ## Trả lời câu hỏi của agent
 
 Trong web chat, chọn một đáp án (hoặc nhiều đáp án nếu thẻ bật `multi_select`) ngay trên thẻ khi agent cần làm rõ hoặc xin chốt
@@ -37,6 +54,16 @@ hoặc đóng gói bản phát hành. Triển khai toàn bộ `static/visualizat
 npm.cmd --prefix frontend/visualizations ci
 npm.cmd --prefix frontend/visualizations run build
 ```
+
+Trên Linux hoặc WSL, chạy các lệnh tương ứng trong môi trường sẽ chạy bản build.
+
+```bash
+npm --prefix frontend/visualizations ci
+npm --prefix frontend/visualizations run build
+```
+
+Nếu dùng chung thư mục dự án giữa Windows và WSL, hãy cài dependency trong
+môi trường hiện tại bằng `npm ci`. Esbuild cần binary đúng với hệ điều hành.
 
 Ví dụ, hỏi “Vẽ biểu đồ so sánh doanh số giả lập tháng 1 là 12, tháng 2 là 18 và tháng 3 là 15”
 rồi tiếp tục “Đổi sang biểu đồ đường, giữ nguyên số liệu”. Agent có thể tham chiếu hai hình gần nhất
@@ -157,6 +184,21 @@ trong gói đã kích hoạt và giữ quyền thực thi ở registry công c�
 Tool `analyze_banking_query` và skill `banking-query-understanding` dùng cùng bộ xử lý xác định. Agent chọn gọi khi cần làm rõ câu hỏi. Tra cứu RAG tự dùng bộ xử lý này để chuẩn bị từ khóa và bộ lọc tìm kiếm. Chạy batch retrieval với tệp queries.json, queries.txt hoặc parsed_queries.json qua tham số --input.
 
 ## Kiểm tra độ phủ và đánh giá A-Bank
+
+Chạy bộ kiểm thử từ thư mục gốc với Qdrant trong bộ nhớ để có thể kiểm tra
+khi web server đang giữ chỉ mục trên đĩa. Tắt giới hạn tần suất trong tiến trình
+kiểm thử để các lời gọi mô phỏng không dùng cơ sở dữ liệu điều phối của server.
+
+```bash
+USE_MEMORY_STORE=1 CLOUD_REQUESTS_PER_MINUTE=0 uv run --locked python -m pytest -q
+```
+
+```powershell
+$env:USE_MEMORY_STORE = "1"
+$env:CLOUD_REQUESTS_PER_MINUTE = "0"
+uv run --locked python -m pytest -q
+Remove-Item Env:USE_MEMORY_STORE, Env:CLOUD_REQUESTS_PER_MINUTE
+```
 
 Từ thư mục gốc, sau khi xuất publication bằng `agent_banking.chunking.run_chunking`,
 dùng `python -m agent_banking.evaluator.harness_index --publication <dir> --index <dir>`
@@ -286,12 +328,65 @@ Các API tài liệu dùng cùng `ABANK_KNOWLEDGE_SCOPE` với tìm kiếm. Cita
 SHA-256 mở đúng bản đã lưu. Nếu bản đó thiếu và file hiện tại đã thay đổi,
 API báo bản được trích dẫn không còn truy cập được.
 
-Khi phục vụ qua mạng, cấu hình `ABANK_KNOWLEDGE_ACCESS_TOKEN` trong môi trường
-chạy ứng dụng. Trình duyệt dùng tên đăng nhập `banking` và token làm mật khẩu
-qua HTTPS. API client có thể gửi cùng token bằng Bearer authorization.
+Khi dùng chế độ tài khoản, API yêu cầu đăng nhập theo hướng dẫn vận hành workspace.
+Với chế độ demo chia sẻ, cấu hình `ABANK_KNOWLEDGE_ACCESS_TOKEN`. Trình duyệt dùng
+tên đăng nhập `banking` và token làm mật khẩu qua HTTPS. API client có thể dùng Bearer.
 
 Qdrant nhúng dùng tìm kiếm vector chính xác trên đĩa. Để dùng HNSW và cho nhiều
 tiến trình truy cập chỉ mục qua dịch vụ Qdrant nội bộ, cấu hình
 `ABANK_QDRANT_SERVER_URL` và `ABANK_QDRANT_SERVER_API_KEY` nếu dịch vụ yêu cầu.
 Tiến trình nạp chỉ mục và API dùng cùng thư mục lưu metadata, bản gốc và tín hiệu
 cập nhật BM25.
+
+## Vận hành workspace
+
+### Demo
+
+Sao chép `.env.example` thành `.env` và cấu hình dịch vụ mô hình. Chạy từ thư mục gốc dự án.
+
+```text
+uv sync --group dev
+uv run python -m agent_banking.demo build
+uv run python -m agent_banking.demo serve
+```
+
+Lệnh tạo một DOCX hướng dẫn và một XLSX biểu phí giả lập khi bạn chưa chỉ định nguồn. Chỉ mục và lịch sử demo lưu riêng dưới `agent_banking/outputs/demo`. Truy cập `http://127.0.0.1:8000`. Endpoint `/api/ready` xác nhận chỉ mục có dữ liệu. Dùng cùng `--source <thư_mục>` khi chạy cả hai lệnh nếu dùng tài liệu khác. Trình dựng demo dùng các API cloud đã cấu hình.
+
+### Tài khoản và phản hồi
+
+```text
+uv run python -m agent_banking.core.workspace_access --file agent_banking/outputs/workspace/accounts.json --username customer1 --role customer
+uv run python -m agent_banking.core.workspace_access --file agent_banking/outputs/workspace/accounts.json --username reviewer1 --role operator
+```
+
+Lệnh hỏi mật khẩu và lưu bản băm. Đặt `ABANK_ACCOUNTS_FILE=agent_banking/outputs/workspace/accounts.json` trong `.env` và khởi động lại. Trình duyệt yêu cầu đăng nhập HTTP Basic. Dùng HTTPS khi chạy qua mạng. Mỗi tài khoản có lịch sử riêng. Tài khoản `operator` có quyền xem và xóa trace, duyệt phản hồi và cập nhật phiếu nội bộ. Có thể đặt `ABANK_AGENT_DB` và `ABANK_OPERATIONS_DB` để dùng tệp lưu riêng của workspace.
+
+Dùng **Báo sai** dưới câu trả lời để lưu lý do cùng mã lượt chat và vị trí, phiên bản nguồn. Người vận hành dùng **Duyệt yêu cầu** để xác minh và tải các ca đã xác minh về làm dữ liệu kiểm thử.
+
+### Phiếu hỗ trợ
+
+Trong chế độ tài khoản, công cụ chat chuẩn bị bản nháp. Khách hàng kiểm tra nội dung và gửi từ **Hỗ trợ**. Khi chưa cấu hình dịch vụ ngoài, phiếu vào hàng đợi của người vận hành trong workspace.
+
+Để nối hệ thống tiếp nhận, đặt `ABANK_SUPPORT_TICKETS_URL` là địa chỉ HTTPS của tập phiếu và cấu hình `ABANK_SUPPORT_API_TOKEN`. Kết nối gửi `POST` với các trường `requester`, `issue_type` và `description` đã qua sàng lọc. Hệ thống tiếp nhận cần hỗ trợ `Idempotency-Key` và trả JSON có `ticket_id`, `status`. API `GET <địa_chỉ_tập_phiếu>/<ticket_id>` có cùng kiểu phản hồi. Trạng thái hỗ trợ gồm `received`, `in_progress`, `resolved` và `closed`. Trong lúc chưa có xác nhận từ hệ thống tiếp nhận, giao diện hiển thị trạng thái chờ. Gửi lại dùng cùng khóa yêu cầu.
+
+### Duyệt và quay lại bản kho tri thức
+
+Dựng chỉ mục ứng viên trong một thư mục riêng cho mỗi bản.
+
+```text
+uv run python -m agent_banking.evaluator.rebuild_knowledge --output agent_banking/outputs/knowledge-candidate/publications --ocr-docx-images
+uv run python -m agent_banking.evaluator.index_knowledge --publications agent_banking/outputs/knowledge-candidate/publications --index agent_banking/outputs/knowledge-candidate/index --require-complete --require-docx-images
+```
+
+Tạo một mảng JSON chứa ít nhất một ca chính sách theo ngày và một ca Excel. Mỗi ca có `id`, `query`, `source` đúng đường dẫn đã index, `document_version` là SHA-256 của tài liệu và `required_text` là đoạn chữ kỳ vọng. Ca chính sách cần `as_of` dạng `YYYY-MM-DD` và `page` theo số trang từ 1. Ca Excel cần `sheet_name` và `cell_range`, có thể thêm `as_of`. Thay các ngưỡng ví dụ dưới đây bằng ngưỡng nghiệm thu kho của bạn.
+
+```text
+uv run python -m agent_banking.evaluator.rag_quality_gate --index agent_banking/outputs/knowledge-candidate/index --release-checks agent_banking/outputs/workspace/checks.json --min-grounded-evidence-pct 80 --min-excel-source-figures-pct 90 --output agent_banking/outputs/knowledge-candidate/gate.json
+uv run python -m agent_banking.core.knowledge_release --file agent_banking/outputs/workspace/release.json approve --index agent_banking/outputs/knowledge-candidate/index --report agent_banking/outputs/knowledge-candidate/gate.json --reviewer reviewer1
+```
+
+Đặt `ABANK_KNOWLEDGE_RELEASE_FILE=agent_banking/outputs/workspace/release.json` và khởi động lại app để đọc chỉ mục đã duyệt. Để quay về bản trước, chạy lệnh dưới đây rồi khởi động lại.
+
+```text
+uv run python -m agent_banking.core.knowledge_release --file agent_banking/outputs/workspace/release.json rollback --reviewer reviewer1
+```

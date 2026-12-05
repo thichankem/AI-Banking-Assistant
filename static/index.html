@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Trợ lý AI A-Bank</title>
-    <link rel="stylesheet" href="/static/style.css?v=vip74">
+    <link rel="stylesheet" href="/static/style.css?v=vip75">
 </head>
 <body>
     <div class="chat-container is-empty" id="chatContainer">
@@ -60,6 +60,8 @@
                     <h2>Trợ lý AI A-Bank</h2>
                 </div>
                 <div class="header-right">
+                    <button type="button" id="workspaceSupportBtn" class="btn-debug" hidden>Hỗ trợ</button>
+                    <button type="button" id="workspaceReviewBtn" class="btn-debug" hidden>Duyệt yêu cầu</button>
                     <button type="button" id="debugTraceBtn" class="btn-debug" title="Mở bảng Debug &amp; Tracing chi tiết (Ctrl+Shift+D)">
                         <span class="debug-live-dot" id="debugLiveDot" hidden></span>
                         <span>Debug Trace</span>
@@ -277,7 +279,67 @@
         </div>
     </dialog>
 
+    <dialog id="answerFeedbackDialog" class="workspace-dialog" aria-labelledby="answerFeedbackHeading">
+        <form id="answerFeedbackForm">
+            <h2 id="answerFeedbackHeading">Báo sai câu trả lời</h2>
+            <label for="answerFeedbackReason">Nội dung cần kiểm tra</label>
+            <select id="answerFeedbackReason" name="reason" required>
+                <option value="">Chọn lý do</option>
+                <option value="wrong_amount">Sai số tiền hoặc mức phí</option>
+                <option value="wrong_date">Sai ngày hiệu lực</option>
+                <option value="wrong_citation">Sai nguồn trích dẫn</option>
+                <option value="other">Lý do khác</option>
+            </select>
+            <p id="answerFeedbackStatus" role="status"></p>
+            <div class="workspace-dialog-actions">
+                <button type="submit">Gửi phản hồi</button>
+                <button type="button" data-workspace-close>Đóng</button>
+            </div>
+        </form>
+    </dialog>
+
+    <dialog id="workspaceSupportDialog" class="workspace-dialog" aria-labelledby="workspaceSupportHeading">
+        <h2 id="workspaceSupportHeading">Phiếu hỗ trợ</h2>
+        <form id="workspaceSupportForm">
+            <label for="workspaceIssueType">Loại sự cố</label>
+            <select id="workspaceIssueType" name="issue_type" required>
+                <option value="">Chọn loại sự cố</option>
+                <option value="nuot_the_atm">ATM giữ thẻ</option>
+                <option value="mat_the_khoa_the">Mất thẻ hoặc khóa thẻ</option>
+                <option value="tra_soat_giao_dich">Tra soát giao dịch</option>
+                <option value="gian_lan_lua_dao">Nghi ngờ gian lận</option>
+                <option value="khac">Khác</option>
+            </select>
+            <label for="workspaceIssueDescription">Mô tả sự cố</label>
+            <textarea id="workspaceIssueDescription" name="description" rows="4" minlength="5" maxlength="1000" required
+                      aria-describedby="workspaceSupportPrivacy"></textarea>
+            <small id="workspaceSupportPrivacy">Bỏ qua mật khẩu, mã OTP và số thẻ đầy đủ.</small>
+            <div class="workspace-dialog-actions">
+                <button type="submit">Gửi phiếu</button>
+                <button type="button" id="workspaceRefreshTickets">Làm mới trạng thái</button>
+                <button type="button" data-workspace-close>Đóng</button>
+            </div>
+        </form>
+        <p id="workspaceSupportStatus" role="status"></p>
+        <ul id="workspaceTicketList" class="workspace-queue" aria-label="Phiếu của bạn"></ul>
+    </dialog>
+
+    <dialog id="workspaceReviewDialog" class="workspace-dialog" aria-labelledby="workspaceReviewHeading">
+        <h2 id="workspaceReviewHeading">Duyệt yêu cầu</h2>
+        <div class="workspace-dialog-actions">
+            <button type="button" id="workspaceReloadReview">Làm mới</button>
+            <button type="button" id="workspaceExportFeedback">Tải ca đã xác minh</button>
+            <button type="button" data-workspace-close>Đóng</button>
+        </div>
+        <p id="workspaceReviewStatus" role="status"></p>
+        <h3>Báo sai câu trả lời</h3>
+        <ul id="workspaceFeedbackQueue" class="workspace-queue"></ul>
+        <h3>Phiếu hỗ trợ nội bộ</h3>
+        <ul id="workspaceInternalQueue" class="workspace-queue"></ul>
+    </dialog>
+
+    <script src="/static/workspace.js?v=2"></script>
     <script src="/static/debug.js?v=vip74"></script>
-    <script src="/static/app.js?v=vip74"></script>
+    <script src="/static/app.js?v=vip78"></script>
 </body>
 </html>

@@ -154,6 +154,30 @@ def wrap_query_input(query_input):
     return query_input
 
 
+def _retrieval_index_signature(engine):
+    """Fingerprint a persistent Qdrant generation, bypassing unknown backends."""
+    store = getattr(engine, "vector_store", None)
+    if store is None or getattr(store, "use_memory", True):
+        return None
+    try:
+        store.refresh_if_changed()
+        if store.server_url and store._server_stamp is None:
+            return None
+        database = Path(store.storage_path) / "collection" / store.collection_name / "storage.sqlite"
+        if not store.server_url and not database.is_file():
+            return None
+        files = []
+        for suffix in ("-wal", "-journal"):
+            sidecar = Path(str(database) + suffix)
+            if sidecar.is_file():
+                stat = sidecar.stat()
+                files.append((suffix, stat.st_mtime_ns, stat.st_size))
+        signature = store._bm25_cache_signature(store.count())
+        return StateTracker.compute_text_hash(repr((store.storage_path, signature, files)))
+    except (AttributeError, OSError, RuntimeError, TypeError, ValueError):
+        return None
+
+
 def load_batch_queries(path: Path) -> list[dict]:
     """Accept JSON queries, legacy parsed records and text files with one query per line."""
     if path.suffix.lower() == ".txt":
@@ -529,79 +553,23 @@ def run_batch_retrieval(
         print("⚠️ Danh sach queries rong.")
         return []
 
-    # 3. Kiem tra cache cu tu StateTracker (chong trung lap)
+    # Versioned input signatures keep filters and duplicate query texts distinct.
     prev_results = {}
     prev_file = out_path / str(_RET_CFG["output_candidates_filename"])
     if prev_file.exists() and not force:
         try:
-            with open(prev_file, "r", encoding="utf-8") as fp:
-                prev_list = json.load(fp)
-                for item in prev_list:
-                    q = item.get("query", "")
-                    if q:
-                        prev_results[q] = item
-
-            # Kiem tra toi uu SKIP ALL
-            if len(prev_results) >= len(raw_queries) and len(raw_queries) > 0:
-                q_hash_map = {}
-                for item in raw_queries:
-                    raw_q = item.get("raw_query")
-                    if raw_q is None:
-                        raw_q = item.get("query", "")
-                    raw_q = str(raw_q).strip()
-
-                    norm_q = item.get("normalized_query")
-                    if norm_q is None or not str(norm_q).strip():
-                        norm_q = raw_q
-                    else:
-                        norm_q = str(norm_q).strip()
-
-                    kws = item.get("keywords_str")
-                    if kws is None:
-                        kws = ""
-                    else:
-                        kws = str(kws).strip()
-
-                    exp_q = item.get("expanded_query")
-                    if exp_q is None:
-                        exp_q = ""
-                    else:
-                        exp_q = str(exp_q).strip()
-
-                    q_hash_map[raw_q] = tracker.compute_text_hash(f"{raw_q}:{norm_q}:{kws}:{exp_q}:{top_k}")
-
-                if tracker.are_all_items_processed(q_hash_map):
-                    print(f"  ⏭️ [SKIP ALL] Tat ca {len(raw_queries)} queries da co ket qua Retrieval truoc do. Bo qua toan bo trong 0.0s!")
-
-                    # Bao dam retrieval_manifest.json luon duoc sinh ra o nhanh SKIP ALL
-                    write_retrieval_manifest(
-                        out_path=out_path,
-                        cfg=cfg,
-                        total_queries=len(raw_queries),
-                        processed_queries=0,
-                        skipped_queries=len(raw_queries),
-                        top_k=top_k,
-                        total_duration=0.0,
-                        avg_latency=0.0,
-                        avg_dense=0.0,
-                        avg_bm25=0.0
-                    )
-
-                    if output_dir is None:
-                        sync_downstream_candidates(prev_file)
-                    print(f"✅ [Retrieval Hoan Tat] Da xuat {len(prev_list)} ket qua vao: {prev_file} trong 0.0s")
-                    return prev_list
-        except Exception:
+            previous = json.loads(prev_file.read_text(encoding="utf-8"))
+            for item in previous:
+                if isinstance(item, dict) and item.get("input_signature"):
+                    prev_results[item["input_signature"]] = item
+        except (ValueError, OSError, TypeError):
             prev_results = {}
 
-    # 4. Khoi tao nhe truc tiep Engine (Lightweight Direct Engine Init)
     engine = resolve_retriever(
-        pipeline=pipeline,
-        retriever=retriever,
-        config=cfg,
-        use_memory=use_memory,
-        top_k=top_k
+        pipeline=pipeline, retriever=retriever, config=cfg,
+        use_memory=use_memory, top_k=top_k,
     )
+    index_signature = _retrieval_index_signature(engine)
 
     # 5. Thuc thi truy van cho tung cau hoi
     retrieval_results = []
@@ -682,11 +650,14 @@ def run_batch_retrieval(
         else:
             exp_query = str(exp_query).strip()
 
-        q_hash = tracker.compute_text_hash(f"{raw_q}:{norm_q}:{kws_str}:{exp_query}:{top_k}")
-        is_done = tracker.is_processed(raw_q, q_hash)
+        q_hash = tracker.compute_dict_hash({
+            "version": "retrieval-input-v2", "input": item, "top_k": top_k,
+            "index": index_signature,
+        })
+        is_done = index_signature is not None and tracker.is_processed(q_hash, q_hash)
 
-        if is_done and raw_q in prev_results and not force:
-            cached_res = dict(prev_results[raw_q])
+        if is_done and q_hash in prev_results and not force:
+            cached_res = dict(prev_results[q_hash])
             cached_res["query_id"] = q_id
             cached_res["query"] = raw_q
             cached_res["raw_query"] = raw_q
@@ -710,7 +681,7 @@ def run_batch_retrieval(
             retrieval_results.append(cached_res)
             skipped_count += 1
             preview_len = int(_RET_CFG["query_preview_chars"])
-            print(f"  [{q_id:02d}] [SKIP] '{raw_q[:preview_len]}...' (Da co candidates)")
+            print(f"  [{q_id}] [SKIP] '{raw_q[:preview_len]}...' (Da co candidates)")
         else:
             # Tai tao 100% 13 truong ParsedQuery
             parsed_obj = ParsedQuery(
@@ -754,6 +725,7 @@ def run_batch_retrieval(
 
             # Dong goi khoi ket qua giau sieu du lieu
             res = {
+                "input_signature": q_hash,
                 "query_id": q_id,
                 "query": raw_q,
                 "raw_query": raw_q,
@@ -768,10 +740,10 @@ def run_batch_retrieval(
                 "candidates": candidates
             }
             retrieval_results.append(res)
-            tracker.record_processed(raw_q, q_hash, {"candidates_count": len(candidates)})
+            tracker.record_processed(q_hash, q_hash, {"candidates_count": len(candidates)})
             new_count += 1
             preview_len = int(_RET_CFG["query_preview_chars"])
-            print(f"  [{q_id:02d}] [NEW]  '{raw_q[:preview_len]}...' -> Tim duoc {len(candidates)} candidates ({dt_ms}ms)")
+            print(f"  [{q_id}] [NEW]  '{raw_q[:preview_len]}...' -> Tim duoc {len(candidates)} candidates ({dt_ms}ms)")
 
     tracker.save()
     total_elapsed = round(time.time() - start_t, 2)

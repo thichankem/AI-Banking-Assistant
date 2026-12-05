@@ -1,0 +1,15 @@
+[
+  {
+    "name": "tra-bieu-phi",
+    "messages": [
+      "Biểu phí chuyển tiền trong bộ tài liệu mẫu là bao nhiêu?",
+      "Nêu rõ mức phí áp dụng cho chuyển tiền liên ngân hàng."
+    ]
+  },
+  {
+    "name": "quy-trinh",
+    "messages": [
+      "Trước khi xác nhận chuyển tiền cần kiểm tra những thông tin gì?"
+    ]
+  }
+]

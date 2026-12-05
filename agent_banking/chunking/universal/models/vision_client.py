@@ -300,24 +300,14 @@ class CloudVisionClient:
             output.append(character)
         return "".join(output)
 
-    def _try_parse_json(self, text):
-        if not isinstance(text, str):
-            return None
-        candidate = text.strip()
-        if candidate.startswith("```"):
-            start = candidate.find("\n")
-            end = candidate.rfind("```")
-            if start >= 0 and end > start:
-                candidate = candidate[start + 1:end].strip()
-        for value in (candidate, self._clean_trailing_commas(candidate)):
-            try:
-                return json.loads(value)
-            except (ValueError, TypeError):
-                pass
-        return None
-
     def _parse_and_validate_layout(self, text):
-        data = self._try_parse_json(text)
+        from .text_client import strict_json
+
+        try:
+            data = strict_json(text, allow_layout_list=True)
+        except json.JSONDecodeError:
+            # Retain support for the provider's common trailing-comma mistake.
+            data = strict_json(self._clean_trailing_commas(text), allow_layout_list=True)
         if not isinstance(data, dict):
             raise ValueError("Vision response is not a layout JSON object")
         if "elements" not in data:

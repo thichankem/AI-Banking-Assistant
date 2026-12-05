@@ -484,11 +484,15 @@ problem.md
 docs/*
 !docs/báo cáo tiến độ/
 !docs/báo cáo tiến độ/**
+/docs/báo cáo tiến độ/Báo cáo tiến độ v8.pdf
+/docs/báo cáo tiến độ/Báo cáo tiến độ v9.pdf
+/docs/báo cáo tiến độ/Báo cáo tiến độ v10.pdf
 doc/
 *.md
 !agent_banking/chunking/README.md
 !/agent_banking/agent/README.md
 !/agent_banking/agent/TUNING.md
+!/performance/README.md
 !/agent_banking/skills/*/SKILL.md
 !/agent_banking/skills/*/references/*.md
 *.markdown
@@ -542,6 +546,8 @@ test_*/
 test*.py
 *_test.py
 *_tests.py
+*_check.py
+*_checks.py
 run_*tests.py
 conftest.py
 **/conftest.py

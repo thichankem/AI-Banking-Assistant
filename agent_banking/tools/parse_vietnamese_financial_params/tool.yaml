@@ -1,7 +1,9 @@
 name: parse_vietnamese_financial_params
 title: Extract Vietnamese Financial Parameters
 description: Extract financial amounts (triệu, tỷ, k, củ), loan/savings terms (tháng,
-  năm), and interest rates from natural Vietnamese text using 0% regex.
+  năm), and interest rates from natural Vietnamese text using 0% regex. Use detected_fields
+  to distinguish explicit zero from missing input and clarify fields in parameter_issues
+  before calculating.
 inputSchema:
   $schema: https://json-schema.org/draft/2020-12/schema
   type: object
@@ -26,6 +28,17 @@ outputSchema:
       type: integer
     annual_rate_percent:
       type: number
+    detected_fields:
+      type: array
+      items:
+        enum: [amount_vnd, term_months, annual_rate_percent]
+      uniqueItems: true
+      description: Financial fields with a single usable value extracted from the query.
+    parameter_issues:
+      type: object
+      additionalProperties:
+        type: string
+      description: Financial fields that could not be resolved without clarification.
     is_first_time_new_device:
       type: boolean
     has_verified_chip_cccd:

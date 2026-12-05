@@ -20,6 +20,7 @@ from .typography import (
     resolve_run_font_pt,
 )
 from .inline_content import paragraph_parts
+from .numbering import WordNumbering
 from .tables import read_table
 from .openxml import (
     EMBEDDED_CONTENT,
@@ -112,6 +113,8 @@ class _DocxReader:
                    "units": [], "assets": {}, "warnings": [], "relations": []}
         self._unit_ids = set()
         self._part_name = "word/document.xml"
+        self._numbering = WordNumbering(self.document, self.ir["warnings"])
+        self._list_labels = {}
 
     def extract(self):
         body, part = self.document.element.body, self.document.part
@@ -181,6 +184,7 @@ class _DocxReader:
         return unit_id
 
     def _walk_part(self, container, part, region):
+        self._list_labels.update(self._numbering.scan(container, self._hidden_run))
         for node in content_nodes(container, hidden_run=self._hidden_run):
             code = None
             if local_name(node) in EMBEDDED_CONTENT:
@@ -225,12 +229,17 @@ class _DocxReader:
                 continue
             if not value.strip():
                 continue
+            numbering = self._list_labels.get(node)
+            if segment == 0 and numbering:
+                value = numbering["prefix"] + value
             kind = "paragraph"
             if level and segment == 0:
                 kind = "heading"
             elif paragraph.style is not None and paragraph.style.style_id == "Caption":
                 kind = "caption"
             block = self._append(kind, value, node, region, inline_segment=segment, hyperlinks=hyperlinks)
+            if segment == 0 and numbering:
+                block["numbering"] = {key: numbering[key] for key in ("num_id", "level", "marker")}
             if language:
                 block["source_language"] = language
             if kind == "heading":
@@ -286,6 +295,7 @@ class _DocxReader:
         table, units, attachments = read_table(
             node, self.document, part, self._script_styles, self._hidden_run, prefix, parent_cell,
             include_images=self.image_ocr is not None,
+            list_labels=self._list_labels,
         )
         if not table["grid"]:
             return

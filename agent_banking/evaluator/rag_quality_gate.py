@@ -12,18 +12,25 @@ COMPLIANCE WITH GEMINI.md:
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import date
+from hashlib import sha256
 import json
 from pathlib import Path
 import random
 import sys
 import time
+from types import SimpleNamespace
 
 import openpyxl
 
 from agent_banking.chunking.universal.enrichment.contextual_enricher import strip_ui_noise_for_context
+from agent_banking.chunking.universal.extraction.sources import source_key
+from agent_banking.chunking.universal.extraction.xlsx.package import CellRange
 from agent_banking.config.settings import settings
 from agent_banking.core.search_text import search_key
 from agent_banking.core.numeric_tokens import extract_canonical_numeric_tokens
+from agent_banking.core.document_revisions import is_document_version
+from agent_banking.core.knowledge_release import index_snapshot
 from agent_banking.tools.rag_tool import BankingRAGTool, _parse_source_code, _source_stem
 
 if hasattr(sys.stdout, "reconfigure"):
@@ -31,6 +38,7 @@ if hasattr(sys.stdout, "reconfigure"):
 
 _DS_CFG = settings.get("evaluator.datasets")
 _GATE_CFG = settings.get("evaluator.rag_quality_gate")
+_REFERENCE_CORRECTIONS = Path(__file__).with_name("reference_corrections.json")
 
 
 def _source_code_key(text: str) -> str:
@@ -93,6 +101,56 @@ def _expects_absent_evidence(anchor):
     return quote == marker and (section == marker or section.startswith(marker + " "))
 
 
+def apply_reviewed_evidence(cases, path=_REFERENCE_CORRECTIONS):
+    """Replace the reviewed composite quotes with separate page-bound excerpts."""
+    reviews = json.loads(path.read_bytes()).get("evidence_corrections", {})
+    applied = []
+    prepared = []
+    for case in cases:
+        cid = case["id"]
+        review = reviews.get(cid)
+        if review is None:
+            prepared.append(case)
+            continue
+        anchors = list(case.get("evidence", []))
+        candidates = []
+        for index, anchor in enumerate(anchors):
+            quote = str(anchor.get("verbatim_quote") or anchor.get("quote") or "")
+            source = source_key(anchor.get("source_path", "")).removeprefix("a_bank/")
+            if (source == source_key(review["source"]).removeprefix("a_bank/")
+                    and sha256(quote.encode("utf-8")).hexdigest() == review["original_quote_sha256"]):
+                candidates.append(index)
+        if len(candidates) != 1:
+            raise ValueError("Original evidence changed since review: " + cid)
+        replacements = [{
+            "source_path": review["source"],
+            "source_sha256": review["source_sha256"],
+            "source_page": excerpt["page"],
+            "verbatim_quote": excerpt["quote"],
+        } for excerpt in review["excerpts"]]
+        if not replacements:
+            raise ValueError("Reviewed evidence needs at least one excerpt: " + cid)
+        index = candidates[0]
+        anchors[index:index + 1] = replacements
+        prepared.append({**case, "evidence": anchors})
+        applied.append(cid)
+    return prepared, applied
+
+
+def _anchor_matches_document(anchor, document, code):
+    source = anchor["source_path"]
+    document_source = document.get("source", "")
+    if "source_sha256" not in anchor:
+        return _matches_target(document_source, {_source_stem(source)}, {code})
+    metadata = document.get("business_metadata") or {}
+    citation = metadata.get("citation") or {}
+    return (
+        source_key(document_source).removeprefix("a_bank/") == source_key(source).removeprefix("a_bank/")
+        and metadata.get("document_version") == anchor["source_sha256"]
+        and anchor["source_page"] in (citation.get("page_numbers") or ())
+    )
+
+
 def _anchor_hits(case, documents):
     hits = []
     for anchor in case.get("evidence", ()):
@@ -104,9 +162,12 @@ def _anchor_hits(case, documents):
         code = _source_code_key(source)
         located = False
         for document in documents:
-            if not _matches_target(document.get("source", ""), {_source_stem(source)}, {code}):
+            if not _anchor_matches_document(anchor, document, code):
                 continue
-            text = search_key(document.get("content", "") + " " + document.get("parent_content", ""))
+            text = document.get("content", "")
+            if "source_sha256" not in anchor:
+                text += " " + document.get("parent_content", "")
+            text = search_key(text)
             heading = search_key(document.get("section_title", "") + " " + document.get("breadcrumb", ""))
             if quote and f" {quote} " in f" {text} " or not quote and section and section in heading:
                 located = True
@@ -146,7 +207,7 @@ def _grounded_anchor_hits(case, documents):
         code = _source_code_key(source)
         target_docs = []
         for document in documents:
-            if _matches_target(document.get("source", ""), {_source_stem(source)}, {code}):
+            if _anchor_matches_document(anchor, document, code):
                 target_docs.append(document)
         if not target_docs:
             hits.append(False)
@@ -262,6 +323,77 @@ def _load_excel_350(root: Path, limit: int) -> list:
     return cases
 
 
+def load_release_checks(path):
+    cases = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(cases, list) or not cases:
+        raise ValueError("Release checks must be a nonempty array")
+    identifiers = set()
+    kinds = set()
+    for case in cases:
+        if not isinstance(case, dict) or any(
+            not isinstance(case.get(key), str) or not case[key].strip()
+            for key in ("id", "query", "source", "document_version", "required_text")
+        ):
+            raise ValueError("Each release check requires an ID, query, source, version and expected text")
+        if case["id"] in identifiers or not is_document_version(case["document_version"]) or not search_key(case["required_text"]):
+            raise ValueError("Invalid or repeated release check")
+        identifiers.add(case["id"])
+        as_of = case.get("as_of")
+        if as_of is not None and (not isinstance(as_of, str) or date.fromisoformat(as_of).isoformat() != as_of):
+            raise ValueError("Use YYYY-MM-DD for release check dates")
+        if "sheet_name" in case or "cell_range" in case:
+            if not isinstance(case.get("sheet_name"), str) or not case["sheet_name"].strip():
+                raise ValueError("An Excel release check requires a sheet and cell range")
+            CellRange.parse(case.get("cell_range"))
+            kinds.add("excel")
+        else:
+            if not as_of or type(case.get("page")) is not int or case["page"] < 1:
+                raise ValueError("A policy release check requires a date and source page")
+            kinds.add("policy")
+    if kinds != {"excel", "policy"}:
+        raise ValueError("Provide both an Excel check and a dated policy check")
+    return cases
+
+
+def _includes_cells(ranges, target):
+    for value in ranges:
+        try:
+            bounds = CellRange.parse(value)
+        except ValueError:
+            continue
+        if bounds.contains(target.top, target.left) and bounds.contains(target.bottom, target.right):
+            return True
+    return False
+
+
+def evaluate_release_checks(cases, tool):
+    checks = []
+    for case in cases:
+        result = tool.execute(case["query"], as_of=case.get("as_of"))
+        expected_text = " " + search_key(case["required_text"]) + " "
+        passed = False
+        for document in result.get("documents", ()):
+            meta = document.get("business_metadata", {})
+            citation = meta.get("citation", {})
+            if (source_key(document.get("source", "")) != source_key(case["source"])
+                    or meta.get("document_version") != case["document_version"]
+                    or expected_text not in " " + search_key(document.get("content", "")) + " "):
+                continue
+            if case.get("as_of") and meta.get("temporal", {}).get("status") != "effective":
+                continue
+            if "sheet_name" in case:
+                if citation.get("sheet_name") != case["sheet_name"] or not _includes_cells(
+                    citation.get("cell_ranges") or (), CellRange.parse(case["cell_range"]),
+                ):
+                    continue
+            elif case["page"] not in (citation.get("page_numbers") or ()):
+                continue
+            passed = True
+            break
+        checks.append({"id": case["id"], "passed": passed})
+    return checks
+
+
 def main():
     parser = argparse.ArgumentParser(description="Automated RAG Quality Gate Benchmark CLI")
     parser.add_argument("--limit-785", type=int, default=int(_GATE_CFG["default_limit_785"]), help="Stratified sample size from 785 suite (0 = all)")
@@ -271,14 +403,38 @@ def main():
     parser.add_argument("--skip-rerank", action="store_true", help="Skip Cloud Cross-Encoder step (faster candidate pool check)")
     parser.add_argument("--min-hit45-pct", type=float, default=0.0, help="Exit non-zero if 785 Hit@45%% drops below this threshold")
     parser.add_argument("--min-excel-hit45-pct", type=float, default=0.0, help="Exit non-zero if Excel-350 Hit@45%% drops below this threshold")
+    parser.add_argument("--index", type=Path, help="Read an isolated, verified local Qdrant candidate")
+    parser.add_argument("--min-grounded-evidence-pct", type=float, default=0.0)
+    parser.add_argument("--min-excel-source-figures-pct", type=float, default=0.0)
+    parser.add_argument("--release-checks", type=Path, help="JSON of dated-policy and exact-cell Excel checks")
     parser.add_argument("--output", type=Path, default=Path("agent_banking/evaluator/output/rag_quality_gate_report.json"))
     args = parser.parse_args()
+    for threshold in (args.min_hit45_pct, args.min_excel_hit45_pct, args.min_grounded_evidence_pct,
+                      args.min_excel_source_figures_pct):
+        if not 0 <= threshold <= 100:
+            parser.error("Each threshold must be between 0 and 100")
+    release_cases = []
+    tested_snapshot = None
+    if args.index:
+        args.index = args.index.resolve()
+        tested_snapshot = index_snapshot(args.index)
+    if args.release_checks:
+        if not args.index or args.skip_rerank or not all(
+            threshold > 0 for threshold in (args.min_grounded_evidence_pct, args.min_excel_source_figures_pct)
+        ):
+            parser.error("Release checks require --index, reranking and positive evidence and Excel thresholds")
+        release_cases = load_release_checks(args.release_checks)
 
     from agent_banking.pipeline import BankingRAGPipeline
 
     root = Path(__file__).resolve().parents[2]
     t_init0 = time.perf_counter()
-    pipeline = BankingRAGPipeline()
+    if args.index:
+        pipeline = BankingRAGPipeline(config=SimpleNamespace(
+            ABANK_QDRANT_STORAGE_PATH=str(args.index), QDRANT_SERVER_URL="", QDRANT_SERVER_API_KEY="",
+        ))
+    else:
+        pipeline = BankingRAGPipeline()
     if args.skip_rerank:
         pipeline.reranker = _HybridOrder()
     init_ms = round((time.perf_counter() - t_init0) * 1000.0, 1)
@@ -290,7 +446,7 @@ def main():
         cache_mb = round(cache_file.stat().st_size / (1024.0 * 1024.0), 2)
 
     try:
-        cases_785 = _select_balanced_785(root, args.limit_785, args.seed)
+        cases_785, reviewed_evidence_ids = apply_reviewed_evidence(_select_balanced_785(root, args.limit_785, args.seed))
         group_stats = {}
         misses_785 = []
         evidence_misses = []
@@ -465,6 +621,7 @@ def main():
             "corpus_chunks": pipeline.vector_store.count(),
             "master_785_sample": {
                 "count": len(cases_785),
+                "reviewed_evidence_ids": reviewed_evidence_ids,
                 "groups": group_stats,
                 "misses": sorted(misses_785, key=lambda x: x["id"])[:25],
                 "evidence_misses": sorted(evidence_misses, key=lambda x: x["id"]),
@@ -483,11 +640,7 @@ def main():
                 "evidence_misses": sorted(excel_evidence_misses, key=lambda x: x["id"]),
             },
         }
-        out_path = args.output
-        if not out_path.is_absolute():
-            out_path = root / out_path
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        out_path.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+        release_results = evaluate_release_checks(release_cases, rag_tool)
 
         print(f"COLD INIT: {init_ms} ms | BM25 CACHE: {cache_mb} MB | CHUNKS: {report['corpus_chunks']}")
         for grp, gs in sorted(group_stats.items()):
@@ -519,6 +672,34 @@ def main():
         gate_failures.append(f"785 Hit@45 {hit45_785_pct:.2f}% < min {args.min_hit45_pct:.2f}%")
     if args.min_excel_hit45_pct > 0.0 and len(excel_cases) > 0 and report["excel_350"]["hit45_pct"] < args.min_excel_hit45_pct:
         gate_failures.append(f"Excel Hit@45 {report['excel_350']['hit45_pct']:.2f}% < min {args.min_excel_hit45_pct:.2f}%")
+    anchors = sum(group["anchor_count"] for group in group_stats.values())
+    grounded_pct = 100 * sum(group["grounded_anchor_hits"] for group in group_stats.values()) / max(1, anchors)
+    excel_pct = 100 * excel_source_numeric_hits / max(1, excel_source_numeric_cases)
+    for label, actual, minimum, samples in (
+        ("Grounded evidence", grounded_pct, args.min_grounded_evidence_pct, anchors),
+        ("Excel source-backed figures", excel_pct, args.min_excel_source_figures_pct, excel_source_numeric_cases),
+    ):
+        if minimum and (not samples or actual < minimum):
+            gate_failures.append(f"{label} {actual:.2f}% < min {minimum:.2f}% or has no samples")
+    for check in release_results:
+        if not check["passed"]:
+            gate_failures.append("Release check failed: " + check["id"])
+    if args.index:
+        if index_snapshot(args.index) != tested_snapshot:
+            gate_failures.append("Index changed while running the quality gate")
+        report.update(index_path=str(args.index), index_snapshot=tested_snapshot)
+    report["release_gate"] = {
+        "passed": bool(release_cases) and not gate_failures,
+        "grounded_evidence_pct": round(grounded_pct, 2),
+        "excel_source_figures_pct": round(excel_pct, 2),
+        "checks": release_results,
+        "failures": gate_failures,
+    }
+    from agent_banking.chunking.publication_io import atomic_json
+    out_path = args.output
+    if not out_path.is_absolute():
+        out_path = root / out_path
+    atomic_json(out_path, report)
     if gate_failures:
         raise SystemExit("Quality gate failed: " + "; ".join(gate_failures))
 

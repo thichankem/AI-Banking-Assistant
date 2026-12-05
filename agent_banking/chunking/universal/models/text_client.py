@@ -10,10 +10,12 @@ import urllib.error
 import urllib.request
 
 from agent_banking.config.settings import settings
+from agent_banking.core.model_json import ModelJSONDecoder
 from agent_banking.core.model_routing import apply_chat_options, ordered_candidates, request_metadata, usage_metadata
 from agent_banking.tracing.tracer import annotate_span, trace_span
 
 logger = logging.getLogger("chunking.models")
+_JSON_DECODER = ModelJSONDecoder()
 _TEXT_CFG = settings.get("chunking.models.text_client")
 MAX_CLOUD_ATTEMPTS = _TEXT_CFG["max_cloud_attempts"]
 _DEFAULT_MAX_OUTPUT_TOKENS = _TEXT_CFG["default_max_output_tokens"]
@@ -73,7 +75,7 @@ def ordered_parallel(operation, items, workers):
 
 def read_response(response, streaming=False):
     if not streaming:
-        return json.load(response)
+        return _JSON_DECODER.decode(response.read().decode("utf-8-sig"))
     content = []
     model = None
     usage = {}
@@ -87,28 +89,47 @@ def read_response(response, streaming=False):
         if event == "[DONE]":
             completed = True
             return
-        data = json.loads(event)
+        data = _JSON_DECODER.decode(event)
         if not isinstance(data, dict) or "error" in data:
             raise ValueError("Cloud stream returned an invalid event")
         event_count += 1
         if event_count % _STREAM_LOG_INTERVAL == 0:
             logger.info("Model stream active: %s events, %s final-content characters", event_count, sum(len(part) for part in content))
         model = data.get("model", model)
-        if data.get("usage"):
+        if data.get("usage") is not None:
+            if not isinstance(data["usage"], dict):
+                raise ValueError("Cloud stream returned invalid usage")
             usage = data["usage"]
-        for choice in data.get("choices", []):
+        choices = data.get("choices", [])
+        if not isinstance(choices, list) or any(not isinstance(choice, dict) for choice in choices):
+            raise ValueError("Cloud stream returned invalid choices")
+        for choice in choices:
             if choice.get("index", 0) != 0:
                 continue
-            text = (choice.get("delta") or {}).get("content")
-            if isinstance(text, str):
+            delta = choice.get("delta")
+            if delta is None:
+                delta = {}
+            if not isinstance(delta, dict):
+                raise ValueError("Cloud stream returned an invalid delta")
+            text = delta.get("content")
+            reported_finish = choice.get("finish_reason")
+            if (text is not None and not isinstance(text, str)
+                    or reported_finish is not None and not isinstance(reported_finish, str)):
+                raise ValueError("Cloud stream returned invalid content or finish reason")
+            if finish is not None and (text or reported_finish):
+                raise ValueError("Cloud stream returned data after the final choice")
+            if text:
                 content.append(text)
             # Reasoning deltas are intentionally neither stored nor exposed.
-            if choice.get("finish_reason"):
-                finish = choice["finish_reason"]
-    for raw in response:
+            if reported_finish:
+                finish = reported_finish
+    for index, raw in enumerate(response):
         line = raw.decode("utf-8").rstrip("\r\n")
-        if line.startswith("data:"):
-            fields.append(line[5:].lstrip())
+        if index == 0:
+            line = line.removeprefix("\ufeff")
+        field, _, value = line.partition(":")
+        if field == "data":
+            fields.append(value.removeprefix(" "))
         elif not line and fields:
             consume("\n".join(fields))
             fields = []
@@ -127,29 +148,16 @@ def read_response(response, streaming=False):
 def strict_json(text, allow_layout_list=False):
     if not isinstance(text, str) or not text.strip():
         raise ValueError("Model did not return final JSON content")
-    candidate = text.strip()
+    candidate = text.strip().removeprefix("\ufeff").strip()
     if candidate.startswith("```"):
         lines = candidate.splitlines()
         if len(lines) >= 3 and lines[0].strip().casefold() in ("```", "```json") and lines[-1].strip() == "```":
             candidate = "\n".join(lines[1:-1])
-    value = json.loads(candidate, parse_constant=_reject_nonfinite, object_pairs_hook=_strict_object)
+    value = _JSON_DECODER.decode(candidate)
     if allow_layout_list and isinstance(value, list) and all(isinstance(item, dict) and "type" in item for item in value):
         value = {"headings": [], "elements": value}
     if not isinstance(value, dict):
         raise ValueError("Model response must be a JSON object")
-    return value
-
-
-def _reject_nonfinite(_):
-    raise ValueError("Model JSON contains a non-finite number")
-
-
-def _strict_object(pairs):
-    value = {}
-    for key, item in pairs:
-        if key in value:
-            raise ValueError("Model JSON contains a duplicate object key")
-        value[key] = item
     return value
 
 

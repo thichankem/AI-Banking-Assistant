@@ -54,6 +54,7 @@ _SHORT_ABBREVIATIONS = frozenset(_BOUND_RULES["short_abbreviations"])
 _MAX_ABBREV_TOKEN_LEN = _BOUND_RULES["max_abbrev_token_len"]
 _SENTENCE_PUNCTUATION = tuple(_BOUND_RULES["sentence_punctuation"])
 _SENTENCE_CLOSING = tuple(_BOUND_RULES["sentence_closing"])
+_SENTENCE_OPENING = ('"', "'", "“", "‘", "«", "(", "[")
 _INVISIBLE_TEXT_CHARS = _BOUND_RULES["invisible_text_chars"]
 
 
@@ -62,13 +63,8 @@ def _is_probable_abbreviation(raw_token):
     if not lowered or lowered in _SHORT_ABBREVIATIONS:
         return True
     stem = lowered[:-1]
-    if not stem or stem.isdecimal():
-        return True
-    # Dots inside a short token (e.g. "v.v.", "A.B.") or single-character
-    # initials (e.g. "A.", "I.") are typically prefixes or abbreviations.
-    if "." in stem or len(stem) == 1:
-        return True
-    return False
+    # Single initials and dotted initials are usually abbreviations.
+    return all(len(part) == 1 and part.isalpha() for part in stem.split("."))
 
 
 def find_sentence_gap_ends(text, use_decision_for_dots=True, cache=None, ir=None):
@@ -76,40 +72,55 @@ def find_sentence_gap_ends(text, use_decision_for_dots=True, cache=None, ir=None
     ambiguous_dots = []
     i = 0
     word_start = 0
+    first_word_start = None
     punctuation = _SENTENCE_PUNCTUATION
     closing = _SENTENCE_CLOSING
     n = len(text)
     while i < n:
+        if first_word_start is None and not text[i].isspace():
+            first_word_start = i
         if text[i] in ('\r', '\n'):
             while i < n and text[i] in ('\r', '\n'):
                 i += 1
             ends.append(i)
             word_start = i
+            first_word_start = None
         elif text[i] in punctuation:
             dot_index = i
-            punct_char = text[i]
             token_length = i + 1 - word_start
             if token_length <= _MAX_ABBREV_TOKEN_LEN:
                 raw_token = text[word_start:i + 1]
             else:
                 raw_token = ""
             i += 1
+            while i < n and text[i] in punctuation:
+                i += 1
+            single_period = text[dot_index] == "." and i == dot_index + 1
             while i < n and text[i] in closing:
                 i += 1
             if i < n and text[i].isspace():
                 line_gap = False
                 while i < n and text[i].isspace():
-                    line_gap = line_gap or text[i] in ('\r', '\n')
+                    if text[i] in ('\r', '\n'):
+                        line_gap = True
                     i += 1
+                starts_line = word_start == first_word_start
                 word_start = i
+                next_word = i
+                while next_word < n and text[next_word] in _SENTENCE_OPENING:
+                    next_word += 1
                 if line_gap:
                     ends.append(i)
-                elif i < n and (text[i].isalpha() or text[i].isdigit()):
-                    if punct_char == '.' and token_length <= _MAX_ABBREV_TOKEN_LEN:
+                    first_word_start = None
+                elif next_word < n and text[next_word].isalnum():
+                    if single_period and token_length <= _MAX_ABBREV_TOKEN_LEN:
+                        numeric_label = starts_line and raw_token[:-1].replace(".", "").isdecimal()
+                        if numeric_label:
+                            continue
                         if _is_probable_abbreviation(raw_token):
-                            if use_decision_for_dots and not raw_token[:-1].strip().isdecimal():
+                            if use_decision_for_dots:
                                 ambiguous_dots.append((dot_index, i, raw_token))
-                        elif text[i].isupper() or text[i].isdigit():
+                        elif text[next_word].isupper() or text[next_word].isdigit():
                             ends.append(i)
                         elif use_decision_for_dots:
                             ambiguous_dots.append((dot_index, i, raw_token))

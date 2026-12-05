@@ -15,7 +15,8 @@ from .openxml import (
 )
 
 
-def read_table(node, document, part, script_styles, hidden_run, cell_prefix, parent_cell, *, include_images=False):
+def read_table(node, document, part, script_styles, hidden_run, cell_prefix, parent_cell, *, include_images=False,
+               list_labels=None):
     rows = table_items(node, qn("w:tr"))
     grid = []
     cells = []
@@ -58,7 +59,8 @@ def read_table(node, document, part, script_styles, hidden_run, cell_prefix, par
                         raise ValueError("Invalid nonpositive table gridSpan")
                 merge = cell_props.find(qn("w:vMerge"))
             cell_id = cell_prefix + str(row_index) + ":" + str(column)
-            text, cell_units, hyperlinks, children = _read_cell(cell, part, script_styles, hidden_run, include_images)
+            text, cell_units, hyperlinks, children = _read_cell(
+                cell, part, script_styles, hidden_run, include_images, list_labels)
             record = {"id": cell_id, "row": row_index, "column": column,
                       "row_span": 1, "col_span": colspan, "text": text,
                       "xpath": cell.getroottree().getpath(cell)}
@@ -122,7 +124,7 @@ def _cell_content(node):
             yield from _cell_content(child)
 
 
-def _read_cell(cell, part, script_styles, hidden_run, include_images):
+def _read_cell(cell, part, script_styles, hidden_run, include_images, list_labels=None):
     units = []
     hyperlinks = []
     attachments = []
@@ -135,6 +137,10 @@ def _read_cell(cell, part, script_styles, hidden_run, include_images):
             offset += 1  # The newline between authored paragraphs or equations.
         fragments = []
         if kind == "p":
+            numbering = (list_labels or {}).get(node)
+            if numbering:
+                fragments.append(numbering["prefix"])
+                offset += len(numbering["prefix"])
             parts = paragraph_parts(node, part, script_styles, hidden_run, include_images=include_images)
         else:
             parts = (("text", native_math(node), []),)

@@ -54,8 +54,12 @@ def configured_qdrant_path(config):
 
 
 def configured_qdrant_connection(config):
-    server_url = getattr(config, "QDRANT_SERVER_URL", "") or settings.env("ABANK_QDRANT_SERVER_URL", "").strip()
-    server_key = getattr(config, "QDRANT_SERVER_API_KEY", "") or settings.secret("ABANK_QDRANT_SERVER_API_KEY").get_secret_value()
+    server_url = getattr(config, "QDRANT_SERVER_URL", None)
+    if server_url is None:
+        server_url = settings.env("ABANK_QDRANT_SERVER_URL", "").strip()
+    server_key = getattr(config, "QDRANT_SERVER_API_KEY", None)
+    if server_key is None and server_url:
+        server_key = settings.secret("ABANK_QDRANT_SERVER_API_KEY").get_secret_value()
     return {
         "storage_path": configured_qdrant_path(config),
         "server_url": server_url,

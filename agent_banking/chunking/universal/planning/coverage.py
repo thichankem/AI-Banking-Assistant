@@ -36,6 +36,12 @@ def validate_coverage(planner):
             values.update(data.get("headers", []))
             values.update(value for row in data.get("header_grid", []) for value in row)
         table_values[table_id] = {normalize(value) for value in values}
+    repeated_headers = {
+        (block["id"], location["source_block_id"], location["source_row"]): row
+        for block in planner.ir["blocks"] if block["type"] == "table"
+        for occurrence in block["table_data"].get("header_occurrences", ())
+        for location, row in zip(occurrence["row_provenance"], occurrence["grid"], strict=True)
+    }
     skipped = {block["id"]: block for block in planner.ir["blocks"]
                if block["type"] == "image" and (excluded_image(block) or is_furniture_block(block))}
     excluded_units = []
@@ -62,7 +68,13 @@ def validate_coverage(planner):
         elif "row" in unit and "column" in unit:
             row, column = unit["row"], unit["column"]
             grid = block["table_data"]["grid"]
-            if not (0 <= row < len(grid) and 0 <= column < len(grid[row]) and grid[row][column] == unit["text"]):
+            if unit.get("source_block_id") and 0 <= row < block["table_data"]["header_row_count"]:
+                values = repeated_headers.get((block["id"], unit["source_block_id"], row), ())
+            elif 0 <= row < len(grid):
+                values = grid[row]
+            else:
+                values = ()
+            if not (0 <= column < len(values) and values[column] == unit["text"]):
                 missing.append(unit["id"])
         else:
             values = table_values.get(block["id"], set())

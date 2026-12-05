@@ -5,7 +5,7 @@ from collections import defaultdict
 from agent_banking.config.settings import settings
 from ..text.language import projected_offset, vietnamese_projection
 from .source_spans import find_word_starts
-from .table_rendering import table_markdown
+from .table_rendering import markdown_row, table_markdown
 
 _MAX_CHARS_MULTIPLIER = settings.get("chunking.planning.parent_context.max_chars_multiplier")
 
@@ -25,6 +25,7 @@ def materialize_parents(planner):
         parent["child_chunk_ids"] = chunks_by_parent[parent_id]
         pieces = []
         offsets = {}
+        table_rows = {}
         offset = 0
         for block_id in parent["block_ids"]:
             block = planner.block_map[block_id]
@@ -32,7 +33,10 @@ def materialize_parents(planner):
                 continue
             if block["type"] == "table":
                 table = block["table_data"]
-                piece = table_markdown(table["headers"], table["rows"])
+                header = table_markdown(table["headers"], [])
+                rows = [markdown_row(row) for row in table["rows"]]
+                piece = "\n".join([header, *rows])
+                table_rows[block_id] = (header, rows)
             else:
                 piece = vietnamese_projection(block)
             if piece:
@@ -40,7 +44,7 @@ def materialize_parents(planner):
                 offsets[block_id] = (offset, offset + len(piece))
                 offset += len(piece) + 2
         parent["content"] = "\n\n".join(pieces)
-        planner.parent_text_index[parent_id] = (offsets, find_word_starts(parent["content"]))
+        planner.parent_text_index[parent_id] = (offsets, find_word_starts(parent["content"]), table_rows)
 
 
 def windowed_parent_content(planner, chunk, parent):
@@ -69,7 +73,7 @@ def _window(full_content, word_starts, start, end, limit, max_chars):
     first_word = max(0, bisect_right(word_starts, start) - 1)
     last_word = bisect_left(word_starts, end)
     used_words = last_word - first_word
-    if limit and used_words >= limit:
+    if (limit and used_words >= limit) or end - start > max_chars:
         return None
     if not limit:
         limit = len(word_starts)
@@ -94,10 +98,19 @@ def _window(full_content, word_starts, start, end, limit, max_chars):
 def _section_window(planner, chunk, parent):
     full_content = parent["content"]
     child_content = chunk["content"]
-    offsets, word_starts = planner.parent_text_index[chunk["parent_id"]]
+    offsets, word_starts, table_rows = planner.parent_text_index[chunk["parent_id"]]
     limit = planner.max_parent_words
     max_chars = planner.budget.maximum * _MAX_CHARS_MULTIPLIER
     provenance = chunk["business_metadata"]["provenance"]
+    table = chunk.get("table_data")
+    if table and table["row_end"] > table["row_start"]:
+        if (not limit or len(word_starts) <= limit) and len(full_content) <= max_chars:
+            return full_content
+        header, rows = table_rows[table["table_id"]]
+        if table["row_end"] - table["row_start"] < len(rows):
+            window = _table_window(table, header, rows, limit, max_chars)
+            if window:
+                return window
     start = -1
     end = -1
     source_spans = provenance.get("source_spans", [])
@@ -117,9 +130,7 @@ def _section_window(planner, chunk, parent):
         if start >= 0:
             end = start + len(child_content)
     if start < 0 and ranges:
-        # Table fragments repeat headers or render projected rows, so they are
-        # not literal substrings of the section. Window around their source
-        # blocks instead, which keeps sibling rows and surrounding prose.
+        # Window around source blocks when the rendered child has no literal match.
         start = min(item[0] for item in ranges)
         end = max(item[1] for item in ranges)
     if start >= 0:
@@ -135,6 +146,36 @@ def _section_window(planner, chunk, parent):
         if (not limit or len(with_heading.split()) <= limit) and len(with_heading) <= max_chars:
             return with_heading
     return child_content
+
+
+def _table_window(table, header, rows, limit, max_chars):
+    left = table["row_start"] - table["header_row_count"]
+    right = table["row_end"] - table["header_row_count"]
+    wanted = "\n".join([header, *rows[left:right]])
+    words_left = limit - len(wanted.split())
+    chars_left = max_chars - len(wanted)
+    if chars_left < 0 or limit and words_left < 0:
+        return None
+
+    def cost(row):
+        return len(row.split()), len(row) + 1
+
+    while True:
+        previous = (left, right)
+        if left > 0:
+            words, chars = cost(rows[left - 1])
+            if chars <= chars_left and (not limit or words <= words_left):
+                left -= 1
+                words_left -= words
+                chars_left -= chars
+        if right < len(rows):
+            words, chars = cost(rows[right])
+            if chars <= chars_left and (not limit or words <= words_left):
+                right += 1
+                words_left -= words
+                chars_left -= chars
+        if (left, right) == previous:
+            return "\n".join([header, *rows[left:right]])
 
 
 def _subtree_content(planner, parent_id):

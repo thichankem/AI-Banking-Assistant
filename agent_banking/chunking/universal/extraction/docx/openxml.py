@@ -192,8 +192,9 @@ def _math_latex(node):
         return opt_arg("e") + "_{" + opt_arg("lim") + "}"
     if name == "limUpp":
         return opt_arg("e") + "^{" + opt_arg("lim") + "}"
-    if name in ("acc", "bar", "box"):
+    if name == "box":
         return arg("e")
+    # Accents and bars preserve their visual marks through the OMML fallback.
     raise ValueError("Unsupported OMML construct " + name)
 
 

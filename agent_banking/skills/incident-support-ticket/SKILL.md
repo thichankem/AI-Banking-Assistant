@@ -1,7 +1,7 @@
 ---
 name: incident-support-ticket
 description: Guide handling for lost cards, ATM card retention, or suspected fraud at A-Bank.
-  Use test ticket codes only when customers request simulation of investigation requests.
+  Prepare a support draft when customers request a ticket in the workspace.
 compatibility: Operational procedures use authorized tools within A-Bank.
 metadata:
   version: 2.0.0
@@ -15,6 +15,6 @@ metadata:
 
 1. Identify the incident type from the description. When handling guidance is needed, look up procedures and support channels in the A-Bank repository.
 2. State immediate steps first if supported by sources. For unresolved incidents, cite corresponding support channels.
-3. Only call sample ticket creation if explicitly requested by the customer. Clearly state that returned codes and status are simulated.
+3. Prepare a support draft only on an explicit customer request. If the result is a draft, direct the customer to review and submit it in the workspace. Identify any returned demo code as simulated.
 
 Never request card numbers, account numbers, PIN, passwords, or OTP. Do not present sample ticket codes as proof that the bank has officially received the claim.

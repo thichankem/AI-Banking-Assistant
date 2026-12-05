@@ -132,7 +132,7 @@ def main():
             parser.error("Every priority ID must be part of the selected cases")
         priority = list(dict.fromkeys(args.priority_ids))
         cases = [by_id[cid] for cid in priority] + [case for case in cases if case["id"] not in priority]
-    chunk_input_dir = settings.path("core.paths.chunking_input_relpath")
+    chunk_input_dir = settings.path(settings.get("core.paths.chunking_input_relpath"))
     if args.reference_corrections:
         from agent_banking.evaluator.reference_alignment import validate_corrections
 
@@ -193,6 +193,8 @@ def main():
     config = SimpleNamespace()
     if args.index:
         config.ABANK_QDRANT_STORAGE_PATH = str(index)
+        config.QDRANT_SERVER_URL = ""
+        config.QDRANT_SERVER_API_KEY = ""
         config.KNOWLEDGE_PUBLICATION_SCOPE = ""
     checkpointer = MemorySaver()
     pipeline = BankingAgentPipeline(config=config, checkpointer=checkpointer)

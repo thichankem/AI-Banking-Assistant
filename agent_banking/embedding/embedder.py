@@ -120,6 +120,16 @@ class BankingEmbedder:
         key_material = f"{key_version}:{self.embedding_url}:{self.model_name}:{self.dimension}:{self._passage_limit()}:{clean_text}"
         return hashlib.sha256(key_material.encode("utf-8")).hexdigest()
 
+    def _decode_cached_vector(self, blob):
+        try:
+            vector = list(struct.unpack(f"{self.dimension}f", blob))
+        except (struct.error, TypeError):
+            return None
+        squared_norm = sum(value * value for value in vector)
+        if not math.isfinite(squared_norm) or squared_norm <= float(_EMB_CFG["l2_norm_epsilon"]):
+            return None
+        return vector
+
     def _get_cached_vector(self, virtual_passage):
         """
         Retrieve cached vector for a virtual passage string.
@@ -136,26 +146,17 @@ class BankingEmbedder:
 
         passage_prefix = str(_EMB_CFG["passage_prefix"])
         prefix_len = len(passage_prefix)
-        h = self._get_hash(clean_str)
+        if clean_str.startswith(passage_prefix):
+            alternative = clean_str[prefix_len:].strip()
+        else:
+            alternative = f"{passage_prefix} {clean_str}"
+        hashes = (self._get_hash(clean_str), self._get_hash(alternative))
         conn = self._connect_cache()
         try:
-            row = conn.execute("SELECT vector FROM cache WHERE hash_key = ?", (h,)).fetchone()
-            if row:
-                return list(struct.unpack(f"{self.dimension}f", row[0]))
-
-            # Fallback 1: Query without passage: prefix
-            if not clean_str.startswith(passage_prefix):
-                h_fallback = self._get_hash(f"{passage_prefix} {clean_str}")
-                row_fb = conn.execute("SELECT vector FROM cache WHERE hash_key = ?", (h_fallback,)).fetchone()
-                if row_fb:
-                    return list(struct.unpack(f"{self.dimension}f", row_fb[0]))
-            else:
-                # Fallback 2: Cached raw text without passage: prefix
-                raw_fallback = clean_str[prefix_len:].strip()
-                h_raw = self._get_hash(raw_fallback)
-                row_raw = conn.execute("SELECT vector FROM cache WHERE hash_key = ?", (h_raw,)).fetchone()
-                if row_raw:
-                    return list(struct.unpack(f"{self.dimension}f", row_raw[0]))
+            for key in hashes:
+                row = conn.execute("SELECT vector FROM cache WHERE hash_key = ?", (key,)).fetchone()
+                if row and (vector := self._decode_cached_vector(row[0])) is not None:
+                    return vector
         finally:
             conn.close()
         return None
@@ -178,7 +179,9 @@ class BankingEmbedder:
                     sub_hashes
                 )
                 for h, blob in cursor.fetchall():
-                    results[h] = list(struct.unpack(f"{self.dimension}f", blob))
+                    vector = self._decode_cached_vector(blob)
+                    if vector is not None:
+                        results[h] = vector
         finally:
             conn.close()
         return results
@@ -243,7 +246,12 @@ class BankingEmbedder:
             retrieval = dict(metadata.get("retrieval", {}))
             content = chunk.get("content", "")
             source_name = str(chunk.get("source", ""))
-            if not chunk.get("table_data") and "HDSD " in source_name:
+            table = chunk.get("table_data")
+            if isinstance(table, dict) and "excel" not in table and retrieval.get("embedding_content"):
+                # The chunk planner retains a bounded preview for consumers
+                # that accept one passage. Ingestion windows the full table view.
+                retrieval.pop("passage_content", None)
+            if not table and "HDSD " in source_name:
                 if "passage_content" in retrieval:
                     cleaned_passage = strip_ui_noise_for_context(str(retrieval.get("passage_content", "")))
                     if cleaned_passage:
@@ -442,15 +450,25 @@ class BankingEmbedder:
         eps = float(_EMB_CFG["l2_norm_epsilon"])
 
         def validate(body):
-            items = sorted(body.get("data", []), key=lambda item: item.get("index", -1))
-            if [item.get("index") for item in items] != list(range(len(texts))):
+            if not isinstance(body, dict):
+                raise ValueError("Invalid embedding response")
+            items = body.get("data")
+            if (not isinstance(items, list) or len(items) != len(texts)
+                    or not all(isinstance(item, dict) and type(item.get("index")) is int for item in items)):
                 raise ValueError("Incomplete or misindexed embedding response")
+            items = sorted(items, key=lambda item: item["index"])
             results = []
-            for item in items:
-                vector = item.get("embedding", [])
-                if len(vector) != self.dimension or not all(isinstance(value, (int, float)) and math.isfinite(value) for value in vector):
+            for index, item in enumerate(items):
+                if item["index"] != index:
+                    raise ValueError("Incomplete or misindexed embedding response")
+                vector = item.get("embedding")
+                if (not isinstance(vector, list) or len(vector) != self.dimension
+                        or not all(type(value) in (int, float) for value in vector)):
                     raise ValueError("Embedding response has invalid dimension or nonfinite values")
-                squared_norm = sum(value * value for value in vector)
+                try:
+                    squared_norm = sum(float(value) ** 2 for value in vector)
+                except OverflowError:
+                    raise ValueError("Embedding API returned an invalid vector norm") from None
                 if not math.isfinite(squared_norm) or squared_norm <= eps:
                     raise ValueError("Embedding API returned an invalid or zero vector norm")
                 results.append(self._l2_normalize(vector))

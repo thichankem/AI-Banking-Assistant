@@ -4,7 +4,15 @@ from dataclasses import dataclass, field
 import unicodedata
 
 from agent_banking.config.settings import settings
-from agent_banking.core.numeric_tokens import extract_canonical_numeric_tokens
+from agent_banking.core.numeric_tokens import (
+    extract_canonical_numeric_tokens,
+    has_foreign_currency,
+    is_negative_number,
+    numeric_words,
+    parse_localized_number,
+    split_numeric_unit,
+    vnd_multiplier,
+)
 from agent_banking.core.search_text import search_key
 
 _RULES = settings.get("tools.query_rules")
@@ -331,40 +339,9 @@ class BankingQueryParser:
         """
         Convert numeric string combined with multiplier to float/int.
         """
-        clean = num_str.strip()
-        if not clean:
-            return None
-
-        dot_count = clean.count(".")
-        comma_count = clean.count(",")
-
-        if dot_count > 1 or comma_count > 1:
-            raw_digits = clean.replace(".", "").replace(",", "")
-            if raw_digits.isdigit():
-                return int(raw_digits) * multiplier
-            return None
-
-        if dot_count == 1 or comma_count == 1:
-            sep = "."
-            if comma_count == 1:
-                sep = ","
-            parts = clean.split(sep)
-            if len(parts) == 2:
-                left = parts[0]
-                right = parts[1]
-                if left.isdigit() and right.isdigit():
-                    if multiplier > 1 and len(right) <= 2:
-                        val_float = float(f"{left}.{right}")
-                        return int(round(val_float * multiplier))
-                    if len(right) == 3 and multiplier == 1:
-                        return int(left + right)
-                    if multiplier > 1:
-                        val_float = float(f"{left}.{right}")
-                        return int(round(val_float * multiplier))
-
-        if clean.isdigit():
-            return int(clean) * multiplier
-
+        value = parse_localized_number(num_str.strip().removeprefix("+"))
+        if value is not None:
+            return int(round(value * multiplier))
         return None
 
     @staticmethod
@@ -376,7 +353,7 @@ class BankingQueryParser:
         if not query:
             return []
 
-        words = query.lower().split()
+        words = numeric_words(query, _STRIP_PUNCT)
         amounts = []
         num_words = len(words)
         attached_units = _AMOUNT_RULES["attached_units"]
@@ -385,54 +362,34 @@ class BankingQueryParser:
         currency_suffix = str(_AMOUNT_RULES["currency_suffix"])
 
         for i in range(num_words):
-            w = words[i].strip(_STRIP_PUNCT)
-            if not w:
+            w = words[i]
+            number, unit_part = split_numeric_unit(w)
+            if not number or is_negative_number(words, i) or has_foreign_currency(words, i, unit_part):
                 continue
 
-            cut_idx = -1
-            for ci, char in enumerate(w):
-                if not char.isdigit() and char not in (".", ","):
-                    cut_idx = ci
+            raw = w
+            rules = attached_units
+            if not unit_part:
+                rules = spaced_units
+                if i + 1 < num_words and vnd_multiplier(words[i + 1]):
+                    unit_part = words[i + 1]
+                    raw = f"{w} {unit_part}"
+                elif i > 0 and vnd_multiplier(words[i - 1]) == 1:
+                    unit_part = words[i - 1]
+                    raw = f"{unit_part} {w}"
+                elif i + 1 < num_words:
+                    unit_part = words[i + 1]
+                    raw = f"{w} {unit_part}"
+            multiplier = vnd_multiplier(unit_part)
+            for rule in rules:
+                if unit_part in rule["tokens"]:
+                    multiplier = int(rule["multiplier"])
                     break
-            if cut_idx > 0:
-                raw_num_part = w[:cut_idx]
-                unit_part = w[cut_idx:].strip()
-                multiplier = 0
-                for unit in attached_units:
-                    if unit_part in unit["tokens"]:
-                        multiplier = int(unit["multiplier"])
-                        break
-
-                if multiplier > 0:
-                    num_val = BankingQueryParser._parse_amount_value(raw_num_part, multiplier)
-                    if num_val is not None and num_val > 0:
-                        if multiplier != 1 or num_val >= min_vnd:
-                            formatted_str = f"{num_val:,}".replace(",", ".") + currency_suffix
-                            amounts.append({
-                                "raw": w,
-                                "value": num_val,
-                                "formatted": formatted_str
-                            })
-
-            if i + 1 < num_words:
-                next_w = words[i + 1].strip(_STRIP_PUNCT)
-                multiplier = 0
-                for unit in spaced_units:
-                    if next_w in unit["tokens"]:
-                        multiplier = int(unit["multiplier"])
-                        break
-
-                if multiplier > 0:
-                    num_val = BankingQueryParser._parse_amount_value(w, multiplier)
-                    if num_val is not None and num_val > 0:
-                        if multiplier != 1 or num_val >= min_vnd:
-                            raw_str = f"{w} {next_w}"
-                            formatted_str = f"{num_val:,}".replace(",", ".") + currency_suffix
-                            amounts.append({
-                                "raw": raw_str,
-                                "value": num_val,
-                                "formatted": formatted_str
-                            })
+            if not multiplier:
+                continue
+            amount = BankingQueryParser._parse_amount_value(number, multiplier)
+            if amount is not None and amount > 0 and (multiplier != 1 or amount >= min_vnd):
+                amounts.append({"raw": raw, "value": amount, "formatted": f"{amount:,}".replace(",", ".") + currency_suffix})
 
         unique_amounts = []
         seen_vals = set()

@@ -22,7 +22,7 @@ from ..pdf.page_review import CloudOCRUnavailable
 from .layout import Region, find_regions, project_region, row_record, sparse_regions, vertical_faq, visible
 from .objects import WorkbookObjects, cell_image_relationships
 from .package import (Cell, CellRange, InvalidWorkbook, Package, a1, address,
-                      attribute, child, children, local_name, parse_cell, read_styles, text_runs)
+                      attribute, child, children, parse_cell, read_styles, row_cells, text_runs)
 
 
 _SCHEMA_VERSION = settings.get("chunking.pipeline.schema_version")
@@ -301,18 +301,8 @@ class XlsxExtractor:
         row_number = 0
         for kind, node in objects.package.sheet_events(part):
             if kind == "row":
-                row_number = int(node.get("r") or row_number + 1)
-                column = 0
-                for cell in children(node, "c"):
-                    label = cell.get("r")
-                    if label:
-                        coord = address(label)
-                        row_number, column = coord
-                    else:
-                        column += 1
-                        coord = address(a1(row_number, column))
-                    if coord in cells:
-                        raise InvalidWorkbook("XLSX contains duplicated cell addresses")
+                row_number, entries = row_cells(node, row_number)
+                for coord, cell in entries:
                     formula = child(cell, "f")
                     if formula is not None and formula.get("t") in {"array", "dataTable"} and formula.get("ref"):
                         formula_ranges.append(CellRange.parse(formula.get("ref")))

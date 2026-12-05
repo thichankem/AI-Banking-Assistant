@@ -1,13 +1,14 @@
 name: create_support_ticket
 title: Create Incident Support & Dispute Ticket
-description: Simulate incident support ticket code. Returned status is test data.
+description: Prepare an incident support draft for the customer to check and submit from the workspace.
+  A draft is never a received ticket. A code returned in demo mode is simulated.
 inputSchema:
   $schema: https://json-schema.org/draft/2020-12/schema
   type: object
   properties:
     customer_name:
       type: string
-      description: Display name or alias for the simulated ticket.
+      description: Display name or alias for the draft or demo ticket.
     issue_type:
       type: string
       enum:

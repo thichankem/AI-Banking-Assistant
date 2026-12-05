@@ -194,10 +194,14 @@ class BankingToolGuardrail:
                 "error_message": err_t
             }
 
+        minimum_rate = _LOAN_BOUNDS.get("min_annual_rate_percent")
+        if rate == 0:
+            # A zero-interest loan is a valid simulation case.
+            minimum_rate = 0
         valid_r, r_val, err_r = self._sanitize_numeric(
             rate,
             "annual_rate_percent",
-            min_val=_LOAN_BOUNDS.get("min_annual_rate_percent"),
+            min_val=minimum_rate,
             max_val=_LOAN_BOUNDS.get("max_annual_rate_percent"),
             is_integer=False
         )

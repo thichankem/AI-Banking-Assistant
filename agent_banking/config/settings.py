@@ -1,7 +1,6 @@
 """Centralized configuration and prompt loader for AI Banking Assistant.
 
-Reads `.env` and `agent_banking/config/{app.yaml,prompts/*.yaml}` as the single
-configuration entry point across all modules.
+Reads `.env`, the bundled YAML configuration and optional local prompt overrides.
 """
 
 from copy import deepcopy
@@ -16,6 +15,7 @@ import yaml
 ROOT_DIR = Path(__file__).resolve().parents[2]
 CONFIG_DIR = Path(__file__).resolve().parent
 APP_YAML_PATH = CONFIG_DIR / "app.yaml"
+DEFAULT_PROMPTS_DIR = CONFIG_DIR / "prompt_defaults"
 PROMPTS_DIR = CONFIG_DIR / "prompts"
 
 REQUIRED_ENV_VARS = (
@@ -39,6 +39,7 @@ SECRET_ENV_VARS = (
     "BRAVE_API_KEY",
     "ABANK_KNOWLEDGE_ACCESS_TOKEN",
     "ABANK_QDRANT_SERVER_API_KEY",
+    "ABANK_SUPPORT_API_TOKEN",
 )
 
 URL_ENV_VARS = (
@@ -49,6 +50,7 @@ URL_ENV_VARS = (
     "JEV_BASE_URL",
     "TOKENIZER_URL",
     "LANGSMITH_ENDPOINT",
+    "ABANK_SUPPORT_TICKETS_URL",
 )
 
 _PROMPT_FILES = (
@@ -223,6 +225,8 @@ class Settings:
 
     def _load_prompts(self, directory: Path) -> dict:
         merged: dict = {}
+        for filename in _PROMPT_FILES:
+            _deep_merge(merged, _load_yaml_dict(DEFAULT_PROMPTS_DIR / filename))
         for filename in _PROMPT_FILES:
             path = directory / filename
             if path.is_file():

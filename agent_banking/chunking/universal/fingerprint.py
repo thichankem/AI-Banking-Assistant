@@ -55,12 +55,18 @@ def chunker_fingerprint(chunker, pipeline_version):
         if callable(getattr(client, "identity", None)):
             configuration[role + "_identity"] = client.identity()
     configuration["sources"] = chunker._code_snapshot
+    shared_parsers = ("agent_banking/core/model_json.py", "agent_banking/core/policy_dates.py")
+    configuration["shared_parsers"] = {
+        name: hashlib.sha256((settings.ROOT_DIR / name).read_bytes()).hexdigest()
+        for name in shared_parsers
+    }
     config_files = [
         settings.CONFIG_DIR / "app.yaml",
+        settings.CONFIG_DIR / "prompt_defaults" / "chunking.yaml",
         settings.CONFIG_DIR / "prompts" / "chunking.yaml",
     ]
     configuration["config_settings"] = {
-        path.name: hashlib.sha256(path.read_bytes()).hexdigest()
+        path.relative_to(settings.CONFIG_DIR).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
         for path in config_files
         if path.is_file()
     }
