@@ -1,13 +1,22 @@
 """Review heading proposals and arbitrate document-level extraction decisions."""
 from copy import deepcopy
 import json
+import logging
 
 from agent_banking.config.settings import render_prompt, settings
+from agent_banking.core.fallback import ModelFallbackError
 from agent_banking.core.models import model_primary
 from .image_context import IMAGE_POLICY, RESOLVED_IMAGE_STATUSES, source_text as context_source_text
 from ..models.text_client import CloudAttempts, MAX_CLOUD_ATTEMPTS, ordered_parallel, validate_decisions
-from .evidence import evidence_preview
-from .model_warnings import optional_model_call, record_model_warning
+from ..text.language import foreign_language
+
+
+logger = logging.getLogger("chunking.models")
+_EVIDENCE_CFG = settings.get("chunking.enrichment.evidence")
+OMISSION = _EVIDENCE_CFG["omission_marker"]
+_DEFAULT_ROWS = _EVIDENCE_CFG["table_preview_rows"]
+_DEFAULT_COLS = _EVIDENCE_CFG["table_preview_cols"]
+_CELL_CHARS = _EVIDENCE_CFG["table_preview_cell_chars"]
 
 
 _REVIEW_CFG = settings.get("chunking.enrichment.review")
@@ -284,3 +293,65 @@ def adjudicate_repair(enricher, ir, initial, state, observations, cloud_json):
     return {"model": decision_model, "answers": {"review_route": {"choice": route}},
             "initial_review": initial, "adjudication": audit, "confirmation": confirmed,
             "aggregation": "grounded_adjudication_confirmed_by_decision_model"}
+
+
+def evidence_preview(text, maximum):
+    if len(text) <= maximum:
+        return text
+    if maximum <= len(OMISSION) + 1:
+        return text[:maximum]
+    left = (maximum - len(OMISSION)) // 2
+    right = maximum - len(OMISSION) - left
+    return text[:left] + OMISSION + text[-right:]
+
+
+def table_preview(grid, rows=_DEFAULT_ROWS, *, native=False):
+    result = []
+    for row in grid[:rows]:
+        preview_row = []
+        for cell in row[:_DEFAULT_COLS]:
+            if not native and foreign_language(cell):
+                preview_row.append("")
+            else:
+                preview_row.append(evidence_preview(cell, _CELL_CHARS))
+        result.append(preview_row)
+    return result
+
+
+def record_model_warning(ir, stage, error_type):
+    logger.warning("Optional chunking stage %s kept source defaults (%s)", stage, error_type)
+    if ir is not None:
+        ir.setdefault("model_warnings", []).append({"stage": stage, "error_type": error_type})
+
+
+def optional_model_call(ir, stage, operation):
+    try:
+        return operation()
+    except (ModelFallbackError, TimeoutError, ConnectionError, ValueError, TypeError, KeyError) as error:
+        record_model_warning(ir, stage, type(error).__name__)
+        return None
+
+
+def annotate_page_quality(chunks, document):
+    uncertain = {review["page_index"] for review in document.get("page_reviews", [])
+                 if review.get("incomplete") or review.get("content") == "unavailable"}
+    uncertain_images = {review.get("asset_sha256") for review in document.get("docx_image_reviews", [])
+                        if review.get("incomplete")}
+    result = []
+    for chunk in chunks:
+        metadata = chunk.get("business_metadata", {})
+        locations = metadata.get("provenance", {}).get("locations", [])
+        pages = {location.get("page_index") for location in locations}
+        pages.update(number - 1 for number in metadata.get("citation", {}).get("page_numbers", ()) if type(number) is int)
+        affected = sorted(page + 1 for page in uncertain.intersection(pages))
+        image_affected = any(location.get("image_asset_sha256") in uncertain_images
+                             for location in locations if location.get("image_asset_sha256"))
+        if affected or image_affected:
+            quality = {**metadata.get("quality", {})}
+            if affected:
+                quality["ocr_uncertain_pages"] = affected
+            if image_affected:
+                quality["ocr_uncertain_images"] = True
+            chunk = {**chunk, "business_metadata": {**metadata, "quality": quality}}
+        result.append(chunk)
+    return result

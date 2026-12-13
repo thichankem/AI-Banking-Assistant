@@ -212,7 +212,7 @@ class UniversalDocxChunker:
         return self.chunk_document(docx_path=xlsx_path, docx_bytes=xlsx_bytes, source_name=source_name, expected_format="xlsx")
 
     def _process_ir(self, ir):
-        from .enrichment.source_quality import annotate_page_quality
+        from .enrichment.review import annotate_page_quality
         from .text.language import classify_text_blocks
 
         ir["profile"] = _PIPELINE["profile"]

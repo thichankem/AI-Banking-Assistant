@@ -14,7 +14,7 @@ from docx.oxml import OxmlElement
 import pymupdf
 
 from agent_banking.config.settings import settings
-from .run_chunking import load_published_chunks, run_auto_chunking
+from .publication import load_published_chunks, run_auto_chunking
 
 _GOLDEN = settings.get("chunking.golden_suite")
 _RENDER = _GOLDEN["render"]

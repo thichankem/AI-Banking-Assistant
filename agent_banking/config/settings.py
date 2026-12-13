@@ -58,7 +58,6 @@ _PROMPT_FILES = (
     "profiles.yaml",
     "guardrails.yaml",
     "chunking.yaml",
-    "evaluator.yaml",
 )
 
 _TRUTHY = frozenset({"1", "true", "yes", "on"})
@@ -92,7 +91,6 @@ class AppConfigSchema(BaseModel):
     skills: dict = Field(default_factory=dict)
     tools: dict = Field(default_factory=dict)
     tracing: dict = Field(default_factory=dict)
-    evaluator: dict = Field(default_factory=dict)
 
 
 def _load_dotenv_once() -> None:

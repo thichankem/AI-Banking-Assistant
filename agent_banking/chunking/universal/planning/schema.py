@@ -310,3 +310,134 @@ def validate_chunk_sequence(chunks):
             if chunk.get(field) != expected:
                 issues.append(f"Chunk[{index}] {field} must be '{expected}'")
     return not issues, issues
+
+
+def normalize_universal_chunk(chunk, vector=None):
+    """Normalize chunk fields to the 13-field Universal Schema (with optional vector)."""
+    default_source = str(settings.get("embedding.default_source_name") or _DEFAULT_UNKNOWN_NAME)
+    c_id = chunk.get("chunk_id")
+    if not c_id:
+        c_id = ""
+    else:
+        c_id = str(c_id).strip()
+
+    p_id = chunk.get("parent_id")
+    if not p_id:
+        p_id = ""
+    else:
+        p_id = str(p_id).strip()
+
+    source = chunk.get("source")
+    if not source:
+        source = chunk.get("doc_name")
+    if not source:
+        source = default_source
+    else:
+        metadata = chunk.get("business_metadata")
+        if isinstance(metadata, dict) and metadata.get("pipeline_fingerprint"):
+            source = str(source)
+        else:
+            source = str(source).strip()
+
+    c_type = normalize_chunk_type(chunk.get("chunk_type"))
+    images_list = chunk.get("images")
+    if not isinstance(images_list, list):
+        images_list = []
+    if c_type == "text" and len(images_list) > 0:
+        c_type = "multimodal"
+
+    breadcrumb = chunk.get("breadcrumb")
+    if breadcrumb is None:
+        breadcrumb = ""
+    else:
+        breadcrumb = str(breadcrumb).strip()
+
+    sec_title = chunk.get("section_title")
+    if sec_title is None:
+        sec_title = ""
+    else:
+        sec_title = str(sec_title).strip()
+
+    content = chunk.get("content")
+    if content is None:
+        content = chunk.get("original_text")
+    if content is None:
+        content = ""
+    else:
+        content = str(content)
+
+    parent_content = chunk.get("parent_content")
+    if parent_content is None:
+        parent_content = ""
+    else:
+        parent_content = str(parent_content)
+
+    b_meta = chunk.get("business_metadata")
+    if isinstance(b_meta, dict) and b_meta.get("schema_version") == "2.0":
+        business_metadata = dict(b_meta)
+    elif isinstance(b_meta, dict) and "domain" in b_meta:
+        has_prohibited = False
+        for k, v in b_meta.items():
+            k_lower = str(k).lower()
+            v_lower = str(v).lower()
+            for term in PROHIBITED_BANKING_TERMS:
+                if term in k_lower or term in v_lower:
+                    has_prohibited = True
+                    break
+            if has_prohibited:
+                break
+        if has_prohibited:
+            business_metadata = infer_business_metadata(source)
+        else:
+            business_metadata = dict(b_meta)
+    else:
+        business_metadata = infer_business_metadata(source)
+
+    prev_id = chunk.get("prev_chunk_id")
+    if prev_id is None:
+        prev_id = ""
+    else:
+        prev_id = str(prev_id).strip()
+
+    next_id = chunk.get("next_chunk_id")
+    if next_id is None:
+        next_id = ""
+    else:
+        next_id = str(next_id).strip()
+
+    table_data = chunk.get("table_data")
+    if not isinstance(table_data, (dict, list)):
+        table_data = None
+
+    normalized = {
+        "chunk_id": c_id,
+        "parent_id": p_id,
+        "source": source,
+        "chunk_type": c_type,
+        "breadcrumb": breadcrumb,
+        "section_title": sec_title,
+        "content": content,
+        "parent_content": parent_content,
+        "business_metadata": business_metadata,
+        "prev_chunk_id": prev_id,
+        "next_chunk_id": next_id,
+        "table_data": table_data,
+        "images": images_list,
+    }
+    if vector is not None:
+        normalized["vector"] = vector
+    return normalized
+
+
+def normalize_searchable_chunks(raw_chunks):
+    normalized = []
+    for idx, raw_chunk in enumerate(raw_chunks):
+        chunk = normalize_universal_chunk(raw_chunk)
+        retrieval = chunk["business_metadata"].get("retrieval", {})
+        if retrieval.get("role") == "attachment_only":
+            continue
+        if not chunk.get("chunk_id"):
+            chunk["chunk_id"] = f"chunk_{idx}"
+        normalized.append(chunk)
+    link_chunk_sequence(normalized)
+    return normalized

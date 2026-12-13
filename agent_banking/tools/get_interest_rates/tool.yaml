@@ -1,7 +1,6 @@
 name: get_interest_rates
 title: Published Deposit Interest Rate Lookup
-description: Read sample deposit interest rates for simulation. Use A-Bank documents
-  for official published rates.
+description: Read A-Bank sample/simulated deposit interest rates for VND/USD ('bảng lãi suất tiền gửi mẫu', 'lãi suất mẫu mô phỏng'). MUST be called when the customer asks for sample/simulated deposit rates instead of relying only on policy documents. Use A-Bank documents for official contractual clauses.
 inputSchema:
   $schema: https://json-schema.org/draft/2020-12/schema
   type: object

@@ -123,10 +123,11 @@ def _enrich_doc_batch(source: str, batch_chunks: list, doc_outline: str, cache_d
         "items": payload_items,
     }
     seed_str = json.dumps(seed_obj, ensure_ascii=False, sort_keys=True)
-    user_prompt = (
-        f"Tai lieu: {source}\n"
-        f"Tom tat cac muc chinh trong tai lieu: {doc_outline}\n"
-        f"Danh sach chunks can bo sung ngu canh:\n{json.dumps(payload_items, ensure_ascii=False)}"
+    user_prompt = settings.prompt(
+        "chunking.enrichment.contextual_user_template",
+        source=source,
+        doc_outline=doc_outline,
+        payload_json=json.dumps(payload_items, ensure_ascii=False),
     )
     res = call_rag_llm_json(
         namespace=_CTX_CACHE_NAMESPACE,

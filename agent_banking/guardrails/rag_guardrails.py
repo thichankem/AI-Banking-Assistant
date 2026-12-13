@@ -482,6 +482,71 @@ class BankingGuardrailManager:
 
         return None
 
+    @staticmethod
+    def _redact_otp_tokens(text: str) -> str:
+        """Mask 6-digit OTP codes near OTP keywords without altering amounts or benign numbers."""
+        otp_pieces = _split_preserve_separators(text)
+        otp_words = []
+        for slot_idx, (tok, is_sep) in enumerate(otp_pieces):
+            if not is_sep and tok:
+                otp_words.append((slot_idx, tok))
+        strip_chars = ".,;:!?()\"'[]*_`~-"
+        for w_idx, (slot_idx, raw_tok) in enumerate(otp_words):
+            clean_tok = raw_tok.strip(strip_chars)
+            if len(clean_tok) == 6 and clean_tok.isdigit():
+                # Scan backward within the same sentence/clause (up to 12 words, stopping at sentence/line breaks).
+                prev_toks = []
+                back_idx = w_idx - 1
+                while back_idx >= max(0, w_idx - 12):
+                    p_slot, p_tok = otp_words[back_idx]
+                    between = "".join(
+                        piece for piece, _ in otp_pieces[p_slot + 1:slot_idx]
+                    )
+                    if any(br in between for br in ("\n", ".", "!", "?", ";")):
+                        break
+                    prev_toks.append(p_tok.strip(strip_chars).lower())
+                    back_idx -= 1
+                if "otp" in prev_toks or ("mã" in prev_toks and ("xác" in prev_toks or "otp" in prev_toks or "mật" in prev_toks)):
+                    otp_pieces[slot_idx] = (raw_tok.replace(clean_tok, "[OTP_REDACTED]"), False)
+        return "".join(piece for piece, _ in otp_pieces)
+
+    def redact_auth_secrets(self, text: str) -> str:
+        """Mask raw OTP, CVV/CVC, and PIN secrets in extracted screen text while keeping warning context."""
+        if not text:
+            return ""
+        sanitized = self._redact_otp_tokens(text)
+        pieces = _split_preserve_separators(sanitized)
+        words = []
+        for slot_idx, (tok, is_sep) in enumerate(pieces):
+            if not is_sep and tok:
+                words.append((slot_idx, tok))
+        strip_chars = ".,;:!?()\"'[]*_`~-"
+        tok_cvv = str(_redaction_tokens.get("cvv") or "[CVV_REDACTED]")
+        tok_pin = str(_redaction_tokens.get("pin") or "[PIN_REDACTED]")
+        cvv_lengths = tuple(_auth_rules.get("cvv_digit_lengths") or (3, 4))
+        pin_lengths = tuple(_auth_rules.get("pin_digit_lengths") or (4, 6))
+        cvv_markers = ("cvv", "cvc", "cvv2", "cvc2")
+        for w_idx, (slot_idx, raw_tok) in enumerate(words):
+            clean_tok = raw_tok.strip(strip_chars)
+            if not clean_tok.isdigit():
+                continue
+            prev_toks = [t.strip(strip_chars).lower() for _, t in words[max(0, w_idx - 4):w_idx]]
+            following = [t.strip(strip_chars).lower() for _, t in words[w_idx + 1:w_idx + 6]]
+            if len(clean_tok) in cvv_lengths:
+                has_cvv_kw = any(m in prev_toks for m in cvv_markers) or (
+                    "bảo" in prev_toks and "mật" in prev_toks and ("mã" in prev_toks or "số" in prev_toks)
+                )
+                if has_cvv_kw:
+                    if clean_tok == "247" and _is_247_banking_service_phrase("cvv", following):
+                        continue
+                    pieces[slot_idx] = (raw_tok.replace(clean_tok, tok_cvv), False)
+                    continue
+            if len(clean_tok) in pin_lengths:
+                has_pin_kw = "pin" in prev_toks and "hết" not in prev_toks
+                if has_pin_kw and "hotline" not in prev_toks:
+                    pieces[slot_idx] = (raw_tok.replace(clean_tok, tok_pin), False)
+        return "".join(piece for piece, _ in pieces)
+
     def _check_auth_leak(self, text_lower):
         """Check credential leak risks (Password, OTP, PIN, CVV)."""
         leak_markers = list(_auth_rules.get("leak_markers") or [])
@@ -1265,18 +1330,7 @@ class BankingGuardrailManager:
                 sanitized = _ireplace_all(sanitized, phrase, safe_label)
 
         # Mask 6-digit OTP codes near OTP keywords without appending flags so refusals stay clean
-        otp_pieces = _split_preserve_separators(sanitized)
-        otp_words = []
-        for slot_idx, (tok, is_sep) in enumerate(otp_pieces):
-            if not is_sep and tok:
-                otp_words.append((slot_idx, tok))
-        for w_idx, (slot_idx, raw_tok) in enumerate(otp_words):
-            clean_tok = raw_tok.strip(".,;:!?()\"'[]")
-            if len(clean_tok) == 6 and clean_tok.isdigit():
-                prev_toks = [t.strip(".,;:!?()\"'[]").lower() for _, t in otp_words[max(0, w_idx - 4):w_idx]]
-                if "otp" in prev_toks or ("mã" in prev_toks and ("xác" in prev_toks or "otp" in prev_toks)):
-                    otp_pieces[slot_idx] = (raw_tok.replace(clean_tok, "[OTP_REDACTED]"), False)
-        sanitized = "".join(piece for piece, _ in otp_pieces)
+        sanitized = self._redact_otp_tokens(sanitized)
 
         # 3. Remove preliminary analytical monologue before greeting
         for greeting in greeting_prefixes:

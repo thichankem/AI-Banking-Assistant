@@ -2,7 +2,6 @@
 
 import json
 from unicodedata import normalize
-from urllib.parse import quote, urlencode
 from uuid import uuid4
 
 from langgraph.types import interrupt
@@ -18,8 +17,34 @@ from agent_banking.agent.memory import (
 )
 from agent_banking.agent.model_protocol import ARTIFACT_REVIEW_SCHEMA, REVIEW_SCHEMA, StructuredModel
 from agent_banking.config.settings import settings
-from agent_banking.core.document_revisions import is_document_version
-from agent_banking.core.numeric_tokens import extract_canonical_numeric_tokens
+from agent_banking.agent.document_context import (
+    build_pdf_url as _build_pdf_url,
+    enrich_citations as _enrich_citations,
+    extract_citation_provenance as _extract_citation_provenance,
+    extract_document_name as _extract_document_name,
+    extract_page_numbers as _extract_page_numbers,
+    format_citation_excerpt as _format_citation_excerpt,
+    resolve_cited_images as _resolve_cited_images,
+)
+from agent_banking.agent.visual_layout import (
+    _SIMULATOR_CALC_FIELDS,
+    sanitize_calculator_item as _sanitize_calculator_item,
+    sanitize_presentation_arguments as _sanitize_presentation_arguments,
+    sanitize_visual_label as _sanitize_visual_label,
+)
+from agent_banking.core.numeric_tokens import (
+    _FX_SPLIT_CHARS,
+    collect_financial_tokens as _collect_financial_tokens,
+    derived_numeric_tokens as _derived_numeric_tokens,
+    detect_table_unit_mult as _detect_table_unit_mult,
+    extract_bare_pct_tokens as _extract_bare_pct_tokens,
+    extract_bare_vnd_tokens as _extract_bare_vnd_tokens,
+    extract_canonical_numeric_tokens,
+    extract_fx_tokens as _extract_fx_tokens,
+    is_unit_table_header as _is_unit_table_header,
+    line_draft_financial_tokens as _line_draft_financial_tokens,
+    strip_thousands_separators as _strip_thousands_separators,
+)
 from agent_banking.core.policy_dates import policy_query_date
 from agent_banking.agent.simulator import SIMULATOR_SCHEMA, SKILL_ID as SIMULATOR_SKILL
 from agent_banking.agent.visualization import (
@@ -44,7 +69,7 @@ from agent_banking.tools.extensions.banking_query import parse_banking_query
 from agent_banking.tools.extensions.legal_web_search import TOOL_NAME as LEGAL_WEB_SEARCH_TOOL
 from agent_banking.tools.extensions.present_visualization import TOOL_NAME as PRESENT_VISUALIZATION_TOOL, prepare_presentation, present_visualization
 from agent_banking.tools.rag_tool import _extract_explicit_doc_codes, _source_stem
-from agent_banking.tracing.tracer import annotate_span
+from agent_banking.tracing.tracer import annotate_span, trace_span
 
 _AGT_CFG = settings.section("agent")
 _PROFILES = settings.prompt_data("profiles")
@@ -135,389 +160,6 @@ def _alnum_or_space(text: str) -> str:
         else:
             chars.append(" ")
     return " " + " ".join("".join(chars).split()) + " "
-
-
-_SIMULATOR_INPUT_FIELDS = ("id", "label", "unit", "value", "min", "max", "step", "whole", "control")
-_SIMULATOR_CALC_FIELDS = ("id", "label", "unit", "op", "args", "show", "decimals")
-_LAYOUT_BLOCK_FIELDS = ("type", "children", "columns", "text", "ref", "tone")
-_CONTAINER_BLOCK_TYPES = ("column", "row", "grid")
-_LAYOUT_TEXT_MAX = 180
-_LAYOUT_REF_MAX = 24
-
-
-def _fold_layout_children(children: list) -> list:
-    """Group overflow layout children (>12) into column sub-containers without dropping controls."""
-    if len(children) <= 12:
-        return children
-    folded = list(children[:10])
-    idx = 10
-    while idx < len(children) and len(folded) < 12:
-        folded.append({"type": "column", "children": list(children[idx:idx + 10])})
-        idx += 10
-    return folded
-
-
-def _sanitize_layout_block(block, result_tones=None):
-    """Strip disallowed non-grid 'columns', out-of-range text, and null optional keys from layout blocks."""
-    if not isinstance(block, dict):
-        return block
-    btype = block.get("type")
-    cleaned = {}
-    for key, val in block.items():
-        if val is None or key not in _LAYOUT_BLOCK_FIELDS:
-            continue
-        if key == "columns":
-            if btype != "grid" or isinstance(val, bool) or not isinstance(val, int):
-                continue
-            if val < 1:
-                val = 1
-            elif val > 4:
-                val = 4
-        elif key == "text" and isinstance(val, str):
-            val = _sanitize_visual_label(val, _LAYOUT_TEXT_MAX)
-            if not val:
-                continue
-        elif key == "ref" and isinstance(val, str):
-            val = val.strip()
-            if not val:
-                continue
-            if len(val) > _LAYOUT_REF_MAX:
-                val = val[:_LAYOUT_REF_MAX]
-        elif key == "tone" and val not in ("plain", "card", "accent"):
-            continue
-        elif key == "children" and isinstance(val, list):
-            sanitized_children = [_sanitize_layout_block(child, result_tones) for child in val]
-            if btype not in _CONTAINER_BLOCK_TYPES and not sanitized_children:
-                continue
-            val = _fold_layout_children(sanitized_children)
-        cleaned[key] = val
-    if btype == "result" and result_tones:
-        ref_id = cleaned.get("ref")
-        if isinstance(ref_id, str) and ref_id in result_tones:
-            if cleaned.get("tone", "plain") == "plain":
-                cleaned["tone"] = result_tones[ref_id]
-    return cleaned
-
-
-def _ensure_layout_completeness(artifact: dict, result_tones: dict) -> None:
-    """Append any missing declared controls/renderers into a container layout without dropping existing blocks."""
-    layout = artifact.get("layout")
-    if not isinstance(layout, dict) or layout.get("type") not in _CONTAINER_BLOCK_TYPES:
-        return
-    used_refs = set()
-    stack = [layout]
-    while stack:
-        node = stack.pop()
-        if not isinstance(node, dict):
-            continue
-        ntype = node.get("type")
-        if ntype in _CONTAINER_BLOCK_TYPES:
-            children = node.get("children")
-            if isinstance(children, list):
-                stack.extend(children)
-            continue
-        ref = node.get("ref")
-        if ntype not in ("input", "result") and ref == ntype:
-            ref = None
-        if ntype:
-            used_refs.add((ntype, ref))
-
-    missing_blocks = []
-    engine = artifact.get("engine")
-    if engine == "simulator" and isinstance(artifact.get("inputs"), list) and isinstance(artifact.get("calculations"), list):
-        for inp in artifact["inputs"]:
-            if isinstance(inp, dict) and isinstance(inp.get("id"), str) and ("input", inp["id"]) not in used_refs:
-                missing_blocks.append({"type": "input", "ref": inp["id"]})
-                used_refs.add(("input", inp["id"]))
-        for calc in artifact["calculations"]:
-            if (isinstance(calc, dict) and isinstance(calc.get("id"), str)
-                    and calc.get("show", True) is not False
-                    and ("result", calc["id"]) not in used_refs):
-                blk = {"type": "result", "ref": calc["id"]}
-                if calc["id"] in result_tones:
-                    blk["tone"] = result_tones[calc["id"]]
-                missing_blocks.append(blk)
-                used_refs.add(("result", calc["id"]))
-    elif engine == "echarts" and ("chart", None) not in used_refs:
-        missing_blocks.append({"type": "chart"})
-    elif engine == "mermaid" and ("diagram", None) not in used_refs:
-        missing_blocks.append({"type": "diagram"})
-
-    if not missing_blocks:
-        return
-    existing = layout.get("children")
-    if isinstance(existing, list):
-        combined = list(existing) + missing_blocks
-    else:
-        combined = missing_blocks
-    layout["children"] = _fold_layout_children(combined)
-
-
-def _sanitize_calculator_item(item: dict, allowed_fields: tuple[str, ...]) -> dict:
-    """Drop unsupported keys and null optionals from simulator input or calculation dicts."""
-    cleaned = {}
-    for key, val in item.items():
-        if key not in allowed_fields or val is None:
-            continue
-        if key == "decimals":
-            if isinstance(val, bool) or not isinstance(val, int):
-                continue
-            if val < 0:
-                val = 0
-            elif val > 4:
-                val = 4
-        cleaned[key] = val
-    if allowed_fields is _SIMULATOR_INPUT_FIELDS:
-        min_v = cleaned.get("min")
-        max_v = cleaned.get("max")
-        val_v = cleaned.get("value")
-        step_v = cleaned.get("step")
-        if (
-            type(min_v) in (int, float)
-            and type(max_v) in (int, float)
-            and type(val_v) in (int, float)
-        ):
-            if val_v > max_v:
-                cleaned["max"] = val_v
-            elif val_v < min_v and (min_v <= 0 or val_v > 0):
-                cleaned["min"] = val_v
-            cur_min = cleaned["min"]
-            cur_max = cleaned["max"]
-            if type(step_v) in (int, float) and cur_max > cur_min and step_v > (cur_max - cur_min):
-                cleaned["step"] = cur_max - cur_min
-    return cleaned
-
-
-def _sanitize_visual_label(value: str, max_len: int = 90) -> str:
-    """Remove angle brackets, backticks, and control chars that fail visual label checks."""
-    text = str(value or "")
-    text = text.replace(">=", " từ ").replace("<=", " tối đa ")
-    text = text.replace(">", " trên ").replace("<", " dưới ")
-    text = text.replace("`", "")
-    chars = []
-    for ch in text:
-        code = ord(ch)
-        if code < 0x20 or code == 0x7F or 0x202A <= code <= 0x202E or 0x2066 <= code <= 0x2069:
-            chars.append(" ")
-        else:
-            chars.append(ch)
-    cleaned = " ".join("".join(chars).split())
-    if len(cleaned) > max_len:
-        if max_len > 3:
-            cleaned = cleaned[:max_len - 3].rstrip() + "..."
-        else:
-            cleaned = cleaned[:max_len]
-    return cleaned
-
-
-_MERMAID_EXPECTED_HEADERS = {
-    "sequence": "sequenceDiagram",
-    "class": "classDiagram",
-    "er": "erDiagram",
-    "mindmap": "mindmap",
-    "architecture": "architecture-beta",
-}
-
-
-def _sanitize_mermaid_source(source: str, kind: str) -> str:
-    """Clean fenced blocks, comments, semicolons, backticks, and generic type brackets."""
-    text = str(source or "").replace("\r\n", "\n").strip()
-    fence = chr(96) * 3
-    if text.startswith(fence):
-        first_nl = text.find("\n")
-        if first_nl >= 0:
-            text = text[first_nl + 1:]
-        if text.rstrip().endswith(fence):
-            text = text.rstrip()[:-3].rstrip()
-    text = text.replace("`", "'")
-    cleaned_lines = []
-    for raw_line in text.split("\n"):
-        line_chars = []
-        for ch in raw_line:
-            code = ord(ch)
-            if code < 0x20 or code == 0x7F or 0x202A <= code <= 0x202E or 0x2066 <= code <= 0x2069:
-                line_chars.append(" ")
-            else:
-                line_chars.append(ch)
-        line = "".join(line_chars).rstrip()
-        cmt_pos = line.find("%%")
-        if cmt_pos >= 0:
-            line = line[:cmt_pos].rstrip()
-        if ";" in line:
-            line = line.replace(";", ",")
-        stripped = line.strip()
-        if not stripped or stripped == "---":
-            continue
-        if stripped.startswith("<<") and stripped.endswith(">>") and not stripped.startswith("<<--"):
-            inner = stripped[2:-2].strip()
-            if inner:
-                indent_len = len(line) - len(line.lstrip())
-                line = line[:indent_len] + inner
-        low_l = line.lower()
-        if "<" in low_l:
-            rebuilt = []
-            idx_c = 0
-            n_c = len(line)
-            while idx_c < n_c:
-                if line[idx_c] == "<":
-                    j_c = idx_c + 1
-                    while j_c < n_c and line[j_c].isspace():
-                        j_c += 1
-                    is_unsafe_open = False
-                    if j_c < n_c:
-                        nxt_c = line[j_c].lower()
-                        if nxt_c in ("!", "?", "/") or ("a" <= nxt_c <= "z"):
-                            is_unsafe_open = True
-                    if is_unsafe_open:
-                        close_gt = line.find(">", j_c)
-                        if close_gt > j_c and (close_gt + 1 >= n_c or line[close_gt + 1] != ">"):
-                            rebuilt.append("[" + line[idx_c + 1:close_gt] + "]")
-                            idx_c = close_gt + 1
-                            continue
-                        rebuilt.append("(")
-                        idx_c += 1
-                        continue
-                rebuilt.append(line[idx_c])
-                idx_c += 1
-            line = "".join(rebuilt)
-        if len(line) > 180:
-            line = line[:177].rstrip() + "..."
-        cleaned_lines.append(line)
-    expected_hdr = _MERMAID_EXPECTED_HEADERS.get(kind)
-    if expected_hdr and cleaned_lines and cleaned_lines[0].strip() != expected_hdr:
-        if any(tok in cleaned_lines[0].lower() for tok in ("sequence", "class", "erdiagram", "mindmap", "architecture")):
-            cleaned_lines[0] = expected_hdr
-        else:
-            cleaned_lines.insert(0, expected_hdr)
-    if len(cleaned_lines) > 48:
-        cleaned_lines = cleaned_lines[:48]
-    return "\n".join(cleaned_lines)
-
-
-def _sanitize_presentation_arguments(arguments):
-    """Normalize minor LLM layout/calculation quirks before schema and Pydantic validation."""
-    if not isinstance(arguments, dict):
-        return arguments
-    if "artifact" not in arguments and arguments.get("engine") in ("echarts", "mermaid", "simulator"):
-        arguments = {"artifact": dict(arguments)}
-    artifact = arguments.get("artifact")
-    if not isinstance(artifact, dict):
-        return arguments
-    if (
-        artifact.get("engine") == "simulator"
-        and bool(artifact.get("update_of"))
-        and isinstance(artifact.get("defaults"), dict)
-        and "inputs" not in artifact
-    ):
-        clean_defaults = {
-            dk: dv for dk, dv in artifact["defaults"].items() if dv is not None
-        }
-        return {
-            **arguments,
-            "artifact": {
-                "engine": "simulator",
-                "update_of": artifact["update_of"],
-                "defaults": clean_defaults,
-            },
-        }
-    result_tones = {}
-    raw_calcs = artifact.get("calculations")
-    if isinstance(raw_calcs, list):
-        for calc in raw_calcs:
-            if isinstance(calc, dict):
-                calc_id = calc.get("id")
-                tone = calc.get("tone")
-                if isinstance(calc_id, str) and tone in ("card", "accent"):
-                    result_tones[calc_id] = tone
-    clean_art = {}
-    has_full_body = "inputs" in artifact or "presentation" in artifact or "data" in artifact or "source" in artifact
-    for key, val in artifact.items():
-        if val is None and key in ("update_of", "layout"):
-            continue
-        if has_full_body and key in ("description", "operation", "defaults"):
-            continue
-        if key == "inputs" and isinstance(val, list):
-            sanitized_inputs = []
-            for item in val:
-                if isinstance(item, dict):
-                    clean_inp = _sanitize_calculator_item(item, _SIMULATOR_INPUT_FIELDS)
-                    if isinstance(clean_inp.get("label"), str):
-                        clean_inp["label"] = _sanitize_visual_label(clean_inp["label"], 90)
-                    sanitized_inputs.append(clean_inp)
-                else:
-                    sanitized_inputs.append(item)
-            clean_art[key] = sanitized_inputs
-        elif key == "calculations" and isinstance(val, list):
-            sanitized_calcs = []
-            for item in val:
-                if isinstance(item, dict):
-                    clean_calc = _sanitize_calculator_item(item, _SIMULATOR_CALC_FIELDS)
-                    if isinstance(clean_calc.get("label"), str):
-                        clean_calc["label"] = _sanitize_visual_label(clean_calc["label"], 90)
-                    sanitized_calcs.append(clean_calc)
-                else:
-                    sanitized_calcs.append(item)
-            clean_art[key] = sanitized_calcs
-        elif key == "layout" and isinstance(val, dict):
-            clean_art[key] = _sanitize_layout_block(val, result_tones=result_tones)
-        else:
-            clean_art[key] = val
-    if isinstance(clean_art.get("title"), str):
-        clean_art["title"] = _sanitize_visual_label(clean_art["title"], 90)
-    if clean_art.get("engine") == "echarts":
-        if isinstance(clean_art.get("x_name"), str):
-            clean_art["x_name"] = _sanitize_visual_label(clean_art["x_name"], 90)
-        if isinstance(clean_art.get("x"), list):
-            clean_x = []
-            for x_item in clean_art["x"]:
-                if isinstance(x_item, str):
-                    clean_x.append(_sanitize_visual_label(x_item, 90))
-                else:
-                    clean_x.append(x_item)
-            clean_art["x"] = clean_x
-        if isinstance(clean_art.get("series"), list):
-            clean_series = []
-            for ser in clean_art["series"]:
-                if isinstance(ser, dict) and isinstance(ser.get("name"), str):
-                    clean_series.append({**ser, "name": _sanitize_visual_label(ser["name"], 90)})
-                else:
-                    clean_series.append(ser)
-            clean_art["series"] = clean_series
-        cfg_val = clean_art.get("config")
-        if isinstance(cfg_val, dict) and isinstance(cfg_val.get("y_name"), str):
-            clean_art["config"] = {**cfg_val, "y_name": _sanitize_visual_label(cfg_val["y_name"], 90)}
-        pres_val = clean_art.get("presentation")
-        if isinstance(pres_val, dict):
-            clean_pres = dict(pres_val)
-            if isinstance(clean_pres.get("title"), str):
-                clean_pres["title"] = _sanitize_visual_label(clean_pres["title"], 90)
-            if isinstance(clean_pres.get("x_name"), str):
-                clean_pres["x_name"] = _sanitize_visual_label(clean_pres["x_name"], 90)
-            if isinstance(clean_pres.get("config"), dict) and isinstance(clean_pres["config"].get("y_name"), str):
-                clean_pres["config"] = {
-                    **clean_pres["config"],
-                    "y_name": _sanitize_visual_label(clean_pres["config"]["y_name"], 90),
-                }
-            if isinstance(clean_pres.get("layout"), dict):
-                clean_pres["layout"] = _sanitize_layout_block(clean_pres["layout"], result_tones=result_tones)
-            clean_art["presentation"] = clean_pres
-    elif clean_art.get("engine") == "mermaid" and isinstance(clean_art.get("source"), str):
-        clean_art["source"] = _sanitize_mermaid_source(
-            clean_art["source"], str(clean_art.get("kind") or "")
-        )
-    elif clean_art.get("engine") == "simulator":
-        if isinstance(clean_art.get("assumptions"), list):
-            clean_assump = []
-            for a_item in clean_art["assumptions"]:
-                if isinstance(a_item, str):
-                    sanitized_a = _sanitize_visual_label(a_item, 160)
-                    if sanitized_a:
-                        clean_assump.append(sanitized_a)
-                else:
-                    clean_assump.append(a_item)
-            clean_art["assumptions"] = clean_assump
-    _ensure_layout_completeness(clean_art, result_tones)
-    return {**arguments, "artifact": clean_art}
 
 
 def _evidence_view(evidence: list[dict]) -> list[dict]:
@@ -626,18 +268,6 @@ def _support_view(state: dict) -> dict:
     return result
 
 
-def _strip_thousands_separators(text: str) -> str:
-    """Remove '.' and ',' thousands separators between digit groups without altering decimals."""
-    out = []
-    length = len(text)
-    for i, ch in enumerate(text):
-        if ch in (".", ",") and i > 0 and text[i - 1].isdigit() and i + 3 < length:
-            if text[i + 1:i + 4].isdigit() and (i + 4 == length or not text[i + 4].isdigit()):
-                continue
-        out.append(ch)
-    return "".join(out)
-
-
 def _fold_quote(value: str) -> str:
     canonical = normalize("NFC", value).casefold()
     # Formatting may differ between Markdown, plain text, and a quoted table cell.
@@ -660,154 +290,6 @@ def _matches_table_cells(quote, source_text):
                 remaining = remaining[len(text) + 1:]
     return False
 
-
-_FX_CURRENCY_UNITS = frozenset(("usd", "eur", "gbp", "jpy", "aud", "sgd", "chf", "cad", "cny", "krw", "thb"))
-_FX_SPLIT_CHARS = "/|;()[]{}:\"'“”‘’\n\r\t"
-
-
-def _extract_fx_tokens(text: str) -> set[str]:
-    """Extract normalized foreign-currency numeric tokens (~fx_usd_100) without regex."""
-    if not text:
-        return set()
-    work = text.casefold()
-    for ch in _FX_SPLIT_CHARS:
-        if ch in work:
-            work = work.replace(ch, " ")
-    words = [w.strip(",.;!?*+<>=") for w in work.split()]
-    tokens = set()
-    for idx in range(len(words) - 1):
-        amt = words[idx]
-        unit = words[idx + 1]
-        if unit not in _FX_CURRENCY_UNITS or not amt or not amt[0].isdigit():
-            continue
-        clean_num = amt.replace(",", ".")
-        if clean_num.count(".") == 1 and len(clean_num.split(".")[1]) == 3 and clean_num.split(".")[0] != "0":
-            clean_num = clean_num.replace(".", "")
-        elif clean_num.count(".") > 1:
-            clean_num = clean_num.replace(".", "")
-        valid = True
-        dot_seen = 0
-        for ch in clean_num:
-            if ch == ".":
-                dot_seen += 1
-            elif not ch.isdigit():
-                valid = False
-                break
-        if valid and dot_seen <= 1:
-            if "." in clean_num:
-                norm = clean_num.rstrip("0").rstrip(".")
-            else:
-                norm = clean_num
-            if not norm:
-                norm = "0"
-            tokens.add(f"~fx_{unit}_{norm}")
-    return tokens
-
-
-_NON_PCT_PREV = frozenset((
-    "ngày", "ngay", "tháng", "thang", "năm", "nam",
-    "điều", "dieu", "khoản", "khoan", "mục", "muc",
-    "trang", "chương", "chuong", "hình", "hinh", "bảng", "bang", "bước", "buoc", "lần", "lan",
-))
-
-
-def _extract_bare_pct_tokens(text: str) -> set[str]:
-    """Extract decimal/bounded percentage values from table/percentage-labeled sources lacking '%' suffix."""
-    if not text:
-        return set()
-    low = normalize("NFC", text).casefold()
-    if "%" not in low and "phần trăm" not in low and "phan tram" not in low and "tỷ lệ" not in low and "ty le" not in low:
-        return set()
-    work = low
-    for ch in _FX_SPLIT_CHARS:
-        if ch in work:
-            work = work.replace(ch, " ")
-    words = work.split()
-    tokens = set()
-    for idx, raw_tok in enumerate(words):
-        if idx > 0:
-            prev_word = words[idx - 1].strip(",.;:!?\"'()[]*+-")
-            if prev_word in _NON_PCT_PREV:
-                continue
-        tok = raw_tok.strip(",.;:!?\"'()[]*+-")
-        if not tok or not tok[0].isdigit():
-            continue
-        if tok.count(",") + tok.count(".") > 1:
-            continue
-        norm = tok.replace(",", ".")
-        if "." in norm:
-            left, right = norm.split(".", 1)
-            if not left.isdigit() or not right.isdigit() or len(right) > 2:
-                continue
-            val = float(norm)
-            if val > 100.0:
-                continue
-            dec = right.rstrip("0")
-            int_part = str(int(left))
-            if dec:
-                tokens.add(f"~pct_{int_part}_{dec}")
-            else:
-                tokens.add(f"~pct_{int_part}")
-        elif tok.isdigit():
-            val = int(tok)
-            if 0 <= val <= 100:
-                tokens.add(f"~pct_{val}")
-    return tokens
-
-
-def _derived_numeric_tokens(source_numbers: set[str]) -> set[str]:
-    """Derive arithmetic and percentage deltas supported by pairs of grounded source figures."""
-    derived = set()
-    vnd_vals = set()
-    pct_vals = set()
-    for tok in source_numbers:
-        if tok.startswith("~vnd_"):
-            raw = tok[5:]
-            if raw.isdigit():
-                vnd_vals.add(int(raw))
-        elif tok.startswith("~pct_"):
-            raw = tok[5:].replace("_", ".")
-            try:
-                pct_vals.add(float(raw))
-            except ValueError:
-                pass
-    if 2 <= len(vnd_vals) <= 150:
-        ordered_vnd = sorted(vnd_vals)
-        for i, val_a in enumerate(ordered_vnd):
-            for val_b in ordered_vnd[i + 1:]:
-                diff_v = abs(val_b - val_a)
-                if diff_v >= 1_000:
-                    derived.add(f"~vnd_{diff_v}")
-                if val_a > 0:
-                    rel_pct = diff_v * 100.0 / val_a
-                    for digits in (0, 1, 2):
-                        formatted = f"{rel_pct:.{digits}f}"
-                        if "." in formatted:
-                            formatted = formatted.rstrip("0").rstrip(".")
-                        if not formatted:
-                            formatted = "0"
-                        derived.add("~pct_" + formatted.replace(".", "_"))
-    if 2 <= len(pct_vals) <= 150:
-        ordered_pct = sorted(pct_vals)
-        for i, pct_a in enumerate(ordered_pct):
-            for pct_b in ordered_pct[i + 1:]:
-                diff_p = abs(pct_b - pct_a)
-                for digits in (1, 2):
-                    formatted = f"{diff_p:.{digits}f}".rstrip("0").rstrip(".")
-                    if not formatted:
-                        formatted = "0"
-                    derived.add("~pct_" + formatted.replace(".", "_"))
-    if vnd_vals and pct_vals and len(vnd_vals) * len(pct_vals) <= 400:
-        for val_v in vnd_vals:
-            for val_p in pct_vals:
-                if val_v > 0 and val_p > 0:
-                    prod = int(round(val_v * val_p / 100.0))
-                    if prod >= 1_000:
-                        derived.add(f"~vnd_{prod}")
-                        derived.add(f"~vnd_{val_v + prod}")
-                        if val_v > prod:
-                            derived.add(f"~vnd_{val_v - prod}")
-    return derived
 
 
 _FINANCIAL_UNIT_MARKERS = frozenset((
@@ -927,9 +409,13 @@ def validate_review(verdict: dict, draft: str, citations: list, evidence: list, 
         if "line" in item:
             lines = source_text.splitlines()
             line = item["line"]
-            if type(line) is not int or not 1 <= line <= len(lines) or not _fold_quote(lines[line - 1]).strip():
+            if type(line) is not int or not 1 <= line <= len(lines):
                 raise ValueError("Invalid claim evidence line")
-            source_text = lines[line - 1]
+            if not _fold_quote(lines[line - 1]).strip():
+                if item.get("quote") is None:
+                    raise ValueError("Invalid claim evidence line")
+            else:
+                source_text = lines[line - 1]
         quote = item.get("quote")
         if quote is not None:
             clean_quote = str(quote).strip()
@@ -953,7 +439,26 @@ def validate_review(verdict: dict, draft: str, citations: list, evidence: list, 
             raise ValueError("Citation missing claim grounding: " + ", ".join(missing))
         labels = {item["label"] for item in citations}
         ungrounded_line_cites = []
+        active_draft_table_mult = 0
         for line in _normalize_citation_markers(draft).replace(". ", ".\n").splitlines():
+            stripped_l = line.strip()
+            if "|" in stripped_l:
+                cells_l = [part.strip() for part in stripped_l.strip("|").split("|")]
+                if _is_unit_table_header(cells_l):
+                    active_draft_table_mult = 0
+                    for c in cells_l:
+                        det_hdr = _detect_table_unit_mult(c)
+                        if det_hdr and det_hdr > 0:
+                            active_draft_table_mult = det_hdr
+                            break
+            else:
+                low_l = stripped_l.casefold()
+                if "đơn vị" in low_l or "don vi" in low_l or "đvt" in low_l:
+                    det_dl = _detect_table_unit_mult(low_l)
+                    if det_dl and det_dl > 0:
+                        active_draft_table_mult = det_dl
+                elif stripped_l:
+                    active_draft_table_mult = 0
             line_labels = [label for label in labels if label.casefold() in line.casefold()]
             if not line_labels:
                 continue
@@ -961,8 +466,7 @@ def validate_review(verdict: dict, draft: str, citations: list, evidence: list, 
                 for lbl in line_labels:
                     if lbl not in claimed and lbl not in ungrounded_line_cites:
                         ungrounded_line_cites.append(lbl)
-            numbers = {token for token in extract_canonical_numeric_tokens(line)
-                       if token.startswith(("~pct_", "~vnd_"))}
+            numbers = _line_draft_financial_tokens(line, table_mult=active_draft_table_mult)
             fx_numbers = _extract_fx_tokens(line)
             source_numbers = set()
             source_fx = set()
@@ -974,13 +478,26 @@ def validate_review(verdict: dict, draft: str, citations: list, evidence: list, 
             }
             for label in set(line_labels) | (claimed & support.keys()) | grounded_support:
                 src_val = sources.get(label, "")
-                source_numbers.update(extract_canonical_numeric_tokens(src_val, max_tokens=512))
-                source_numbers.update(_extract_bare_pct_tokens(src_val))
+                source_numbers.update(_collect_financial_tokens(src_val))
                 source_fx.update(_extract_fx_tokens(src_val))
             derived_numbers = _derived_numeric_tokens(source_numbers)
             bad_tokens = (numbers - (source_numbers | derived_numbers)) | (fx_numbers - source_fx)
             if bad_tokens:
-                detail = ", ".join(sorted(bad_tokens)[:4])
+                hints_list = []
+                for b_tok in sorted(bad_tokens)[:4]:
+                    alt_labels = []
+                    for ev_item in evidence:
+                        ev_lbl = ev_item.get("label", "")
+                        if not ev_lbl or ev_lbl in line_labels:
+                            continue
+                        ev_txt = ev_item.get("text", "")
+                        if b_tok in _collect_financial_tokens(ev_txt, include_fx=b_tok.startswith("~fx_")):
+                            alt_labels.append(ev_lbl)
+                    if alt_labels:
+                        hints_list.append(f"{b_tok} có ở {', '.join(alt_labels[:2])}")
+                    else:
+                        hints_list.append(b_tok)
+                detail = ", ".join(hints_list)
                 raise ValueError(f"Unsupported financial figure in cited answer line ({detail})")
         if ungrounded_line_cites:
             raise ValueError("Citation missing claim grounding: " + ", ".join(ungrounded_line_cites))
@@ -1181,637 +698,15 @@ def _fits_brief_summary(draft: str) -> bool:
     return words <= SUMMARY_MAX_WORDS and list_items <= SUMMARY_MAX_POINTS
 
 
-_SUPPORT_LINE_MARKERS = (
-    "hotline",
-    "tong dai",
-    "1900",
-    "cskh",
-    "cham soc khach hang",
-    "kenh ho tro",
-    "lien he ho tro",
-    "ho tro 24 7",
-    "ho tro khach hang",
-)
-_ACTION_STEP_MARKERS = (
-    "buoc ",
-    "chon ",
-    "nhan ",
-    "nhap ",
-    "bam ",
-    "quet ",
-    "chup ",
-    "xac thuc",
-    "dang nhap",
-    "mo ung dung",
-    "tai ung dung",
-    "man hinh",
-    "thao tac",
-    "truy cap",
-    "gat nut",
-)
-_APP_VISUAL_REGION_TYPES = ("app_step", "slide_visual")
-
-
-def _is_hex64(value: str) -> bool:
-    if not isinstance(value, str) or len(value) != 64:
-        return False
-    for ch in value:
-        if ch not in "0123456789abcdef":
-            return False
-    return True
-
-
-def _parse_frame_index_from_caption(text: str) -> int:
-    if not text:
-        return 999999
-    lower_text = str(text).lower()
-    pos = lower_text.find("khung ")
-    if pos < 0:
-        return 999999
-    tail = lower_text[pos + 6:].strip()
-    slash_idx = tail.find("/")
-    if slash_idx <= 0:
-        return 999999
-    num_str = tail[:slash_idx].strip()
-    if num_str.isdigit():
-        val = int(num_str)
-        if val > 0:
-            return val - 1
-    return 999999
-
-
-def _image_order_key(img: dict) -> tuple:
-    page_num = 999999
-    raw_page = img.get("page_number")
-    raw_page_idx = img.get("page_index")
-    if type(raw_page) is int and raw_page > 0:
-        page_num = raw_page
-    elif type(raw_page_idx) is int and raw_page_idx >= 0:
-        page_num = raw_page_idx + 1
-
-    region_idx = 999999
-    raw_region_idx = img.get("region_index")
-    if type(raw_region_idx) is int and raw_region_idx >= 0:
-        region_idx = raw_region_idx
-    else:
-        cap_text = str(img.get("display_caption") or img.get("caption") or "")
-        region_idx = _parse_frame_index_from_caption(cap_text)
-
-    bbox_y = 999999.0
-    bbox_x = 999999.0
-    bbox = img.get("bbox")
-    if isinstance(bbox, (list, tuple)) and len(bbox) >= 2:
-        try:
-            bbox_x = float(bbox[0])
-            bbox_y = float(bbox[1])
-        except (TypeError, ValueError):
-            bbox_x = 999999.0
-            bbox_y = 999999.0
-
-    return (page_num, region_idx, bbox_y, bbox_x)
-
-
-def _normalize_image_entry(img: dict, citation: dict, doc_name: str):
-    if not isinstance(img, dict):
-        return None
-    asset_id = str(img.get("asset_id") or img.get("sha256") or "").strip().lower()
-    if not _is_hex64(asset_id):
-        return None
-
-    page_number = None
-    raw_page = img.get("page_number")
-    raw_page_idx = img.get("page_index")
-    if type(raw_page) is int and raw_page > 0:
-        page_number = raw_page
-    elif type(raw_page_idx) is int and raw_page_idx >= 0:
-        page_number = raw_page_idx + 1
-
-    region_index = None
-    raw_region_idx = img.get("region_index")
-    if type(raw_region_idx) is int and raw_region_idx >= 0:
-        region_index = raw_region_idx
-
-    region_count = None
-    raw_region_cnt = img.get("region_count")
-    if type(raw_region_cnt) is int and raw_region_cnt > 0:
-        region_count = raw_region_cnt
-
-    caption = str(
-        img.get("display_caption")
-        or img.get("caption")
-        or img.get("title")
-        or citation.get("section_title")
-        or doc_name
-    ).strip()
-
-    entry = {
-        "asset_id": asset_id,
-        "url": "/api/assets/" + asset_id,
-        "citation_label": str(citation.get("label") or ""),
-        "source": str(citation.get("source") or ""),
-        "document_name": doc_name,
-        "section_title": str(citation.get("section_title") or ""),
-        "page_number": page_number,
-        "region_index": region_index,
-        "region_count": region_count,
-        "region_type": str(img.get("region_type") or "figure"),
-        "caption": caption,
-        "width": int(img.get("width") or 0),
-        "height": int(img.get("height") or 0),
-    }
-    step = img.get("step_number")
-    if type(step) is int and step > 0:
-        entry["step_number"] = step
-    source = entry["source"]
-    bbox = img.get("bbox")
-    if (page_number and source.lower().endswith(".pdf")
-            and isinstance(bbox, (list, tuple)) and len(bbox) == 4
-            and all(type(coordinate) in (int, float) for coordinate in bbox)
-            and 0 <= bbox[0] < bbox[2] <= 1 and 0 <= bbox[1] < bbox[3] <= 1):
-        params = {
-            "source": source,
-            "page": page_number,
-            "bbox": ",".join(map(str, bbox)),
-        }
-        if is_document_version(citation.get("document_version")):
-            params["version"] = citation["document_version"]
-        entry["detail_url"] = "/api/documents/pdf/region?" + urlencode(params)
-    return entry
-
-
-def _extract_chunk_images(citation: dict, chunk: dict) -> list:
-    if not isinstance(chunk, dict):
-        return []
-    raw_images = chunk.get("images")
-    if not isinstance(raw_images, list) or not raw_images:
-        return []
-    meta = chunk.get("business_metadata")
-    if not isinstance(meta, dict):
-        meta = {}
-    src = str(citation.get("source") or chunk.get("source") or "")
-    doc_name = _extract_document_name(src, meta)
-
-    by_asset = {}
-    for raw_img in raw_images:
-        entry = _normalize_image_entry(raw_img, citation, doc_name)
-        if entry is None:
-            continue
-        asset_id = entry["asset_id"]
-        direct_rank = 1
-        if raw_img.get("match_strength") == "direct":
-            direct_rank = 0
-        order_key = _image_order_key(raw_img)
-        existing = by_asset.get(asset_id)
-        if existing is None or direct_rank < existing[0]:
-            by_asset[asset_id] = (direct_rank, order_key, entry)
-
-    items = list(by_asset.values())
-    items.sort(key=lambda pair: pair[1])
-    return [pair[2] for pair in items]
-
-
-def _line_citation_position(line: str, label: str, cit_index) -> int | None:
-    if type(cit_index) is not int or cit_index <= 0:
-        if label and (offset := line.find(label)) >= 0:
-            return offset
-        return None
-    target = str(cit_index)
-    cursor = 0
-    while (open_idx := line.find("[", cursor)) >= 0:
-        close_idx = line.find("]", open_idx + 1)
-        if close_idx < 0:
-            break
-        inner = line[open_idx + 1:close_idx]
-        if label and line[open_idx:close_idx + 1] == label:
-            return open_idx
-        folded = inner.casefold()
-        if folded.startswith(("nguồn", "nguon", "source")):
-            part_offset = open_idx + 1
-            for part in inner.replace(";", ",").split(","):
-                token = part.strip().casefold()
-                for prefix in ("nguồn", "nguon", "source"):
-                    token = token.removeprefix(prefix)
-                token = token.lstrip(" :")
-                if token and token.split()[0] == target:
-                    return part_offset
-                part_offset += len(part) + 1
-        cursor = close_idx + 1
-    return None
-
-
-def _citation_answer_context(citation: dict, answer_text: str) -> tuple:
-    if not answer_text:
-        return ((0, 0), False, False)
-    label = str(citation.get("label") or "")
-    cit_index = citation.get("index")
-    first_pos = None
-    support_only = True
-    shows_action = False
-    for pos, line in enumerate(answer_text.splitlines()):
-        offset = _line_citation_position(line, label, cit_index)
-        if offset is None:
-            continue
-        if first_pos is None:
-            first_pos = (pos, offset)
-        key = " " + search_key(line) + " "
-        action = any(marker in key for marker in _ACTION_STEP_MARKERS)
-        shows_action = shows_action or action
-        support_only = support_only and not action and any(marker in key for marker in _SUPPORT_LINE_MARKERS)
-    return (first_pos, support_only, shows_action)
-
-
-def _image_source_key(source) -> str:
-    return str(source or "").replace("\\", "/").strip().casefold()
-
-
-def _image_workflow(chunk: dict) -> tuple:
-    parts = str(chunk.get("breadcrumb") or "").split(" > ")
-    for index, part in enumerate(parts):
-        if leading_step_number(part) is not None:
-            return tuple(parts[:index])
-    return ()
-
-
-def _resolve_cited_images(
-    citations: list,
-    retrieved_chunks: list,
-    status: str,
-    max_images: int | None = None,
-    answer_text: str = "",
-) -> list:
-    """Show answer-linked illustrations, with each workflow in document reading order."""
-    if status == "BLOCKED" or not citations or not retrieved_chunks:
-        return []
-    by_chunk_id = {}
-    by_source_section = {}
-    for chunk in retrieved_chunks:
-        if not isinstance(chunk, dict):
-            continue
-        chunk_id = str(chunk.get("chunk_id") or "")
-        if chunk_id:
-            by_chunk_id.setdefault(chunk_id, chunk)
-        source_key = _image_source_key(chunk.get("source"))
-        section = str(chunk.get("section_title") or "")
-        if source_key:
-            by_source_section.setdefault((source_key, section), []).append(chunk)
-
-    best_by_asset = {}
-    for cit_pos, citation in enumerate(citations):
-        if not isinstance(citation, dict):
-            continue
-        first_pos, support_only, shows_action = _citation_answer_context(citation, answer_text)
-        if first_pos is None:
-            continue
-        source_key = _image_source_key(citation.get("source"))
-        section = str(citation.get("section_title") or "")
-        chunk = by_chunk_id.get(str(citation.get("chunk_id") or ""))
-        if chunk is None and source_key:
-            matches = by_source_section.get((source_key, section), [])
-            if len(matches) == 1:
-                chunk = matches[0]
-        if chunk is None:
-            continue
-        chunk_source = _image_source_key(chunk.get("source"))
-        if source_key and chunk_source and source_key != chunk_source:
-            continue
-        raw_images = chunk.get("images")
-        if not isinstance(raw_images, list) or not raw_images:
-            continue
-
-        meta = chunk.get("business_metadata")
-        if not isinstance(meta, dict):
-            meta = {}
-        source = str(citation.get("source") or chunk.get("source") or "")
-        doc_name = _extract_document_name(source, meta)
-        source_key = _image_source_key(source or doc_name)
-        section = str(chunk.get("section_title") or section)
-        step = leading_step_number(section)
-        workflow = _image_workflow(chunk)
-        source_pages = set(_extract_page_numbers(meta))
-        items = []
-        app_frames = {}
-        for raw_img in raw_images:
-            entry = _normalize_image_entry(raw_img, {**citation, "source": source}, doc_name)
-            if entry is None:
-                continue
-            is_app = entry["region_type"] in _APP_VISUAL_REGION_TYPES
-            page = entry["page_number"]
-            if is_app and page:
-                app_frames.setdefault(page, set()).add(entry["asset_id"])
-            items.append((raw_img, entry, is_app))
-
-        for raw_img, entry, is_app in items:
-            if raw_img.get("match_strength") == "page_context":
-                continue
-            page = entry["page_number"]
-            if page and source_pages and page not in source_pages:
-                continue
-            if is_app:
-                if support_only or (answer_text and not shows_action and step is None):
-                    continue
-                frame_step = entry.get("step_number")
-                if frame_step is not None and step is not None and frame_step != step:
-                    continue
-                count = len(app_frames.get(page, ()))
-                region_count = entry["region_count"]
-                # Legacy whole-page and cross-page attachments were also marked direct.
-                if frame_step is None:
-                    if len(app_frames) > 1 or (count > 1 and (region_count is None or count >= region_count)):
-                        continue
-                if step is not None and frame_step is None and count <= 1:
-                    entry["step_number"] = step
-            direct = raw_img.get("match_strength") == "direct"
-            if is_app:
-                app_workflow = workflow
-            else:
-                app_workflow = ()
-            group = (source_key, app_workflow)
-            preference = (not direct, -bool(entry.get("step_number")), len(items), first_pos, cit_pos)
-            asset_id = entry["asset_id"]
-            previous = best_by_asset.get(asset_id)
-            if previous is None or preference < previous[0]:
-                best_by_asset[asset_id] = (preference, group, _image_order_key(raw_img), entry, is_app)
-
-    surviving = list(best_by_asset.values())
-    group_positions = {}
-    for preference, group, _, _, _ in surviving:
-        position = preference[-2:]
-        group_positions[group] = min(position, group_positions.get(group, position))
-
-    surviving.sort(key=lambda item: (group_positions[item[1]], item[1], item[2], item[0][-2:], item[3]["asset_id"]))
-    if max_images is None:
-        max_images = 8
-        if any(item[4] for item in surviving):
-            max_images = 16
-    return [item[3] for item in surviving[:max(0, max_images)]]
-
-
-def _extract_page_numbers(business_metadata: dict) -> list:
-    """Collect sorted unique 1-based page numbers from citation or provenance metadata."""
-    if not isinstance(business_metadata, dict):
-        return []
-    pages = []
-    seen = set()
-    citation_meta = business_metadata.get("citation")
-    if isinstance(citation_meta, dict):
-        raw_pages = citation_meta.get("page_numbers")
-        if isinstance(raw_pages, list):
-            for p_num in raw_pages:
-                if type(p_num) is int and p_num > 0 and p_num not in seen:
-                    seen.add(p_num)
-                    pages.append(p_num)
-    if not pages:
-        prov = business_metadata.get("provenance")
-        if isinstance(prov, dict):
-            locations = prov.get("locations")
-            if isinstance(locations, list):
-                for loc in locations:
-                    if not isinstance(loc, dict):
-                        continue
-                    page_num = loc.get("page_number")
-                    page_idx = loc.get("page_index")
-                    resolved_num = None
-                    if type(page_num) is int and page_num > 0:
-                        resolved_num = page_num
-                    elif type(page_idx) is int and page_idx >= 0:
-                        resolved_num = page_idx + 1
-                    if resolved_num is not None and resolved_num not in seen:
-                        seen.add(resolved_num)
-                        pages.append(resolved_num)
-    pages.sort()
-    return pages
-
-
-def _extract_document_name(source: str, business_metadata: dict) -> str:
-    """Resolve human-readable document name without extension when metadata omits it."""
-    if isinstance(business_metadata, dict):
-        doc_name = str(business_metadata.get("document_name") or "").strip()
-        if doc_name:
-            return doc_name
-    clean = str(source or "").replace("\\", "/").rsplit("/", 1)[-1].strip()
-    if "." in clean:
-        return clean.rsplit(".", 1)[0]
-    return clean
-
-
-def _build_pdf_url(source: str, page_numbers: list, version="") -> str:
-    """Build browser-ready inline PDF URL with #page=N anchor for PDF sources."""
-    clean = str(source or "").replace("\\", "/").strip()
-    while clean.startswith("/"):
-        clean = clean[1:]
-    if not clean or not clean.lower().endswith(".pdf"):
-        return ""
-    url = "/api/documents/pdf?source=" + quote(clean, safe="")
-    if is_document_version(version):
-        url += "&version=" + version
-    if isinstance(page_numbers, list) and page_numbers:
-        first_page = page_numbers[0]
-        if type(first_page) is int and first_page > 0:
-            url = url + "#page=" + str(first_page)
-    return url
-
-
-def _format_citation_excerpt(chunk: dict, max_chars: int = 4000) -> str:
-    """Return literal chunk text or markdown table fallback, bounded to max_chars."""
-    if not isinstance(chunk, dict):
-        return ""
-    text = str(chunk.get("content") or "").strip()
-    if not text:
-        table_data = chunk.get("table_data")
-        rows = []
-        if isinstance(table_data, dict):
-            grid = table_data.get("grid")
-            if isinstance(grid, list):
-                rows = grid
-            else:
-                headers = table_data.get("header_grid")
-                body = table_data.get("rows")
-                if isinstance(headers, list):
-                    rows.extend(headers)
-                if isinstance(body, list):
-                    rows.extend(body)
-        elif isinstance(table_data, list):
-            rows = table_data
-        md_lines = []
-        for idx, row in enumerate(rows):
-            if not isinstance(row, (list, tuple)) or not row:
-                continue
-            cells = []
-            for cell in row:
-                cells.append(str(cell).replace("|", "\\|").replace("\n", " ").strip())
-            md_lines.append("| " + " | ".join(cells) + " |")
-            if idx == 0:
-                sep = ["---" for _ in cells]
-                md_lines.append("| " + " | ".join(sep) + " |")
-        text = "\n".join(md_lines).strip()
-
-    if len(text) > max_chars:
-        cutoff = text.rfind(" ", max(0, max_chars - 120), max_chars)
-        if cutoff > max_chars // 2:
-            text = text[:cutoff].rstrip() + "..."
-        else:
-            text = text[:max_chars].rstrip() + "..."
-    return text
-
-
-def _extract_file_type(source: str, business_metadata: dict) -> str:
-    """Resolve normalized file extension type (pdf, docx, xlsx) without leading dot."""
-    clean_src = str(source or "").strip().lower()
-    for ext in ("pdf", "docx", "xlsx"):
-        if clean_src.endswith("." + ext):
-            return ext
-    if isinstance(business_metadata, dict):
-        meta_ft = str(business_metadata.get("file_type") or "").strip().lower()
-        if meta_ft.startswith("."):
-            meta_ft = meta_ft[1:]
-        if meta_ft in ("pdf", "docx", "xlsx"):
-            return meta_ft
-    return ""
-
-
-def _extract_citation_provenance(business_metadata: dict) -> dict:
-    """Extract compact, frontend-safe location anchors from chunk business_metadata."""
-    if not isinstance(business_metadata, dict):
-        return {}
-    prov = business_metadata.get("provenance")
-    if not isinstance(prov, dict):
-        prov = {}
-
-    allowed_loc_keys = (
-        "part",
-        "xpath",
-        "region",
-        "parent_cell",
-        "sheet_name",
-        "cell_range",
-        "source_row",
-        "page_number",
-        "page_index",
-        "page_asset_sha256",
-    )
-    compact_locs = []
-    raw_locs = prov.get("locations")
-    if isinstance(raw_locs, list):
-        for loc in raw_locs[:24]:
-            if not isinstance(loc, dict):
-                continue
-            cleaned = {}
-            for k in allowed_loc_keys:
-                if k in loc and loc[k] is not None and loc[k] != "":
-                    cleaned[k] = loc[k]
-            if cleaned:
-                compact_locs.append(cleaned)
-
-    compact_spans = []
-    raw_spans = prov.get("source_spans")
-    if isinstance(raw_spans, list):
-        for sp in raw_spans[:12]:
-            if not isinstance(sp, dict):
-                continue
-            sp_entry = {}
-            for k in ("start", "end", "chunk_start", "chunk_end"):
-                if type(sp.get(k)) is int:
-                    sp_entry[k] = sp[k]
-            if sp_entry:
-                compact_spans.append(sp_entry)
-
-    out = {}
-    if prov.get("method"):
-        out["method"] = str(prov["method"])
-    if compact_locs:
-        out["locations"] = compact_locs
-    if compact_spans:
-        out["source_spans"] = compact_spans
-    if business_metadata.get("excel_table_id"):
-        out["excel_table_id"] = str(business_metadata["excel_table_id"])
-    return out
-
-
-def _enrich_citations(citations: list, retrieved_chunks: list, cited_images: list, status: str) -> list:
-    """Attach source document metadata, page numbers, original excerpt, and images to citations."""
-    if status == "BLOCKED" or not citations:
-        return []
-    by_chunk_id = {}
-    by_source_section = {}
-    if isinstance(retrieved_chunks, list):
-        for chunk in retrieved_chunks:
-            if not isinstance(chunk, dict):
-                continue
-            cid = str(chunk.get("chunk_id") or "")
-            if cid and cid not in by_chunk_id:
-                by_chunk_id[cid] = chunk
-            src = str(chunk.get("source") or "")
-            sec = str(chunk.get("section_title") or "")
-            if src and (src, sec) not in by_source_section:
-                by_source_section[(src, sec)] = chunk
-
-    images_by_label = {}
-    if isinstance(cited_images, list):
-        for img in cited_images:
-            if not isinstance(img, dict):
-                continue
-            lbl = str(img.get("citation_label") or "")
-            if lbl:
-                images_by_label.setdefault(lbl, []).append(img)
-
-    enriched = []
-    for item in citations:
-        if not isinstance(item, dict):
-            continue
-        cid = str(item.get("chunk_id") or "")
-        src = str(item.get("source") or "")
-        sec = str(item.get("section_title") or "")
-        chunk = by_chunk_id.get(cid)
-        if chunk is None and src:
-            chunk = by_source_section.get((src, sec))
-        if chunk is None:
-            chunk = {}
-
-        meta = chunk.get("business_metadata")
-        if not isinstance(meta, dict):
-            meta = {}
-        chunk_type = str(chunk.get("chunk_type") or "text")
-        label = str(item.get("label") or "")
-        enriched_item = dict(item)
-        pages = _extract_page_numbers(meta)
-        enriched_item["document_name"] = _extract_document_name(src, meta)
-        enriched_item["file_type"] = _extract_file_type(src, meta)
-        if meta.get("source_url"):
-            enriched_item["source_url"] = meta["source_url"]
-        quality = meta.get("quality")
-        if not isinstance(quality, dict):
-            quality = {}
-        if quality.get("ocr_uncertain_pages"):
-            enriched_item["ocr_uncertain_pages"] = list(quality["ocr_uncertain_pages"])
-        if quality.get("ocr_uncertain_images"):
-            enriched_item["ocr_uncertain_images"] = True
-        enriched_item["page_numbers"] = pages
-        excel_citation = meta.get("citation")
-        if isinstance(excel_citation, dict) and excel_citation.get("sheet_name"):
-            enriched_item["sheet_name"] = excel_citation["sheet_name"]
-            enriched_item["cell_ranges"] = excel_citation.get("cell_ranges", [])
-        enriched_item["pdf_url"] = _build_pdf_url(src, pages, enriched_item.get("document_version", ""))
-        enriched_item["chunk_type"] = chunk_type
-        enriched_item["excerpt"] = _format_citation_excerpt(chunk)
-        prov_summary = _extract_citation_provenance(meta)
-        if prov_summary:
-            enriched_item["provenance"] = prov_summary
-        chunk_imgs = _extract_chunk_images(item, chunk)
-        if chunk_imgs:
-            enriched_item["images"] = chunk_imgs
-        else:
-            enriched_item["images"] = list(images_by_label.get(label, []))
-        enriched.append(enriched_item)
-    return enriched
-
-
 class BankingDeepAgent(BankingReActNodes):
     def __init__(self, pipeline, config=None):
         super().__init__(pipeline, config)
+        # Keep all chat/coordinator/reviewer steps on the single configured best LLM.
         review_client = None
-        if self.client.routed:
-            from agent_banking.core.chat import FallbackChatClient
-            review_client = FallbackChatClient("agent_review", routed=True)
+        if config is not None and hasattr(config, "DIRECT_READ_ENABLED"):
+            self.direct_read_enabled = bool(getattr(config, "DIRECT_READ_ENABLED"))
+        else:
+            self.direct_read_enabled = bool(_AGT_CFG.get("direct_read_enabled", True))
         model_name = str(getattr(config, "AGENT_LLM_MODEL", "") or "").strip()
         if not model_name and self.client.candidates:
             model_name = self.client.candidates[0].model
@@ -2059,13 +954,6 @@ class BankingDeepAgent(BankingReActNodes):
                     system += settings.prompt("agent.directives.viz_recent_inspect_hint")
 
         deep_reason = None
-        if state.get("audit_feedback"):
-            deep_reason = "review_revision"
-        elif any(item["status"] == "SUCCESS" for item in state["delegations"]):
-            deep_reason = "worker_evidence"
-        elif len({item["chunk"].get("source") for item in state["react_turn"]["evidence"]
-                  if item["chunk"].get("source")}) >= 2:
-            deep_reason = "multiple_sources"
         turn = state["react_turn"]
         search_obs = []
         for item in turn.get("observations", []):
@@ -2124,22 +1012,73 @@ class BankingDeepAgent(BankingReActNodes):
                     lim_points=lim_points,
                 )
 
-        try:
-            decision = self.model.decide(system, data, allowed, max_tokens=_DECIDE_MAX_TOKENS, deep_reason=deep_reason)
-        except ModelFallbackError as error:
-            category = getattr(error, "category", "model_unavailable")
-            if isinstance(getattr(error, "last_error", None), (ValueError, TypeError)):
-                category = "model_contract"
-            elif is_temporary_error(error):
-                category = "provider_temporary"
-            decision = self.recover_decision(data, state["confirmation_required"])
-            if decision is None:
-                return {
-                    **state, "audit_status": "ERROR", "final_answer": FALLBACK_ANSWER,
-                    "error_category": category,
-                    "execution_steps": state["execution_steps"] + ["deep_decide: model_error"]
-                }
-            state = {**state, "execution_steps": state["execution_steps"] + ["deep_decide: recovered_contract"]}
+        decision = None
+        direct_source = None
+        if (
+            self.direct_read_enabled
+            and not data.get("history")
+            and not state.get("audit_feedback")
+            and not data.get("human_replies")
+            and not data.get("confirmation_required")
+            and not data.get("approved_scope")
+            and not data.get("plan")
+            and not prepared
+            and "tool" in allowed
+            and "final" in allowed
+            and "search_banking_knowledge" in state.get("capabilities", {}).get("tool", {})
+        ):
+            direct_source = self._direct_read_source(state["user_query"], recent)
+        if direct_source:
+            observations = turn.get("observations", [])
+            if not observations:
+                with trace_span("direct_read", run_type="chain", phase="search", source=direct_source):
+                    decision = {
+                        "kind": "tool",
+                        "name": "search_banking_knowledge",
+                        "arguments": {
+                            "query": state["user_query"],
+                            "source": direct_source,
+                            "expand_graph": False,
+                            "top_k": 5,
+                        },
+                    }
+            elif (
+                len(observations) == 1
+                and observations[0].get("kind") == "tool"
+                and observations[0].get("name") == "search_banking_knowledge"
+                and observations[0].get("status") == "SUCCESS"
+                and turn.get("evidence")
+            ):
+                try:
+                    with trace_span("direct_read", run_type="chain", phase="compose", source=direct_source):
+                        proposed = self.model.decide(
+                            system + "\n" + settings.prompt("agent.directives.direct_read_compose_directive"),
+                            data,
+                            ["final"],
+                            max_tokens=_DECIDE_MAX_TOKENS,
+                        )
+                    if proposed.get("kind") == "final" and not proposed.get("insufficient_evidence"):
+                        decision = proposed
+                except ModelFallbackError:
+                    decision = None
+
+        if decision is None:
+            try:
+                decision = self.model.decide(system, data, allowed, max_tokens=_DECIDE_MAX_TOKENS, deep_reason=deep_reason)
+            except ModelFallbackError as error:
+                category = getattr(error, "category", "model_unavailable")
+                if isinstance(getattr(error, "last_error", None), (ValueError, TypeError)):
+                    category = "model_contract"
+                elif is_temporary_error(error):
+                    category = "provider_temporary"
+                decision = self.recover_decision(data, state["confirmation_required"])
+                if decision is None:
+                    return {
+                        **state, "audit_status": "ERROR", "final_answer": FALLBACK_ANSWER,
+                        "error_category": category,
+                        "execution_steps": state["execution_steps"] + ["deep_decide: model_error"]
+                    }
+                state = {**state, "execution_steps": state["execution_steps"] + ["deep_decide: recovered_contract"]}
         target_name = decision.get("name", "").strip()
         skill_target = None
         if decision["kind"] == "skill":
@@ -2175,16 +1114,7 @@ class BankingDeepAgent(BankingReActNodes):
                     else:
                         skill_entry = {}
                 target_skills = {selected_skill_id: skill_entry}
-                arguments = _sanitize_presentation_arguments(
-                    self._design_presentation_arguments(definition, target_skills, data, recent)
-                )
-                pres_err = self._presentation_validation_error(arguments, recent)
-                if pres_err:
-                    arguments = _sanitize_presentation_arguments(
-                        self._design_presentation_arguments(
-                            definition, target_skills, data, recent, validation_error=pres_err
-                        )
-                    )
+                arguments = self._prepare_valid_presentation(definition, target_skills, data, recent)
                 if self._valid_presentation_arguments(arguments, recent):
                     decision = {"kind": "tool", "name": PRESENT_VISUALIZATION_TOOL, "arguments": arguments}
         if decision["kind"] == "tool" and "tool" in allowed:
@@ -2199,16 +1129,10 @@ class BankingDeepAgent(BankingReActNodes):
                 )
                 if not approved_confirm:
                     if name == "transfer_to_agent":
-                        proposal = (
-                            "Xác nhận kết nối yêu cầu của Quý khách tới hàng đợi Chuyên viên Tư vấn "
-                            "(trường hợp khẩn cấp vui lòng gọi ngay Hotline 1900 6688). Quý khách muốn tiếp tục không?"
-                        )
+                        proposal = _DEEP_MESSAGES["confirm_transfer_proposal"]
                     else:
                         issue_desc = str(arguments.get("description") or arguments.get("issue_type") or "hỗ trợ khẩn cấp").strip()
-                        proposal = (
-                            f"Xác nhận tạo phiếu yêu cầu hỗ trợ ({issue_desc[:140]}). "
-                            "Trường hợp khẩn cấp vui lòng liên hệ Hotline 1900 6688. Quý khách có đồng ý tiếp tục không?"
-                        )
+                        proposal = _DEEP_MESSAGES["confirm_ticket_proposal_template"].format(issue_desc=issue_desc[:140])
                     decision = {"kind": "confirm", "proposal": proposal}
             if decision["kind"] == "tool":
                 if name == "export_visualization_json" and set(arguments) <= {"filename", "artifact"}:
@@ -2235,26 +1159,14 @@ class BankingDeepAgent(BankingReActNodes):
                             valid = self._valid_presentation_arguments(arguments, recent)
                         if not valid and not state.get("presentation_arguments_requested"):
                             state = {**state, "presentation_arguments_requested": True}
-                            arguments = _sanitize_presentation_arguments(
-                                self._design_presentation_arguments(registered[name], active_skills, data, recent)
-                            )
-                            pres_err = self._presentation_validation_error(arguments, recent)
-                            if pres_err:
-                                arguments = _sanitize_presentation_arguments(
-                                    self._design_presentation_arguments(
-                                        registered[name], active_skills, data, recent, validation_error=pres_err
-                                    )
-                                )
+                            arguments = self._prepare_valid_presentation(registered[name], active_skills, data, recent)
                             valid = self._valid_presentation_arguments(arguments, recent)
                     if valid:
                         decision = {**decision, "name": name, "arguments": arguments}
                     else:
                         try:
                             decision = self.model.decide(
-                                system
-                                + "\nThis turn's visualization is unavailable after validation. "
-                                + "Do NOT emit kind='tool' or claim any simulator or chart was created; "
-                                + "output ONLY kind='final' with verified formulas and figures in text.",
+                                system + "\n" + settings.prompt("agent.directives.visualization_unavailable_directive"),
                                 data, ["final"], max_tokens=_RECOVER_MAX_TOKENS,
                             )
                         except ModelFallbackError:
@@ -2277,6 +1189,34 @@ class BankingDeepAgent(BankingReActNodes):
             **state, "react_turn": {**state["react_turn"], "decision": decision},
             "execution_steps": state["execution_steps"] + ["deep_decide: " + decision["kind"]]
         }
+
+    @staticmethod
+    def _direct_read_source(query, recent):
+        """Return explicit doc code when a fresh query can run single-source fast lookup."""
+        if not isinstance(query, str) or "[Thông tin trích xuất từ ảnh đính kèm" in query:
+            return None
+        if query.count("?") > 1:
+            return None
+        if BankingDeepAgent._explicit_chart_request(query, recent):
+            return None
+        key = search_key(query)
+        words = key.split()
+        if not (5 <= len(words) <= 40):
+            return None
+        padded = " " + key + " "
+        exclude_cues = (
+            " so sanh ", " doi chieu ", " khac nhau ", " tinh toan ", " tinh giup ",
+            " tao phieu ", " gui ho ", " thuc hien giao dich ", " ghi nho ", " nho giup ",
+            " xoa ghi nho ", " quen ", " tu van ", " bieu do ", " mo phong ", " simulator ",
+            " so do ", " va tai lieu ", " cung luc ", " chuyen tiep ", " cho toi hai ",
+        )
+        for cue in exclude_cues:
+            if cue in padded:
+                return None
+        codes = _extract_explicit_doc_codes(key)
+        if len(codes) == 1:
+            return codes[0]
+        return None
 
     @staticmethod
     def _prefers_simulator(query, recent):
@@ -2332,6 +1272,17 @@ class BankingDeepAgent(BankingReActNodes):
     @staticmethod
     def _valid_presentation_arguments(arguments, recent):
         return not BankingDeepAgent._presentation_validation_error(arguments, recent)
+
+    def _prepare_valid_presentation(self, definition, target_skills, data, recent) -> dict:
+        arguments = _sanitize_presentation_arguments(
+            self._design_presentation_arguments(definition, target_skills, data, recent)
+        )
+        pres_err = self._presentation_validation_error(arguments, recent)
+        if pres_err:
+            arguments = _sanitize_presentation_arguments(
+                self._design_presentation_arguments(definition, target_skills, data, recent, validation_error=pres_err)
+            )
+        return arguments
 
     def _design_presentation_arguments(self, definition, active_skills, data, recent, validation_error: str = ""):
         available = {SIMULATOR_SKILL: SIMULATOR_SCHEMA, VISUALIZATION_SKILL: VISUALIZATION_SCHEMA}
@@ -2548,10 +1499,7 @@ class BankingDeepAgent(BankingReActNodes):
             reply["signature"] == signature for reply in state["human_replies"]
         ):
             if mode == "clarify":
-                message = (
-                    f"Đã qua tối đa {MAX_INTERACTIONS} lượt làm rõ nên hệ thống xin dừng hỏi thêm. "
-                    "Quý khách vui lòng bổ sung trực tiếp các tham số cụ thể (như số tiền, kỳ hạn, sản phẩm hoặc nhu cầu) để tôi tư vấn tiếp."
-                )
+                message = _DEEP_MESSAGES["clarify_exhausted_template"].format(max_interactions=MAX_INTERACTIONS)
             return self._interaction_stop(state, _DEEP_MESSAGES.get("interaction_exhausted_prefix", "") + message)
         if mode == "confirm":
             options = [
@@ -2712,11 +1660,7 @@ class BankingDeepAgent(BankingReActNodes):
                 "active_skills": worker.get("active_skills", {}),
                 "available_evidence": _evidence_view(turn["evidence"])
             }
-            deep_reason = None
-            if len({item["chunk"].get("source") for item in turn["evidence"]
-                    if item["chunk"].get("source")}) >= 2:
-                deep_reason = "multiple_sources"
-            decision = self.model.decide(system, request, allowed, max_tokens=_WORKER_MAX_TOKENS, deep_reason=deep_reason)
+            decision = self.model.decide(system, request, allowed, max_tokens=_WORKER_MAX_TOKENS)
             kind = decision["kind"]
             if kind == "final":
                 raw = self.guard_artifact(decision["answer"])
@@ -2878,8 +1822,10 @@ class BankingDeepAgent(BankingReActNodes):
             return {**revised, "audit_status": "RETRY", "hallucination_retries": retries + 1}
         return {**revised, "audit_status": "FAIL", "final_answer": FALLBACK_ANSWER}
 
-    def _review_feedback(self, verdict, draft, evidence):
+    def _review_feedback(self, verdict, draft, evidence, *, has_visualization: bool = False):
         feedback = self.guard_artifact(verdict["feedback"])
+        if feedback.strip().lower().rstrip(".") in ("none", "null", "n/a", "na", "no", "không", "không có"):
+            feedback = ""
         scope_feedback = self.guard_artifact(verdict.get("scope_issue", ""))
         labels = {item["label"] for item in evidence}
         line_count = len(draft.splitlines())
@@ -2898,6 +1844,11 @@ class BankingDeepAgent(BankingReActNodes):
             if issue.get("source") in labels:
                 description += " " + issue["source"]
             items.append(description)
+        if has_visualization and verdict.get("visualization_approved") is False:
+            vis_note = _DEEP_MESSAGES["review_visualization_rejected"]
+            joined_low = "\n".join(items).lower()
+            if "biểu đồ" not in joined_low and "mô phỏng" not in joined_low and "visualization" not in joined_low:
+                items.append(vis_note)
         return "\n".join(items) or _DEEP_MESSAGES.get("review_default_feedback", "")
 
     def _has_non_rag_grounding(self, state: dict) -> bool:
@@ -2987,9 +1938,14 @@ class BankingDeepAgent(BankingReActNodes):
                 prev_words=prev_words,
                 target_words=target_words,
             )
+        elif result.get("persona") == "quick":
+            fmt_style = str(result.get("format_type") or "")
+            if fmt_style == "table_comparison":
+                instruction += "\n" + settings.prompt("agent.directives.quick_table_override")
+            else:
+                instruction += "\n" + settings.prompt("agent.directives.quick_bullets_override")
         try:
-            decision = self.model.decide(instruction, data, ["final"], max_tokens=_PARTIAL_RECOVERY_MAX_TOKENS,
-                                         deep_reason="review_revision")
+            decision = self.model.decide(instruction, data, ["final"], max_tokens=_PARTIAL_RECOVERY_MAX_TOKENS)
         except ModelFallbackError:
             try:
                 decision = self.model.decide(instruction, data, ["final"], max_tokens=_PARTIAL_RECOVERY_MAX_TOKENS)
@@ -3040,6 +1996,17 @@ class BankingDeepAgent(BankingReActNodes):
             screened.append(question)
         return screened
 
+    def _reject_verdict(self, state: dict, verdict: dict, draft: str, evidence: list, visualization) -> dict:
+        feedback = self._review_feedback(verdict, draft, evidence, has_visualization=bool(visualization))
+        if visualization and verdict.get("visualization_approved") is False:
+            state = {
+                **state,
+                "prepared_visualization": None,
+                "presentation_arguments_requested": False,
+                "visual_revisions": int(state.get("visual_revisions") or 0) + 1,
+            }
+        return self._retry_review(state, draft, feedback, "revise")
+
     def _review_draft(self, state: dict, *, partial=False) -> dict:
         turn = state["react_turn"]
         decision = turn["decision"]
@@ -3072,14 +2039,48 @@ class BankingDeepAgent(BankingReActNodes):
                 return self._retry_review(state, draft, feedback, "revise")
         elif state.get("persona") == "quick" and not partial:
             word_count, _ = _brief_summary_counts(draft)
-            if word_count > _QUICK_THRESHOLD_WORDS:
-                cut_need = max(1, word_count - _QUICK_TARGET_WORDS)
+            effective_quick = max(word_count, len(draft.split()))
+            if effective_quick > _QUICK_THRESHOLD_WORDS:
+                cut_need = max(1, effective_quick - _QUICK_TARGET_WORDS)
                 feedback = settings.prompt(
                     "agent.directives.quick_overlimit_template",
-                    word_count=word_count,
+                    word_count=effective_quick,
                     cut_need=cut_need,
                 )
+                if str(state.get("format_type") or "") == "table_comparison":
+                    feedback += settings.prompt("agent.directives.quick_table_compact_feedback")
                 return self._retry_review(state, draft, feedback, "revise")
+        if (
+            not partial
+            and state["hallucination_retries"] < MAX_REVISIONS
+            and draft.strip() != FALLBACK_ANSWER
+        ):
+            if draft.rstrip().endswith(":"):
+                return self._retry_review(
+                    state,
+                    draft,
+                    settings.prompt("agent.directives.trailing_colon_feedback"),
+                    "revise",
+                )
+            if len(draft.split()) >= 12:
+                fmt_style = str(state.get("format_type") or "")
+                if fmt_style == "table_comparison" and "|" not in draft:
+                    return self._retry_review(
+                        state,
+                        draft,
+                        settings.prompt("agent.directives.table_comparison_required_feedback"),
+                        "revise",
+                    )
+                if fmt_style == "with_disclaimer" and not any(
+                    marker in draft.lower()
+                    for marker in ("lưu ý", "cảnh báo", "khuyến nghị", "bảo mật", "miễn trừ")
+                ):
+                    return self._retry_review(
+                        state,
+                        draft,
+                        settings.prompt("agent.directives.with_disclaimer_required_feedback"),
+                        "revise",
+                    )
         recent_vis = state.get("recent_visualizations", [])
         if (not state.get("prepared_visualization")
                 and self._explicit_chart_request(state["user_query"], recent_vis)):
@@ -3170,7 +2171,12 @@ class BankingDeepAgent(BankingReActNodes):
         try:
             citations = self.validate_citations(citation_decision, turn["evidence"])
             if partial and not citations:
-                if not has_attachment_support and not honest_negative and (turn["evidence"] or not self._has_non_rag_grounding(state)):
+                if (
+                    not has_attachment_support
+                    and not honest_negative
+                    and not state.get("prepared_visualization")
+                    and (turn["evidence"] or not self._has_non_rag_grounding(state))
+                ):
                     raise ValueError("Partial answer requires grounded citations")
         except ValueError as error:
             annotate_span(citation_validation_error=str(error))
@@ -3274,6 +2280,8 @@ class BankingDeepAgent(BankingReActNodes):
                 MAX_INTERACTIONS - len(state["human_replies"]) - int(state.get("prior_unresolved_interactions") or 0),
             ),
             "approved_scope": state["approved_scope"],
+            "persona": state.get("persona", _DEFAULT_PERSONA),
+            "format_type": state.get("format_type", _DEFAULT_FORMAT_TYPE),
             "draft": draft,
             "draft_lines": "\n".join(f"D{index} {line}" for index, line in enumerate(draft.splitlines(), 1)),
             "evidence": [{**item, "text": "\n".join(
@@ -3298,51 +2306,61 @@ class BankingDeepAgent(BankingReActNodes):
         if partial:
             review_prompt = PARTIAL_REVIEW_PROMPT
             review_tokens = _PARTIAL_REVIEW_MAX_TOKENS
-        elif not decision.get("insufficient_evidence") or prepared_candidate:
+        if state.get("format_type") == "with_disclaimer":
+            review_prompt += "\n" + settings.prompt("agent.directives.review_with_disclaimer_rule")
+        if state.get("persona") == "quick":
+            review_prompt += "\n" + settings.prompt("agent.directives.review_quick_persona_rule")
+        if prepared_candidate:
             visualization = prepared_candidate
-            if visualization:
-                visual = visualization["visualization"]
-                review_input["visualization"] = visual
-                if visual["engine"] == "simulator":
-                    review_input["calculated_defaults"] = visualization["simulator_defaults"]
-                previous = next(
-                    (item["visualization"] for item in state.get("recent_visualizations", [])
-                     if item["visualization"]["id"] == visual["id"]),
-                    None,
-                )
-                if previous:
-                    review_input["previous_visualization"] = previous
-                review_schema = ARTIFACT_REVIEW_SCHEMA
-                review_prompt += "\n" + settings.prompt("agent.directives.visual_companion_review")
+            visual = visualization["visualization"]
+            review_input["visualization"] = visual
+            if visual["engine"] == "simulator":
+                review_input["calculated_defaults"] = visualization["simulator_defaults"]
+            previous = next(
+                (item["visualization"] for item in state.get("recent_visualizations", [])
+                 if item["visualization"]["id"] == visual["id"]),
+                None,
+            )
+            if previous:
+                review_input["previous_visualization"] = previous
+            review_schema = ARTIFACT_REVIEW_SCHEMA
+            review_prompt += "\n" + settings.prompt("agent.directives.visual_companion_review")
         review_prompt = "\n\n".join((REVIEW_SCOPE, review_prompt, ANSWER_SCOPE))
         try:
-            deep_reason = None
-            if state["hallucination_retries"]:
-                deep_reason = "review_revision"
-            elif any(key.startswith(_DEEP_MESSAGES.get("tool_support_prefix", "[Tool ")) for key in support) and any(
-                char.isdecimal() for char in draft
-            ):
-                deep_reason = "verify_numbers"
-            elif len({item["source"] for item in citations}) >= 2:
-                deep_reason = "multiple_sources"
             verdict = self.model.request(review_prompt, review_input, [review_schema], max_tokens=review_tokens,
-                                         concise=True, role="agent_review", deep_reason=deep_reason)
+                                         concise=True, role="agent_review")
         except ModelFallbackError as error:
             reason = type(getattr(error, "last_error", None)).__name__
             if isinstance(getattr(error, "last_error", None), ValueError):
                 reason += ": " + settings.mask_text(error.last_error)[:_REVISION_FAILURE_CHARS]
             annotate_span(review_failure=reason)
             return self._retry_review(state, draft, _DEEP_MESSAGES.get("review_unavailable", ""), "unavailable")
-        if verdict["verdict"] == "revise" or verdict.get("scope_issue"):
-            feedback = self._review_feedback(verdict, draft, evidence)
-            if visualization and verdict.get("visualization_approved") is False:
-                state = {
-                    **state,
-                    "prepared_visualization": None,
-                    "presentation_arguments_requested": False,
-                    "visual_revisions": int(state.get("visual_revisions") or 0) + 1,
-                }
-            return self._retry_review(state, draft, feedback, "revise")
+        if verdict.get("verdict") == "revise":
+            fb_norm = str(verdict.get("feedback") or "").strip().lower().rstrip(".")
+            has_empty_fb = fb_norm in ("", "none", "null", "n/a", "na", "no", "không", "không có")
+            has_missing_cov = any(
+                isinstance(cov, dict) and cov.get("status") == "missing"
+                for cov in (verdict.get("coverage") or [])
+            )
+            vis_rejected = bool(visualization and verdict.get("visualization_approved") is False)
+            if has_empty_fb and not verdict.get("issues") and not verdict.get("scope_issue") and not has_missing_cov and not vis_rejected:
+                try:
+                    verdict = self.model.request(
+                        review_prompt + "\n" + settings.prompt("agent.directives.review_revise_empty_feedback_retry"),
+                        review_input,
+                        [review_schema],
+                        max_tokens=review_tokens,
+                        concise=True,
+                        role="agent_review",
+                    )
+                except ModelFallbackError:
+                    pass
+        if (
+            verdict["verdict"] == "revise"
+            or verdict.get("scope_issue")
+            or (not partial and visualization and verdict.get("visualization_approved") is False)
+        ):
+            return self._reject_verdict(state, verdict, draft, evidence, visualization)
         try:
             validate_review(verdict, draft, citations, evidence, support)
         except ValueError as error:
@@ -3352,23 +2370,24 @@ class BankingDeepAgent(BankingReActNodes):
                     repair_suffix = settings.prompt("agent.directives.coverage_mismatch_feedback")
                 elif str(error) == "Invalid claim evidence line":
                     repair_suffix = settings.prompt("agent.directives.line_out_of_range_feedback")
+                elif str(error).startswith("Citation missing claim grounding"):
+                    repair_suffix = (
+                        "Lưu ý: Cần bổ sung ít nhất 1 phần tử trong claims trỏ tới đúng từng nhãn "
+                        "[Nguồn N] có mặt trong câu trả lời (" + str(error) + ")."
+                    )
                 else:
                     repair_suffix = _REVIEW_REPAIR_INSTRUCTION.replace("{error}", str(error))
                 repaired = self.model.request(
                     review_prompt + "\n" + repair_suffix,
                     review_input, [review_schema], max_tokens=review_tokens, concise=True,
-                    role="agent_review", deep_reason="review_repair",
+                    role="agent_review",
                 )
-                if repaired["verdict"] != "approve" or repaired.get("scope_issue"):
-                    feedback = self._review_feedback(repaired, draft, evidence)
-                    if visualization and repaired.get("visualization_approved") is False:
-                        state = {
-                            **state,
-                            "prepared_visualization": None,
-                            "presentation_arguments_requested": False,
-                            "visual_revisions": int(state.get("visual_revisions") or 0) + 1,
-                        }
-                    return self._retry_review(state, draft, feedback, "revise")
+                if (
+                    repaired["verdict"] != "approve"
+                    or repaired.get("scope_issue")
+                    or (not partial and visualization and repaired.get("visualization_approved") is False)
+                ):
+                    return self._reject_verdict(state, repaired, draft, evidence, visualization)
                 validate_review(repaired, draft, citations, evidence, support)
                 verdict = repaired
             except (ModelFallbackError, ValueError) as repair_error:
@@ -3376,9 +2395,21 @@ class BankingDeepAgent(BankingReActNodes):
                 if isinstance(repair_error, ValueError):
                     reason = str(repair_error)
                 if reason.startswith("Unsupported financial figure in cited answer line"):
+                    extra_loc_hints = []
+                    for ev_item in _evidence_view(turn["evidence"]):
+                        ev_lbl = ev_item.get("label", "")
+                        ev_all_toks = _collect_financial_tokens(ev_item.get("text", ""), include_fx=True)
+                        for chunk_tok in ev_all_toks:
+                            if chunk_tok in reason and ev_lbl not in extra_loc_hints:
+                                extra_loc_hints.append(f"{chunk_tok} -> {ev_lbl}")
+                    hint_reason = reason
+                    if extra_loc_hints:
+                        hint_reason = reason + " | Gợi ý nhãn đúng: " + "; ".join(extra_loc_hints[:4])
+                    else:
+                        hint_reason = reason + " | Con số chưa có trong các nguồn đã truy xuất: hãy xóa con số này nếu không có căn cứ"
                     feedback_msg = settings.prompt(
                         "agent.directives.numeric_citation_feedback_template",
-                        reason=reason,
+                        reason=hint_reason,
                     )
                 else:
                     feedback_msg = (

@@ -155,8 +155,12 @@ def _normalize_review(result):
             index for index in approved if type(index) is int and 1 <= index <= MAX_FOLLOW_UP_QUESTIONS
         })
     scope_issue = result.pop("scope_issue", None)
-    if isinstance(scope_issue, str) and scope_issue.strip():
-        result["scope_issue"] = scope_issue.strip()[:_REVIEW_ISSUE_PROBLEM_MAX_CHARS]
+    if isinstance(scope_issue, str):
+        cleaned_scope = scope_issue.strip()
+        if cleaned_scope and cleaned_scope.lower().rstrip(".") not in {
+            "none", "null", "n/a", "na", "no", "không", "không có",
+        }:
+            result["scope_issue"] = cleaned_scope[:_REVIEW_ISSUE_PROBLEM_MAX_CHARS]
     if "feedback" in result and result.get("feedback") is None:
         result["feedback"] = ""
     elif isinstance(result.get("feedback"), str):
@@ -216,6 +220,10 @@ def _normalize_review(result):
                         normalized_cov["status"] = status_map[st_lower]
                     elif st_lower in ("answered", "limited", "missing"):
                         normalized_cov["status"] = st_lower
+                if normalized_cov.get("item") and (
+                    not isinstance(normalized_cov.get("status"), str) or not normalized_cov["status"].strip()
+                ):
+                    normalized_cov["status"] = default_status
                 entry = {}
                 for key, value in normalized_cov.items():
                     if key not in COVERAGE["properties"]:
@@ -469,6 +477,88 @@ def _parse(text: str) -> dict:
         raise _non_retryable(error)
 
 
+def _to_provider_strict_schema(schema: dict) -> dict:
+    """Normalize a schema into strict provider-compatible JSON Schema (0% Regex, no ternaries)."""
+    drop_keys = {"if", "then", "else", "allOf"}
+
+    def walk(node):
+        if isinstance(node, list):
+            return [walk(item) for item in node]
+        if not isinstance(node, dict):
+            return node
+        out = {}
+        for key, value in node.items():
+            if key in drop_keys:
+                continue
+            out[key] = walk(value)
+        if out.get("type") == "object" and isinstance(out.get("properties"), dict):
+            req_set = set(out.get("required") or [])
+            new_props = {}
+            new_req = []
+            for prop_key, prop_val in out["properties"].items():
+                new_req.append(prop_key)
+                if prop_key not in req_set and isinstance(prop_val, dict):
+                    copied = dict(prop_val)
+                    prop_type = copied.get("type")
+                    if isinstance(prop_type, str):
+                        copied["type"] = [prop_type, "null"]
+                    elif isinstance(prop_type, list) and "null" not in prop_type:
+                        copied["type"] = list(prop_type) + ["null"]
+                    elif "anyOf" in copied and isinstance(copied["anyOf"], list):
+                        copied["anyOf"] = list(copied["anyOf"]) + [{"type": "null"}]
+                    elif "enum" in copied or "const" in copied:
+                        copied = {"anyOf": [copied, {"type": "null"}]}
+                    new_props[prop_key] = copied
+                else:
+                    new_props[prop_key] = prop_val
+            out["properties"] = new_props
+            out["required"] = new_req
+            out["additionalProperties"] = False
+        return out
+
+    return walk(schema)
+
+
+def _strict_response_format(schemas: list[dict], role: str) -> tuple[dict | None, bool]:
+    """Build OpenAI-style strict json_schema response_format; return (format_dict, wrapped)."""
+    if not schemas:
+        return None, False
+    if len(schemas) == 1:
+        normalized = _to_provider_strict_schema(schemas[0])
+        return {
+            "type": "json_schema",
+            "json_schema": {
+                "name": str(role or "agent").replace(".", "_") + "_response",
+                "strict": True,
+                "schema": normalized,
+            },
+        }, False
+    variants = [_to_provider_strict_schema(schema) for schema in schemas]
+    wrapped_schema = object_schema({"decision": {"anyOf": variants}}, ["decision"])
+    return {
+        "type": "json_schema",
+        "json_schema": {
+            "name": str(role or "agent").replace(".", "_") + "_decision",
+            "strict": True,
+            "schema": wrapped_schema,
+        },
+    }, True
+
+
+def _strip_null_optionals(node):
+    """Remove null values emitted for nullable optional properties while preserving feedback."""
+    if isinstance(node, list):
+        return [_strip_null_optionals(item) for item in node]
+    if not isinstance(node, dict):
+        return node
+    cleaned = {}
+    for key, value in node.items():
+        if value is None and key != "feedback":
+            continue
+        cleaned[key] = _strip_null_optionals(value)
+    return cleaned
+
+
 class StructuredModel:
     def __init__(self, client, model: str, *, review_client=None):
         self.client = client
@@ -491,6 +581,15 @@ class StructuredModel:
                 if getattr(choice, "finish_reason", None) == "length":
                     raise _non_retryable(ValueError("Structured response reached the token budget")) from None
                 raise _non_retryable(err)
+            if (
+                isinstance(result, dict)
+                and isinstance(result.get("decision"), dict)
+                and "kind" not in result
+                and "verdict" not in result
+            ):
+                result = result["decision"]
+            if isinstance(result, dict):
+                result = _strip_null_optionals(result)
             if isinstance(result.get("kind"), str):
                 fields = SCHEMAS.get(result["kind"], {}).get("properties")
             else:
@@ -566,14 +665,22 @@ class StructuredModel:
             parsed.update(result)
 
         contract = json.dumps(schemas, ensure_ascii=False, separators=(",", ":"))
+        strict_rf, strict_wrapped = _strict_response_format(schemas, role)
         if getattr(self.client, "routed", False) is True:
-            self._routed_request(system, data, contract, max_tokens, validate, role, deep_reason)
+            self._routed_request(
+                system, data, contract, max_tokens, validate, role, deep_reason,
+                concise=concise, strict_rf=strict_rf, strict_wrapped=strict_wrapped,
+            )
             return parsed
         # Account for prompts and schema repair on every attempt; reserve output headroom.
         reserved = len(system.encode("utf-8")) + len(contract.encode("utf-8")) + max_tokens * 4 + _PROMPT_OVERHEAD_BYTES
         input_budget_bytes = max(0, self.context_bytes - reserved)
         payload = pack_context(data, input_budget_bytes, keep_evidence=role == "agent_review")
-        messages = [{"role": "system", "content": system}, {"role": "user", "content": payload}]
+        base_system = system
+        if strict_wrapped and isinstance(candidates := getattr(self.client, "candidates", None), (list, tuple)) and candidates:
+            if str(getattr(candidates[0], "json_mode", "auto") or "auto").strip().lower() == "schema":
+                base_system = system + '\nWrap the chosen action object under {"decision": ...} matching response_format.'
+        messages = [{"role": "system", "content": base_system}, {"role": "user", "content": payload}]
         candidates = getattr(self.client, "candidates", None)
         primary_json_mode = "auto"
         if isinstance(candidates, (list, tuple)) and candidates:
@@ -585,7 +692,10 @@ class StructuredModel:
             keep_review_concise = role == "agent_review" and not review_thinking_rejected
             if concise and (keep_review_concise or role != "agent_review" and attempt < _MAX_REQUEST_ATTEMPTS - 1):
                 options["extra_body"] = {"chat_template_kwargs": {"enable_thinking": False}}
-            if primary_json_mode == "on":
+            if primary_json_mode == "schema":
+                if not json_mode_rejected and isinstance(strict_rf, dict) and attempt < _MAX_REQUEST_ATTEMPTS - 1:
+                    options["response_format"] = strict_rf
+            elif primary_json_mode == "on":
                 if not json_mode_rejected and attempt < _MAX_REQUEST_ATTEMPTS - 1:
                     options["response_format"] = {"type": "json_object"}
             elif primary_json_mode != "off" and attempt == 1:
@@ -617,8 +727,9 @@ class StructuredModel:
             except ModelFallbackError as error:
                 cause = getattr(error, "last_error", None)
                 rejected_mode = bool(options) and getattr(cause, "status_code", None) in (400, 422)
-                if rejected_mode and "response_format" in options and primary_json_mode == "on":
+                if rejected_mode and "response_format" in options and primary_json_mode in ("on", "schema"):
                     json_mode_rejected = True
+                    messages = [{"role": "system", "content": system}, {"role": "user", "content": payload}]
                 if keep_review_concise and rejected_mode and "response_format" not in options:
                     # This request used only the thinking toggle as an optional provider setting.
                     review_thinking_rejected = True
@@ -637,7 +748,8 @@ class StructuredModel:
                 CHAT_TRACE_METADATA.reset(trace_token)
         raise RuntimeError("Unreachable structured model state")
 
-    def _routed_request(self, system, data, contract, max_tokens, validate, role, deep_reason):
+    def _routed_request(self, system, data, contract, max_tokens, validate, role, deep_reason,
+                        *, concise=False, strict_rf=None, strict_wrapped=False):
         review = role == "agent_review"
         clients = [self.client]
         if review and self.review_client is not None:
@@ -654,6 +766,8 @@ class StructuredModel:
             client, candidate = routes.pop(0)
             output_tokens = min(max_tokens, candidate.max_output_tokens or max_tokens)
             prompt = system
+            if strict_wrapped and candidate.json_mode == "schema" and not repair and isinstance(strict_rf, dict):
+                prompt += '\nWrap the chosen action object under {"decision": ...} matching response_format.'
             if repair:
                 prompt += "\n" + _JSON_REPAIR_ROUTED_PROMPT.replace("{contract}", contract)
             overhead = max(
@@ -676,7 +790,10 @@ class StructuredModel:
                 continue
             payload = {"messages": [{"role": "system", "content": prompt}, {"role": "user", "content": packed}],
                        "temperature": _DEFAULT_TEMPERATURE}
-            apply_chat_options(payload, candidate, output_tokens, repair=repair, sdk=True)
+            apply_chat_options(
+                payload, candidate, output_tokens,
+                repair=repair, sdk=True, concise=concise, response_format=strict_rf,
+            )
             reason = deep_reason or "standard"
             if last_error is not None:
                 if repair:

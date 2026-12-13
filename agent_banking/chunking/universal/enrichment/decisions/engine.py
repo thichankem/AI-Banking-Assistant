@@ -19,7 +19,7 @@ from .tables import (
     table_header_cells as table_header_cells,
     table_row_provenance as table_row_provenance,
 )
-from ..model_warnings import optional_model_call, record_model_warning
+from ..review import optional_model_call, record_model_warning
 from ...text.language import classify_text_blocks
 from ...models.text_client import cloud_json, ordered_parallel, validate_decisions
 from ...models.response_cache import PageVisionCache

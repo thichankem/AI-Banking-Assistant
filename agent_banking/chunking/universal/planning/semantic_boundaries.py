@@ -7,7 +7,7 @@ import hashlib
 import json
 from collections import defaultdict
 
-from ..enrichment.model_warnings import optional_model_call, record_model_warning
+from ..enrichment.review import optional_model_call, record_model_warning
 from ..models.text_client import CloudAttempts, MAX_CLOUD_ATTEMPTS, cloud_json, ordered_parallel
 from ..text.language import classify_text_blocks
 from .partitioning import atoms_for as atoms_for, optimal_partition as optimal_partition

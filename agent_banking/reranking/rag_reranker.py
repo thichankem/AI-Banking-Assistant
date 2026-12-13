@@ -11,9 +11,11 @@ from pathlib import Path
 
 import httpx
 from agent_banking.chunking.universal.enrichment.contextual_enricher import strip_ui_noise_for_context
+from agent_banking.chunking.universal.planning.schema import payload_index_key
 from agent_banking.config.settings import settings
 from agent_banking.core.llm_rag_cache import call_rag_llm_json, rag_llm_available
 from agent_banking.core.models import get_model_chain, model_primary
+from agent_banking.core.search_text import extract_chunk_pages, source_stem
 from agent_banking.core.fallback import run_fallback
 
 _RR_CFG = settings.section("reranking")
@@ -25,6 +27,38 @@ def _default_rerank_top_k() -> int:
     if raw:
         return int(raw)
     return int(_RR_CFG["rerank_top_k"])
+
+
+def extract_candidate_ids(candidates):
+    """Extract candidate identification IDs supporting list[dict] and list[str]."""
+    cand_ids = []
+    if not isinstance(candidates, list):
+        return cand_ids
+    hash_len = int(_RR_CFG["candidate_text_hash_len"])
+    for idx, c in enumerate(candidates):
+        if isinstance(c, dict):
+            chunk_obj = c.get("chunk")
+            if isinstance(chunk_obj, dict):
+                cid = payload_index_key(chunk_obj)
+            else:
+                cid = None
+            if not cid:
+                cid = payload_index_key(c) or c.get("id")
+            if not cid and isinstance(chunk_obj, dict):
+                cid = chunk_obj.get("id")
+            if cid is not None and str(cid).strip() != "":
+                cand_ids.append(str(cid).strip())
+            else:
+                cand_ids.append(str(idx))
+        elif isinstance(c, str):
+            c_text = c.strip()
+            if c_text != "":
+                cand_ids.append(hashlib.sha256(c_text.encode("utf-8")).hexdigest()[:hash_len])
+            else:
+                cand_ids.append(str(idx))
+        else:
+            cand_ids.append(str(idx))
+    return cand_ids
 
 
 _CORPORATE_QUERY_CUES = (
@@ -309,11 +343,7 @@ class BankingReranker:
         if not q_tokens:
             return 0.0
 
-        src_name = str(chunk.get("source") or "").replace("\\", "/").rsplit("/", 1)[-1]
-        if "." in src_name:
-            src_stem = src_name.rsplit(".", 1)[0]
-        else:
-            src_stem = src_name
+        src_stem = source_stem(str(chunk.get("source") or ""))
         meta = chunk.get("business_metadata")
         if not isinstance(meta, dict):
             meta = {}
@@ -369,6 +399,17 @@ class BankingReranker:
 
         has_app_cue = any(cue in padded_q for cue in app_cues)
         has_digital_cue = any(dc in padded_q for dc in digital_product_cues)
+        if " b digital " in padded_q:
+            has_digital_cue = False
+            if src_key.startswith("the 07 "):
+                bonus += 0.08
+        explicit_ui_action = any(
+            ui in padded_q
+            for ui in (" con mat ", " bieu tuong ", " man hinh ", " bam vao ", " chon muc ", " nhan nut ", " giao dien ")
+        )
+        has_non_hdsd_doc_code = any(
+            m in padded_q for m in (" the ", " nv ", " vh ", " pl ", " bp ", " td ", " bh ", " bc ")
+        )
         if src_key.startswith(hdsd_prefix):
             if distinct_overlap > 0 or bigram_src_hits > 0:
                 if has_app_cue or has_digital_cue:
@@ -376,6 +417,17 @@ class BankingReranker:
                         bonus += max(app_cue_bonus, 0.05)
                     else:
                         bonus += app_cue_bonus
+            if explicit_ui_action and has_app_cue and not has_non_hdsd_doc_code:
+                if distinct_overlap > 0 or bigram_src_hits > 0 or any(tok in padded_sec for tok in distinctive_q):
+                    bonus += 0.12
+        elif explicit_ui_action and has_app_cue and not has_non_hdsd_doc_code and src_key.startswith("the "):
+            bonus -= 0.08
+
+        if " lan dau " in padded_q and (" mat khau " in padded_q or " dang nhap " in padded_q):
+            if src_key.startswith("hdsd 38 ") or " lan dau " in padded_src:
+                bonus += 0.10
+            elif " dinh ky " in padded_src and " dinh ky " not in padded_q:
+                bonus -= 0.08
 
         for yr in years:
             if yr in q_tokens:
@@ -458,6 +510,30 @@ class BankingReranker:
         if is_bp_excel:
             sheet_key = BankingReranker._chunk_sheet_key(chunk)
             is_corp = BankingReranker._is_corporate_query(padded_q)
+            fx_intl_cues = (
+                " ngoai te ", " usd ", " eur ", " jpy ", " gbp ", " aud ", " cad ", " sgd ", " chf ",
+                " ty gia ", " quoc te ", " nuoc ngoai ", " swift ", " kieu hoi ", " nho thu ",
+                " lc ", " l c ", " upas ", " chuyen doi ngoai te ", " thanh toan quoc te ",
+            )
+            has_fx_intl = any(fc in padded_q for fc in fx_intl_cues)
+            is_fx_intl_doc = (
+                " ngoai te " in padded_src
+                or " quoc te " in padded_src
+                or " ngoai te " in padded_sec
+                or " quoc te " in padded_sec
+            )
+            if is_fx_intl_doc:
+                if has_fx_intl:
+                    bonus += 0.05
+                else:
+                    bonus -= 0.12
+            elif src_key.startswith("bp 01 ") and not has_fx_intl:
+                vnd_dom_cues = (
+                    " vnd ", " napas ", " 247 ", " 24 7 ", " a digital ", " a bank digital ",
+                    " trong he thong ", " cung he thong ", " lien ngan hang ", " rut tien mat ",
+                )
+                if any(vc in padded_q for vc in vnd_dom_cues):
+                    bonus += 0.06
             if sheet_key == "bieu phi khdn":
                 if is_corp:
                     bonus += 0.05
@@ -571,9 +647,7 @@ class BankingReranker:
             if not isinstance(meta, dict):
                 meta = {}
             doc_name = str(chunk.get("document_name") or meta.get("document_name") or "").strip()
-            src_name = str(chunk.get("source") or "").replace("\\", "/").rsplit("/", 1)[-1]
-            if "." in src_name:
-                src_name = src_name.rsplit(".", 1)[0]
+            src_name = source_stem(str(chunk.get("source") or ""))
             header_doc = src_name
             if doc_name and doc_name.casefold() not in src_name.casefold():
                 if src_name:
@@ -603,30 +677,12 @@ class BankingReranker:
                 if sit_ctx and sit_ctx.casefold() not in text.casefold():
                     prefix_parts.append(sit_ctx[:240])
             cit = meta.get("citation")
-            pages = []
             if isinstance(cit, dict):
                 sh_name = str(cit.get("sheet_name") or "").strip()
                 if sh_name and sh_name.casefold() not in bc.casefold() and sh_name.casefold() not in title.casefold():
                     prefix_parts.append("Sheet " + sh_name)
-                raw_c_pages = cit.get("page_numbers")
-                if isinstance(raw_c_pages, list):
-                    for p_num in raw_c_pages:
-                        if type(p_num) is int and p_num > 0 and p_num not in pages:
-                            pages.append(p_num)
-            if not pages:
-                prov = meta.get("provenance")
-                if isinstance(prov, dict):
-                    locs = prov.get("locations")
-                    if isinstance(locs, list):
-                        for loc in locs:
-                            if isinstance(loc, dict):
-                                p_num = loc.get("page_number")
-                                if type(p_num) is not int and type(loc.get("page_index")) is int and loc["page_index"] >= 0:
-                                    p_num = loc["page_index"] + 1
-                                if type(p_num) is int and p_num > 0 and p_num not in pages:
-                                    pages.append(p_num)
+            pages = extract_chunk_pages(meta)
             if pages:
-                pages.sort()
                 prefix_parts.append("Trang " + ", ".join(str(p) for p in pages))
             parent_text = str(chunk.get("parent_content") or "").strip()
             if len(text) < 320 and len(parent_text) > len(text) + 40:
@@ -831,6 +887,42 @@ class BankingReranker:
                 if len(selected) >= pool_limit:
                     break
         return selected
+
+    @staticmethod
+    def _is_confident_explicit_doc_match(query_text, ordered):
+        """Return True when query names 1 explicit doc code and top-1 clearly matches it."""
+        if not query_text or len(ordered) < 2:
+            return False
+        from agent_banking.core.search_text import search_key
+        from agent_banking.tools.rag_tool import _extract_explicit_doc_codes, _source_stem
+
+        q_key = search_key(query_text)
+        words = q_key.split()
+        if not words or len(words) > 35:
+            return False
+        padded = " " + q_key + " "
+        for cue in (" so sanh ", " doi chieu ", " khac nhau ", " dong thoi "):
+            if cue in padded:
+                return False
+        codes = _extract_explicit_doc_codes(q_key)
+        if len(codes) != 1:
+            return False
+        top_chunk = ordered[0].get("chunk", ordered[0])
+        if not isinstance(top_chunk, dict):
+            return False
+        top_source = str(top_chunk.get("source") or "")
+        if not search_key(_source_stem(top_source)).startswith(codes[0] + " "):
+            return False
+        top_score = float(ordered[0].get("relevance_score", 0.0))
+        if top_score < 0.72:
+            return False
+        other_score = 0.0
+        for item in ordered[1:]:
+            chunk = item.get("chunk", item)
+            if isinstance(chunk, dict) and str(chunk.get("source") or "") != top_source:
+                other_score = float(item.get("relevance_score", 0.0))
+                break
+        return (top_score - other_score) >= 0.12
 
     def _llm_listwise_select(self, query_text, ordered, top_k, fallback_chosen):
         """Model-First LLM Listwise selector over source-diverse Cross-Encoder pool (WAL cached)."""
@@ -1194,7 +1286,8 @@ class BankingReranker:
                     else:
                         chosen = ordered[:top_k]
 
-                    chosen = self._llm_listwise_select(query_text, ordered, top_k, fallback_chosen=chosen)
+                    if not self._is_confident_explicit_doc_match(query_text, ordered):
+                        chosen = self._llm_listwise_select(query_text, ordered, top_k, fallback_chosen=chosen)
                     final_results = []
                     for rank, item in enumerate(chosen, start=1):
                         item["rerank_rank"] = rank

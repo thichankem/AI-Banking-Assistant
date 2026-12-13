@@ -45,68 +45,7 @@
     };
 
     const dom = {};
-
-    function el(tag, className, text) {
-        const node = document.createElement(tag);
-        if (className) {
-            node.className = className;
-        }
-        if (text !== undefined && text !== null) {
-            node.textContent = String(text);
-        }
-        return node;
-    }
-
-    function svgEl(tag, attrs, text) {
-        const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
-        if (attrs && typeof attrs === "object") {
-            const keys = Object.keys(attrs);
-            for (let i = 0; i < keys.length; i++) {
-                const k = keys[i];
-                if (attrs[k] !== undefined && attrs[k] !== null) {
-                    node.setAttribute(k, String(attrs[k]));
-                }
-            }
-        }
-        if (text !== undefined && text !== null) {
-            node.textContent = String(text);
-        }
-        return node;
-    }
-
-    function formatMs(val) {
-        if (typeof val !== "number" || Number.isNaN(val)) {
-            return "—";
-        }
-        if (val >= 1000) {
-            return (val / 1000).toFixed(2) + " s (" + val.toFixed(1) + " ms)";
-        }
-        return val.toFixed(2) + " ms";
-    }
-
-    function formatShortMs(val) {
-        if (typeof val !== "number" || Number.isNaN(val)) {
-            return "—";
-        }
-        if (val >= 1000) {
-            return (val / 1000).toFixed(2) + "s";
-        }
-        return val.toFixed(1) + "ms";
-    }
-
-    function formatTimeLabel(isoStr) {
-        if (!isoStr) {
-            return "—";
-        }
-        const dt = new Date(isoStr);
-        if (Number.isNaN(dt.getTime())) {
-            return String(isoStr);
-        }
-        const hh = String(dt.getHours()).padStart(2, "0");
-        const mm = String(dt.getMinutes()).padStart(2, "0");
-        const ss = String(dt.getSeconds()).padStart(2, "0");
-        return hh + ":" + mm + ":" + ss;
-    }
+    const { el, svgEl, formatMs, formatShortMs, formatTimeLabel, copyText } = window.ABankUtils;
 
     function shortId(idStr) {
         if (!idStr) {
@@ -142,57 +81,6 @@
             return "status-ok";
         }
         return "status-neutral";
-    }
-
-    function fallbackCopyViaTextarea(textStr, btn, defaultLabel, onSuccess) {
-        const ta = document.createElement("textarea");
-        ta.value = textStr;
-        ta.style.position = "fixed";
-        ta.style.left = "-9999px";
-        ta.style.top = "0";
-        document.body.appendChild(ta);
-        ta.focus();
-        ta.select();
-        let copied = false;
-        try {
-            copied = document.execCommand("copy");
-        } catch (_err) {
-            copied = false;
-        }
-        ta.remove();
-        if (copied) {
-            if (typeof onSuccess === "function") {
-                onSuccess();
-            } else if (btn) {
-                btn.textContent = "Đã sao chép ✓";
-                window.setTimeout(() => {
-                    btn.textContent = defaultLabel;
-                }, 1500);
-            }
-        }
-    }
-
-    function copyText(text, btn, defaultLabel, onSuccess) {
-        if (!text) {
-            return;
-        }
-        const textStr = String(text);
-        if (navigator.clipboard && navigator.clipboard.writeText) {
-            navigator.clipboard.writeText(textStr).then(() => {
-                if (typeof onSuccess === "function") {
-                    onSuccess();
-                } else if (btn) {
-                    btn.textContent = "Đã sao chép ✓";
-                    window.setTimeout(() => {
-                        btn.textContent = defaultLabel;
-                    }, 1500);
-                }
-            }).catch(() => {
-                fallbackCopyViaTextarea(textStr, btn, defaultLabel, onSuccess);
-            });
-        } else {
-            fallbackCopyViaTextarea(textStr, btn, defaultLabel, onSuccess);
-        }
     }
 
     function buildCopyIconBtn(getTextFn, titleText) {
@@ -1502,17 +1390,6 @@
             desc: "Kiểm duyệt an toàn câu trả lời cuối cùng, đối chiếu và định dạng trích dẫn nguồn tài liệu chuẩn."
         }
     ];
-
-    function debugDagProfileShort(profileVal) {
-        const upper = String(profileVal || "DETERMINISTIC").toUpperCase();
-        if (upper === "DEEP") {
-            return "DEEP";
-        }
-        if (upper === "STANDARD") {
-            return "STD";
-        }
-        return "RULE";
-    }
 
     function resolveLangGraphExecutionState(detail, dag) {
         const nodeMap = {};
@@ -2981,37 +2858,6 @@
 
         renderFlowView();
         syncInspectorWithState();
-    }
-
-    function buildDebugDagVisualizer(detail, snap, graphNodes) {
-        const dag = resolveDebugDagTelemetry(detail, snap, graphNodes);
-        const section = el("div", "debug-dag-section");
-
-        const summaryRow = el("div", "debug-section-summary");
-        const tok = dag.token_usage || {};
-        let modelText = "—";
-        if (dag.active_model) {
-            modelText = dag.active_model;
-        }
-        let tokLabel = String(Number(tok.total_tokens || 0)) + " tok";
-        if (tok.estimated && Number(tok.total_tokens || 0) > 0) {
-            tokLabel = "~" + tokLabel;
-        }
-        summaryRow.append(
-            el("span", "debug-summary-chip", "Latency: " + formatShortMs(Number(dag.total_latency_ms || 0))),
-            el("span", "debug-summary-chip", "Profile: " + String(dag.active_profile || "STANDARD")),
-            el("span", "debug-summary-chip", "Model: " + modelText),
-            el("span", "debug-summary-chip", "Tokens: " + tokLabel),
-            el("span", "debug-summary-chip", "Retry Loops: " + String(dag.retry_loops || 0))
-        );
-        section.appendChild(summaryRow);
-
-        const track = el("div", "dag-graph-track");
-        const inspector = el("div", "dag-node-inspector");
-        inspector.hidden = true;
-        renderDagIntoContainer(dag, track, inspector, { id: null }, detail);
-        section.append(track, inspector);
-        return section;
     }
 
     function renderHeaderDagVisualizer(detail) {

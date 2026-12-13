@@ -89,7 +89,7 @@ def compact_memory(state: dict, model, guard) -> tuple[dict, bool]:
     try:
         candidate = model.request(
             SUMMARY_PROMPT, {"previous_summary": summary, "older_messages": safe_older},
-            [SUMMARY_SCHEMA], max_tokens=_SUMMARY_MAX_TOKENS, role="agent_memory"
+            [SUMMARY_SCHEMA], max_tokens=_SUMMARY_MAX_TOKENS, concise=True, role="agent_memory"
         )
         cleaned = guard(candidate["summary"])
         if cleaned:

@@ -17,7 +17,7 @@ if sys.platform == "win32":
 from agent_banking.config.settings import settings
 from agent_banking.core.document_revisions import archive_document, copy_publication_revisions, is_document_version
 from .chunking.policy_revision import attach_policy_revision, is_policy_source
-from .chunking.run_chunking import load_published_chunks
+from .chunking.publication import load_published_chunks
 from .chunking.universal.extraction.sources import discover_documents, document_source_root, source_key
 from .chunking.universal.pipeline import DLAChunker
 from .chunking.universal.planning.schema import link_chunk_sequence, require_index_ready

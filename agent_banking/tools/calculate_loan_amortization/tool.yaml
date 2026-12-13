@@ -1,8 +1,8 @@
 name: calculate_loan_amortization
 title: Calculate Declining Balance Loan Amortization Schedule
 description: Detailed calculation of A-Bank loan repayment schedule under the monthly
-  declining balance method, including first-month payment, principal, interest, and
-  total payable amount.
+  declining balance method. When presenting results, ALWAYS report first_month_payment_vnd,
+  total_interest_vnd (tổng tiền lãi), and total_payable_vnd (tổng tiền phải trả) alongside monthly breakdown.
 inputSchema:
   $schema: https://json-schema.org/draft/2020-12/schema
   type: object

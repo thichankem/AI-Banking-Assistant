@@ -1190,20 +1190,21 @@ def _render_xlsx_workbook(package, doc_path, source, target_sheet, target_range,
                     package, part, row_start, row_end, col_start, col_end, frozen_row_count,
                     shared, formats, date1904,
                 )
-            rows_data = []
-            for r_idx in range(row_start, row_end + 1):
+            def _build_sheet_row(r_idx: int, frozen: bool = False) -> dict:
                 cells_row = []
                 for c_idx in range(col_start, col_end + 1):
                     cell = ws.cell(row=r_idx, column=c_idx)
                     text = text_values.get((r_idx, c_idx))
                     if text is None:
                         text = _format_excel_cell_value(cell.value)
-                    is_bold = False
-                    if cell.font is not None and bool(cell.font.bold):
+                    if frozen:
                         is_bold = True
-                    align = ""
-                    if cell.alignment is not None and cell.alignment.horizontal:
-                        align = str(cell.alignment.horizontal).lower()
+                        align = ""
+                    else:
+                        is_bold = cell.font is not None and bool(cell.font.bold)
+                        align = ""
+                        if cell.alignment is not None and cell.alignment.horizontal:
+                            align = str(cell.alignment.horizontal).lower()
                     cells_row.append({
                         "r": r_idx,
                         "c": c_idx,
@@ -1212,26 +1213,12 @@ def _render_xlsx_workbook(package, doc_path, source, target_sheet, target_range,
                         "b": is_bold,
                         "al": align,
                     })
-                rows_data.append({"row_num": r_idx, "cells": cells_row})
+                return {"row_num": r_idx, "cells": cells_row}
 
+            rows_data = [_build_sheet_row(r_idx, frozen=False) for r_idx in range(row_start, row_end + 1)]
             frozen_rows_data = []
             if frozen_row_count > 0 and row_start > 1:
-                for fr_idx in range(1, frozen_row_count + 1):
-                    f_cells = []
-                    for c_idx in range(col_start, col_end + 1):
-                        f_cell = ws.cell(row=fr_idx, column=c_idx)
-                        text = text_values.get((fr_idx, c_idx))
-                        if text is None:
-                            text = _format_excel_cell_value(f_cell.value)
-                        f_cells.append({
-                            "r": fr_idx,
-                            "c": c_idx,
-                            "a1": _col_index_to_letters(c_idx) + str(fr_idx),
-                            "v": text,
-                            "b": True,
-                            "al": "",
-                        })
-                    frozen_rows_data.append({"row_num": fr_idx, "cells": f_cells})
+                frozen_rows_data = [_build_sheet_row(fr_idx, frozen=True) for fr_idx in range(1, frozen_row_count + 1)]
 
             sheets_out.append({
                 "name": ws.title,

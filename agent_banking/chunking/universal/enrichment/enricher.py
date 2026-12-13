@@ -6,8 +6,14 @@ import logging
 
 from agent_banking.config.settings import render_prompt, settings
 from agent_banking.core.models import chain_fingerprint, model_primary
-from .review import adjudicate_repair, review_extraction, review_headings
-from .model_warnings import optional_model_call
+from .review import (
+    adjudicate_repair,
+    evidence_preview,
+    optional_model_call,
+    review_extraction,
+    review_headings,
+    table_preview,
+)
 from .image_context import (
     CONTEXT_UNAVAILABLE,
     IMAGE_POLICY,
@@ -27,7 +33,6 @@ from ..models.text_client import (
     strict_json,
     validate_decisions,
 )
-from .evidence import evidence_preview, table_preview
 from .annotations import OptionalContextReferenceError as OptionalContextReferenceError
 from .structure import enrich_structure, structure_request_options
 

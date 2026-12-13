@@ -112,9 +112,14 @@ def _routed_chain(module, chain):
     base = ModelEndpoint(_DEFAULT_PROFILE, "", "", "", protocol=protocol)
     if chain:
         base = chain[0]
+    if module == "agent_review" and not settings.env(prefix + "_" + _DEFAULT_PROFILE.upper() + "_MODEL", "").strip() and not settings.env(prefix + "_MODEL", "").strip():
+        agent_chain = get_model_chain("agent", routed=False)
+        if agent_chain and model_configured(agent_chain[0]):
+            base = replace(base, model=agent_chain[0].model, url=agent_chain[0].url, api_key=agent_chain[0].api_key)
     standard = _profile(base, prefix + "_" + _DEFAULT_PROFILE.upper(), _DEFAULT_PROFILE, protocol)
     result = [standard, *(replace(item, protocol=protocol) for item in chain[1:])]
-    if settings.env(prefix + "_" + _DEEP_PROFILE.upper() + "_MODEL", "").strip():
+    # Enforce single unified LLM for chat roles; keep deep-profile routing for specialized vision/decision protocols.
+    if protocol != "chat" and settings.env(prefix + "_" + _DEEP_PROFILE.upper() + "_MODEL", "").strip():
         deep = replace(
             base,
             name=_DEEP_PROFILE,

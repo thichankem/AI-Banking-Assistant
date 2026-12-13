@@ -48,7 +48,7 @@ dừng. Bản mới của `SKILL.md` và cấu hình binding có hiệu lực t�
 ## Biểu đồ và sơ đồ trong web chat
 
 Chạy các lệnh sau từ thư mục gốc dự án với Node.js 22.12 trở lên trước khi chạy FastAPI
-hoặc đóng gói bản phát hành. Triển khai toàn bộ `static/visualizations/` cùng thư mục `static/`.
+hoặc đóng gói bản phát hành. Triển khai toàn bộ thư mục `frontend/` (bao gồm `frontend/visualizations/dist/`).
 
 ```powershell
 npm.cmd --prefix frontend/visualizations ci

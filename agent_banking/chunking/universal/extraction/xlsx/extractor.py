@@ -16,7 +16,7 @@ from agent_banking.core.search_text import search_key
 
 from ...enrichment.decisions.engine import ask_decisions
 from ...enrichment.enricher import ModelEnricher
-from ...enrichment.model_warnings import optional_model_call
+from ...enrichment.review import optional_model_call
 from ...models.text_client import cloud_json
 from ..pdf.page_review import CloudOCRUnavailable
 from .layout import Region, find_regions, project_region, row_record, sparse_regions, vertical_faq, visible

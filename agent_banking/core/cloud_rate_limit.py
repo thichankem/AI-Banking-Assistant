@@ -23,7 +23,19 @@ _ENDPOINT_SUFFIXES = tuple(_RATE_CFG["endpoint_suffixes"])
 _MESSAGES = settings.prompt_data("core.messages.cloud_rate_limit")
 _INIT_LOCK = threading.Lock()
 _SLOT_LOCK = threading.Lock()
+_MEMORY_LOCK = threading.Lock()
 _INITIALIZED_DBS: set[tuple[str, int]] = set()
+_MEMORY_NEXT_AT: dict[str, float] = {}
+
+
+def _acquire_memory_slot(identity: str, interval: float) -> float:
+    with _MEMORY_LOCK:
+        now = time.time()
+        due = min(_MEMORY_NEXT_AT.get(identity, now), now + interval)
+        if due <= now:
+            _MEMORY_NEXT_AT[identity] = now + interval
+            return 0.0
+        return min(_POLL_MAX_SLEEP, max(_POLL_MIN_SLEEP, due - now))
 
 
 def _db_init_key(database: Path) -> tuple[str, int]:
@@ -33,7 +45,10 @@ def _db_init_key(database: Path) -> tuple[str, int]:
 def _remove_corrupted_db(database: Path) -> None:
     for suffix in ("", "-wal", "-shm"):
         target = Path(str(database) + suffix)
-        target.unlink(missing_ok=True)
+        try:
+            target.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 def _sqlite_primary_code(error: sqlite3.DatabaseError) -> int:
@@ -42,15 +57,16 @@ def _sqlite_primary_code(error: sqlite3.DatabaseError) -> int:
 
 _CORRUPTION_CODES = {sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB}
 _CONTENTION_CODES = {sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED}
+_IOERR_CODES = {sqlite3.SQLITE_IOERR}
 
 
-def _ensure_db_initialized(database: Path) -> None:
+def _ensure_db_initialized(database: Path) -> bool:
     init_key = _db_init_key(database)
     if init_key in _INITIALIZED_DBS:
-        return
+        return False
     with _INIT_LOCK:
         if init_key in _INITIALIZED_DBS:
-            return
+            return False
         deadline = time.monotonic() + _SQLITE_TIMEOUT
         repaired = False
         while True:
@@ -65,17 +81,20 @@ def _ensure_db_initialized(database: Path) -> None:
                     connection.commit()
             except sqlite3.DatabaseError as exc:
                 code = _sqlite_primary_code(exc)
-                if code in _CORRUPTION_CODES and not repaired:
+                if code in (_CORRUPTION_CODES | _IOERR_CODES) and not repaired:
                     _remove_corrupted_db(database)
                     repaired = True
                     continue
+                if code in _IOERR_CODES:
+                    # Fall back to process-local rate pacing when shared mounts reject SQLite I/O.
+                    return True
                 remaining = deadline - time.monotonic()
                 if code in _CONTENTION_CODES and remaining > 0:
                     time.sleep(min(_POLL_MIN_SLEEP, remaining))
                     continue
                 raise
             _INITIALIZED_DBS.add(init_key)
-            return
+            return False
 
 
 def _default_database_path():
@@ -103,10 +122,16 @@ def acquire_cloud_slot(model, endpoint, *, database=None):
     provider = provider.rstrip("/")
     identity = sha256((provider + "\n" + model).encode("utf-8")).hexdigest()
     interval = 60 / rate
-    _ensure_db_initialized(database)
+    use_memory = _ensure_db_initialized(database)
     recovered = False
     while True:
         sleep_for = 0.0
+        if use_memory:
+            sleep_for = _acquire_memory_slot(identity, interval)
+            if sleep_for <= 0.0:
+                return
+            time.sleep(sleep_for)
+            continue
         with _SLOT_LOCK:
             try:
                 with closing(sqlite3.connect(database, timeout=_SQLITE_TIMEOUT)) as connection:
@@ -127,12 +152,14 @@ def acquire_cloud_slot(model, endpoint, *, database=None):
                 if code in _CONTENTION_CODES:
                     sleep_for = _POLL_MIN_SLEEP
                 elif not recovered and (
-                    code in _CORRUPTION_CODES or str(exc) == "no such table: cloud_slots"
+                    code in _CORRUPTION_CODES or code in _IOERR_CODES or str(exc) == "no such table: cloud_slots"
                 ):
                     with _INIT_LOCK:
                         _INITIALIZED_DBS.discard(_db_init_key(database))
-                    _ensure_db_initialized(database)
+                    use_memory = _ensure_db_initialized(database)
                     recovered = True
+                elif code in _IOERR_CODES:
+                    use_memory = True
                 else:
                     raise
         if sleep_for > 0.0:

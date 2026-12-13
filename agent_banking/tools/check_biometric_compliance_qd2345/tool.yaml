@@ -18,7 +18,7 @@ inputSchema:
     is_first_time_new_device:
       type: boolean
       default: false
-      description: Whether this is the first transaction on a new, previously unregistered device
+      description: Set true whenever the customer mentions activating, logging in, or making a first transaction on a new device ('thiết bị mới', 'thiết bị di động mới', 'đăng nhập mới', 'kích hoạt trên thiết bị mới'); set false only for an existing/familiar device ('thiết bị cũ').
     has_verified_chip_cccd:
       type: boolean
       default: true

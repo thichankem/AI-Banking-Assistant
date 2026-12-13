@@ -67,7 +67,7 @@ async function show(entry, onSettled) {
     const { visual, surface } = entry;
     try {
         if (visual.engine === 'echarts') {
-            const { renderChart } = await import('./visualizations/chart.js?v=2');
+            const { renderChart } = await import('./visualizations/dist/chart.js?v=2');
             if (!run.signal.aborted) {
                 const plot = visualSurface(entry);
                 entry.dispose = renderChart(plot, visual);
@@ -75,7 +75,7 @@ async function show(entry, onSettled) {
                 plot.setAttribute('aria-label', visual.title);
             }
         } else if (visual.engine === 'mermaid') {
-            const { renderDiagram } = await import('./visualizations/diagram.js?v=2');
+            const { renderDiagram } = await import('./visualizations/dist/diagram.js?v=2');
             if (!run.signal.aborted) await renderDiagram(visualSurface(entry), visual, run.signal);
             if (!run.signal.aborted) onSettled();
         } else {

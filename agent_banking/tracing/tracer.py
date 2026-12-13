@@ -173,71 +173,48 @@ def _pick_float_score(doc, keys, default=0.0):
 def _extract_chunk_trace_fields(raw_item, index=0):
     """Extract normalized universal chunk metadata for LangSmith spans."""
     if isinstance(raw_item, dict):
-        if "chunk" in raw_item and isinstance(raw_item.get("chunk"), dict):
-            c_obj = raw_item["chunk"]
-        else:
+        c_obj = raw_item.get("chunk")
+        if not isinstance(c_obj, dict):
             c_obj = raw_item
-        c_id = c_obj.get("chunk_id")
-        if not c_id:
-            c_id = raw_item.get("chunk_id")
-        if not c_id:
-            c_id = f"chunk_{index + 1}"
-        parent_id = str(c_obj.get("parent_id") or "")
-        c_source = str(c_obj.get("source") or "")
-        c_type = str(c_obj.get("chunk_type") or "text")
-        c_bc = str(c_obj.get("breadcrumb") or "")
-        c_title = str(c_obj.get("section_title") or "")
-        c_raw = ""
-        for fk in ["content", "parent_content", "original_text", "text"]:
-            val = c_obj.get(fk)
-            if val:
-                c_raw = str(val)
-                break
-        bmeta = c_obj.get("business_metadata")
-        if not isinstance(bmeta, dict):
-            bmeta = {}
-        ret_meta = bmeta.get("retrieval")
-        if not isinstance(ret_meta, dict):
-            ret_meta = {}
-        qual_meta = bmeta.get("quality")
-        if not isinstance(qual_meta, dict):
-            qual_meta = {}
-        c_tok = ret_meta.get("token_count")
-        if c_tok is None:
-            c_tok = c_obj.get("token_count", 0)
-        table_data = c_obj.get("table_data")
-        images = c_obj.get("images")
-        c_vec = c_obj.get("vector")
+        def _pick(key, default=None):
+            return c_obj.get(key, default)
+        c_vec = _pick("vector")
         if c_vec is None:
             c_vec = raw_item.get("vector")
+        raw_c_id = _pick("chunk_id") or raw_item.get("chunk_id")
     else:
-        c_id = getattr(raw_item, "chunk_id", f"chunk_{index + 1}")
-        parent_id = str(getattr(raw_item, "parent_id", "") or "")
-        c_source = str(getattr(raw_item, "source", "") or "")
-        c_type = str(getattr(raw_item, "chunk_type", "text") or "text")
-        c_bc = str(getattr(raw_item, "breadcrumb", "") or "")
-        c_title = str(getattr(raw_item, "section_title", "") or "")
-        c_raw = ""
-        for fk in ["content", "parent_content", "original_text", "text"]:
-            val = getattr(raw_item, fk, None)
-            if val:
-                c_raw = str(val)
-                break
-        bmeta = getattr(raw_item, "business_metadata", {})
-        if not isinstance(bmeta, dict):
-            bmeta = {}
-        ret_meta = bmeta.get("retrieval")
-        if not isinstance(ret_meta, dict):
-            ret_meta = {}
-        qual_meta = bmeta.get("quality")
-        if not isinstance(qual_meta, dict):
-            qual_meta = {}
-        c_tok = ret_meta.get("token_count")
-        if c_tok is None:
-            c_tok = getattr(raw_item, "token_count", 0)
-        table_data = getattr(raw_item, "table_data", None)
-        images = getattr(raw_item, "images", None)
-        c_vec = getattr(raw_item, "vector", None)
+        c_obj = raw_item
+        def _pick(key, default=None):
+            return getattr(c_obj, key, default)
+        c_vec = _pick("vector")
+        raw_c_id = _pick("chunk_id")
+
+    c_id = raw_c_id or f"chunk_{index + 1}"
+    parent_id = str(_pick("parent_id", "") or "")
+    c_source = str(_pick("source", "") or "")
+    c_type = str(_pick("chunk_type", "text") or "text")
+    c_bc = str(_pick("breadcrumb", "") or "")
+    c_title = str(_pick("section_title", "") or "")
+    c_raw = ""
+    for fk in ["content", "parent_content", "original_text", "text"]:
+        val = _pick(fk)
+        if val:
+            c_raw = str(val)
+            break
+    bmeta = _pick("business_metadata", {})
+    if not isinstance(bmeta, dict):
+        bmeta = {}
+    ret_meta = bmeta.get("retrieval")
+    if not isinstance(ret_meta, dict):
+        ret_meta = {}
+    qual_meta = bmeta.get("quality")
+    if not isinstance(qual_meta, dict):
+        qual_meta = {}
+    c_tok = ret_meta.get("token_count")
+    if c_tok is None:
+        c_tok = _pick("token_count", 0)
+    table_data = _pick("table_data")
+    images = _pick("images")
 
     passage_header = str(_FMT_CFG.get("passage_header") or "")
     ctx_label = _lbl("passage_context_label")
@@ -453,36 +430,30 @@ def _safe_snapshot_obj(value):
     return value
 
 
-def _enrich_trace_for_debug(raw_record):
-    """Build hierarchical waterfall spans, LLM/RAG/tool summaries, and KPI totals for UI debugging."""
-    record = _safe_snapshot_obj(raw_record)
-    raw_spans = record.get("spans")
-    if not isinstance(raw_spans, list):
-        raw_spans = []
+_GRAPH_TRACE_NODES = frozenset({
+    "input_guardrail", "context_prepare", "deep_decide", "react_action", "skill_inspect",
+    "plan_update", "subagent", "memory_update", "answer_review",
+    "prepare_interaction", "await_interaction", "output_guardrail",
+})
+_STANDARD_SPAN_KEYS = frozenset({
+    "span_id", "run_id", "parent_span_id", "parent_run_id",
+    "run_type", "name", "started_ns", "duration_ms", "status", "attributes",
+})
 
-    is_active = bool(record.get("is_active", False))
-    now_ns = time_ns()
-    root_started_ns = None
-    for sp in raw_spans:
-        if isinstance(sp, dict) and isinstance(sp.get("started_ns"), int):
-            root_started_ns = sp["started_ns"]
-            break
 
-    known_ids = set()
-    for idx, sp in enumerate(raw_spans):
-        if not isinstance(sp, dict):
-            continue
-        sid = str(sp.get("span_id") or sp.get("run_id") or f"span_{idx + 1}")
-        known_ids.add(sid)
+def _normalize_debug_spans(raw_spans: list, is_active: bool, now_ns: int) -> list:
+    root_started_ns = next(
+        (sp["started_ns"] for sp in raw_spans if isinstance(sp, dict) and isinstance(sp.get("started_ns"), int)),
+        None,
+    )
+    known_ids = {
+        str(sp.get("span_id") or sp.get("run_id") or f"span_{idx + 1}")
+        for idx, sp in enumerate(raw_spans) if isinstance(sp, dict)
+    }
 
     root_span_id = None
     normalized_spans = []
     span_by_id = {}
-    standard_keys = {
-        "span_id", "run_id", "parent_span_id", "parent_run_id",
-        "run_type", "name", "started_ns", "duration_ms", "status", "attributes",
-    }
-
     for idx, sp in enumerate(raw_spans):
         if not isinstance(sp, dict):
             continue
@@ -491,14 +462,11 @@ def _enrich_trace_for_debug(raw_record):
         if root_span_id is None:
             root_span_id = sid
 
-        raw_parent = sp.get("parent_span_id")
-        if not raw_parent:
-            raw_parent = sp.get("parent_run_id")
+        raw_parent = sp.get("parent_span_id") or sp.get("parent_run_id")
         if raw_parent:
             parent_id = str(raw_parent)
         else:
             parent_id = None
-
         if parent_id and parent_id in known_ids and parent_id != sid:
             effective_parent_id = parent_id
         elif sid != root_span_id:
@@ -512,7 +480,7 @@ def _enrich_trace_for_debug(raw_record):
         else:
             attrs = {}
         for extra_k, extra_v in sp.items():
-            if extra_k not in standard_keys and extra_k not in attrs:
+            if extra_k not in _STANDARD_SPAN_KEYS and extra_k not in attrs:
                 attrs[extra_k] = extra_v
         attrs = _sanitize_value(attrs)
 
@@ -533,23 +501,12 @@ def _enrich_trace_for_debug(raw_record):
         else:
             duration_ms = 0.0
 
-        end_ms = round(offset_ms + duration_ms, _DURATION_ROUND_DIGITS)
         usage_obj = attrs.get("usage")
         if not isinstance(usage_obj, dict):
             usage_obj = attrs.get("usage_metadata")
-        tokens_info = _to_langsmith_usage(usage_obj)
-
         span_name_val = str(sp.get("name") or f"span_{idx + 1}")
         run_type_val = str(sp.get("run_type") or "chain")
-        role_attr = str(attrs.get("role") or "")
-        is_embedding_span = False
-        if run_type_val == "embedding":
-            is_embedding_span = True
-        elif role_attr == "embedding":
-            is_embedding_span = True
-        elif span_name_val == "query_embedding":
-            is_embedding_span = True
-        if is_embedding_span:
+        if run_type_val == "embedding" or str(attrs.get("role") or "") == "embedding" or span_name_val == "query_embedding":
             run_type_val = "embedding"
 
         norm = {
@@ -565,66 +522,46 @@ def _enrich_trace_for_debug(raw_record):
             "started_ns": started_ns,
             "offset_ms": offset_ms,
             "duration_ms": duration_ms,
-            "end_ms": end_ms,
+            "end_ms": round(offset_ms + duration_ms, _DURATION_ROUND_DIGITS),
             "self_duration_ms": duration_ms,
             "children_count": 0,
-            "tokens": tokens_info,
+            "tokens": _to_langsmith_usage(usage_obj),
             "attributes": attrs,
         }
         normalized_spans.append(norm)
-        if sid not in span_by_id:
-            span_by_id[sid] = norm
+        span_by_id.setdefault(sid, norm)
 
     children_map = {}
     for norm in normalized_spans:
         ep = norm["effective_parent_id"]
         if ep is not None:
-            if ep not in children_map:
-                children_map[ep] = []
-            children_map[ep].append(norm)
+            children_map.setdefault(ep, []).append(norm)
 
     for norm in normalized_spans:
-        depth = 0
-        cursor = norm["effective_parent_id"]
-        visited = {norm["span_id"]}
+        depth, cursor, visited = 0, norm["effective_parent_id"], {norm["span_id"]}
         while cursor is not None and cursor in span_by_id and cursor not in visited:
             visited.add(cursor)
             depth += 1
             cursor = span_by_id[cursor]["effective_parent_id"]
         norm["depth"] = depth
-
         direct_children = children_map.get(norm["span_id"], [])
         norm["children_count"] = len(direct_children)
-        children_dur = 0.0
-        for child in direct_children:
-            children_dur += float(child["duration_ms"])
+        children_dur = sum(float(child["duration_ms"]) for child in direct_children)
         norm["self_duration_ms"] = round(max(0.0, float(norm["duration_ms"]) - children_dur), _DURATION_ROUND_DIGITS)
+    return normalized_spans
 
-    llm_calls = []
-    rag_parsers = []
-    rag_retrievals = []
-    rag_rerankers = []
-    rag_embeddings = []
-    tool_calls = []
-    graph_nodes = []
-    error_spans = []
 
-    total_in_tokens = 0
-    total_out_tokens = 0
-    total_all_tokens = 0
-    models_used = []
+def _collect_debug_span_groups(normalized_spans: list) -> dict:
+    llm_calls, rag_parsers, rag_retrievals, rag_rerankers, rag_embeddings = [], [], [], [], []
+    tool_calls, graph_nodes, error_spans, models_used = [], [], [], []
     models_seen = set()
-
+    total_in_tokens = total_out_tokens = total_all_tokens = 0
     has_query_embedding = any(item["name"] == "query_embedding" for item in normalized_spans)
 
     for norm in normalized_spans:
-        s_name = norm["name"]
-        s_type = norm["run_type"]
-        attrs = norm["attributes"]
+        s_name, s_type, attrs = norm["name"], norm["run_type"], norm["attributes"]
         role_attr = str(attrs.get("role") or "")
-        is_embed = False
-        if s_type == "embedding" or role_attr == "embedding" or s_name == "query_embedding":
-            is_embed = True
+        is_embed = s_type == "embedding" or role_attr == "embedding" or s_name == "query_embedding"
 
         if norm["status"] == _ERROR_STATUS or attrs.get("result") == "failed" or bool(attrs.get("error_type")):
             error_spans.append(norm)
@@ -634,43 +571,25 @@ def _enrich_trace_for_debug(raw_record):
             if model_name and model_name not in models_seen:
                 models_seen.add(model_name)
                 models_used.append(model_name)
-
-            alias_val = str(attrs.get("alias") or attrs.get("profile") or "")
-            protocol_val = str(attrs.get("protocol") or attrs.get("ls_provider") or "")
             tok = norm["tokens"]
             if isinstance(tok, dict) and s_type == "llm":
                 total_in_tokens += int(tok.get("input_tokens") or 0)
                 total_out_tokens += int(tok.get("output_tokens") or 0)
                 total_all_tokens += int(tok.get("total_tokens") or 0)
-
             llm_calls.append({
-                "span_id": norm["span_id"],
-                "name": s_name,
-                "run_type": s_type,
-                "status": norm["status"],
-                "offset_ms": norm["offset_ms"],
-                "duration_ms": norm["duration_ms"],
-                "role": role_attr,
-                "configured_role": str(attrs.get("configured_role") or ""),
-                "model": model_name,
-                "alias": alias_val,
-                "protocol": protocol_val,
-                "reason": str(attrs.get("reason") or ""),
-                "attempt": attrs.get("attempt"),
-                "result": str(attrs.get("result") or ""),
-                "error_type": str(attrs.get("error_type") or ""),
-                "http_status": attrs.get("http_status"),
-                "input_bytes": attrs.get("input_bytes"),
-                "input_budget_bytes": attrs.get("input_budget_bytes"),
-                "context_window": attrs.get("context_window"),
-                "temperature": attrs.get("temperature"),
-                "reasoning_effort": attrs.get("reasoning_effort"),
-                "max_tokens": attrs.get("max_tokens"),
-                "max_completion_tokens": attrs.get("max_completion_tokens"),
+                "span_id": norm["span_id"], "name": s_name, "run_type": s_type, "status": norm["status"],
+                "offset_ms": norm["offset_ms"], "duration_ms": norm["duration_ms"], "role": role_attr,
+                "configured_role": str(attrs.get("configured_role") or ""), "model": model_name,
+                "alias": str(attrs.get("alias") or attrs.get("profile") or ""),
+                "protocol": str(attrs.get("protocol") or attrs.get("ls_provider") or ""),
+                "reason": str(attrs.get("reason") or ""), "attempt": attrs.get("attempt"),
+                "result": str(attrs.get("result") or ""), "error_type": str(attrs.get("error_type") or ""),
+                "http_status": attrs.get("http_status"), "input_bytes": attrs.get("input_bytes"),
+                "input_budget_bytes": attrs.get("input_budget_bytes"), "context_window": attrs.get("context_window"),
+                "temperature": attrs.get("temperature"), "reasoning_effort": attrs.get("reasoning_effort"),
+                "max_tokens": attrs.get("max_tokens"), "max_completion_tokens": attrs.get("max_completion_tokens"),
                 "output_tokens_limit": attrs.get("output_tokens_limit"),
-                "repair": bool(attrs.get("repair", False)),
-                "tokens": tok,
-                "attributes": attrs,
+                "repair": bool(attrs.get("repair", False)), "tokens": tok, "attributes": attrs,
             })
 
         if s_name == "query_parser" or s_type == "parser":
@@ -685,18 +604,10 @@ def _enrich_trace_for_debug(raw_record):
 
         if s_type == "tool":
             tool_calls.append(norm)
-
-        if s_name.startswith("graph."):
-            graph_nodes.append(norm)
-        elif s_name in (
-            "input_guardrail", "context_prepare", "deep_decide",
-            "react_action", "skill_inspect", "plan_update",
-            "subagent", "memory_update", "answer_review",
-            "prepare_interaction", "await_interaction", "output_guardrail",
-        ):
+        if s_name.startswith("graph.") or s_name in _GRAPH_TRACE_NODES:
             graph_nodes.append(norm)
 
-    langgraph_execution_path = []
+    execution_path = []
     for idx, gn in enumerate(graph_nodes):
         raw_name = gn["name"]
         if raw_name.startswith("graph."):
@@ -708,42 +619,50 @@ def _enrich_trace_for_debug(raw_record):
             attrs = dict(raw_attrs)
         else:
             attrs = {}
-        node_status = str(gn.get("status") or "ok")
-        if attrs.get("audit_status"):
-            node_status = str(attrs.get("audit_status"))
-        langgraph_execution_path.append({
-            "step": idx + 1,
-            "node": clean_node,
-            "raw_name": raw_name,
-            "duration_ms": gn.get("duration_ms", 0.0),
-            "status": node_status,
-            "span_id": gn.get("span_id"),
-            "attributes": attrs,
+        node_status = str(attrs.get("audit_status") or gn.get("status") or "ok")
+        execution_path.append({
+            "step": idx + 1, "node": clean_node, "raw_name": raw_name,
+            "duration_ms": gn.get("duration_ms", 0.0), "status": node_status,
+            "span_id": gn.get("span_id"), "attributes": attrs,
         })
+
+    return {
+        "llm_calls": llm_calls, "rag_parsers": rag_parsers, "rag_retrievals": rag_retrievals,
+        "rag_rerankers": rag_rerankers, "rag_embeddings": rag_embeddings,
+        "tool_calls": tool_calls, "graph_nodes": graph_nodes, "error_spans": error_spans,
+        "models_used": models_used, "execution_path": execution_path,
+        "token_usage": {
+            "input_tokens": total_in_tokens, "output_tokens": total_out_tokens, "total_tokens": total_all_tokens,
+        },
+    }
+
+
+def _enrich_trace_for_debug(raw_record):
+    """Build hierarchical waterfall spans, LLM/RAG/tool summaries, and KPI totals for UI debugging."""
+    record = _safe_snapshot_obj(raw_record)
+    raw_spans = record.get("spans")
+    if not isinstance(raw_spans, list):
+        raw_spans = []
+
+    normalized_spans = _normalize_debug_spans(raw_spans, bool(record.get("is_active", False)), time_ns())
+    groups = _collect_debug_span_groups(normalized_spans)
 
     turn_snapshot = record.get("turn_snapshot")
     if not isinstance(turn_snapshot, dict):
         turn_snapshot = {}
-
-    root_attrs = {}
     if normalized_spans:
         root_attrs = normalized_spans[0]["attributes"]
+    else:
+        root_attrs = {}
 
-    intent_val = turn_snapshot.get("intent")
-    if not intent_val:
-        intent_val = root_attrs.get("intent")
-    audit_val = turn_snapshot.get("audit_status")
-    if not audit_val:
-        audit_val = root_attrs.get("audit_status")
+    intent_val = turn_snapshot.get("intent") or root_attrs.get("intent")
+    audit_val = turn_snapshot.get("audit_status") or root_attrs.get("audit_status")
     if turn_snapshot.get("interaction"):
         if audit_val in (None, "", "PENDING", "UNKNOWN"):
             audit_val = "AWAITING_INPUT"
         if not intent_val and isinstance(turn_snapshot.get("interaction"), dict):
-            kind_label = str(turn_snapshot["interaction"].get("kind") or "clarify").upper()
-            intent_val = "INTERACTION_" + kind_label
-    error_cat_val = turn_snapshot.get("error_category")
-    if not error_cat_val:
-        error_cat_val = root_attrs.get("error_category")
+            intent_val = "INTERACTION_" + str(turn_snapshot["interaction"].get("kind") or "clarify").upper()
+    error_cat_val = turn_snapshot.get("error_category") or root_attrs.get("error_category")
 
     citation_count_val = turn_snapshot.get("citations_count")
     if citation_count_val is None:
@@ -761,7 +680,6 @@ def _enrich_trace_for_debug(raw_record):
             total_duration_ms = normalized_spans[0]["duration_ms"]
         else:
             total_duration_ms = 0.0
-    total_duration_ms = round(float(total_duration_ms), _DURATION_ROUND_DIGITS)
 
     return {
         "schema_version": record.get("schema_version", _SCHEMA_VERSION),
@@ -774,24 +692,20 @@ def _enrich_trace_for_debug(raw_record):
         "entrypoint": str(record.get("entrypoint") or ""),
         "session_ref": record.get("session_ref"),
         "outcome": str(record.get("outcome") or _DEFAULT_OUTCOME),
-        "is_active": is_active,
-        "duration_ms": total_duration_ms,
+        "is_active": bool(record.get("is_active", False)),
+        "duration_ms": round(float(total_duration_ms), _DURATION_ROUND_DIGITS),
         "langsmith_run_url": record.get("langsmith_run_url"),
         "summary": {
             "span_count": len(normalized_spans),
-            "llm_call_count": len(llm_calls),
-            "tool_call_count": len(tool_calls),
-            "retriever_call_count": len(rag_retrievals) + len(rag_rerankers),
-            "parser_call_count": len(rag_parsers),
-            "embedding_call_count": len(rag_embeddings),
-            "graph_node_count": len(graph_nodes),
-            "error_count": len(error_spans),
-            "token_usage": {
-                "input_tokens": total_in_tokens,
-                "output_tokens": total_out_tokens,
-                "total_tokens": total_all_tokens,
-            },
-            "models_used": models_used,
+            "llm_call_count": len(groups["llm_calls"]),
+            "tool_call_count": len(groups["tool_calls"]),
+            "retriever_call_count": len(groups["rag_retrievals"]) + len(groups["rag_rerankers"]),
+            "parser_call_count": len(groups["rag_parsers"]),
+            "embedding_call_count": len(groups["rag_embeddings"]),
+            "graph_node_count": len(groups["graph_nodes"]),
+            "error_count": len(groups["error_spans"]),
+            "token_usage": groups["token_usage"],
+            "models_used": groups["models_used"],
             "intent": intent_val,
             "audit_status": audit_val,
             "error_category": error_cat_val,
@@ -799,17 +713,17 @@ def _enrich_trace_for_debug(raw_record):
             "query_preview": query_preview,
         },
         "spans": normalized_spans,
-        "llm_calls": llm_calls,
+        "llm_calls": groups["llm_calls"],
         "rag_stages": {
-            "query_parsers": rag_parsers,
-            "retrievals": rag_retrievals,
-            "rerankers": rag_rerankers,
-            "embeddings": rag_embeddings,
+            "query_parsers": groups["rag_parsers"],
+            "retrievals": groups["rag_retrievals"],
+            "rerankers": groups["rag_rerankers"],
+            "embeddings": groups["rag_embeddings"],
         },
-        "tool_calls": tool_calls,
-        "graph_nodes": graph_nodes,
-        "langgraph_execution_path": langgraph_execution_path,
-        "error_spans": error_spans,
+        "tool_calls": groups["tool_calls"],
+        "graph_nodes": groups["graph_nodes"],
+        "langgraph_execution_path": groups["execution_path"],
+        "error_spans": groups["error_spans"],
         "turn_snapshot": turn_snapshot,
     }
 

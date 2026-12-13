@@ -8,7 +8,7 @@ from PIL import Image
 
 from agent_banking.config.settings import settings
 from agent_banking.chunking.publication_io import atomic_bytes, file_hash
-from ...enrichment.model_warnings import record_model_warning
+from ...enrichment.review import record_model_warning
 from ..pdf.page_review import CloudOCRUnavailable, PdfVisualReviewer
 
 _MAX_IMAGE_BYTES = settings.get("chunking.extraction.docx.max_image_bytes")

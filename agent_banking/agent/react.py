@@ -796,12 +796,15 @@ class BankingReActNodes:
             if retrieval and isinstance(params.get("query"), str):
                 observation["query_used"] = params["query"]
 
-            calls.append({
+            call_entry = {
                 "kind": kind, "tool": name, "status": observation["status"],
                 "latency_ms": elapsed,
                 "simulation": observation.get("simulation", False),
                 **web_details,
-            })
+            }
+            if not retrieval and observation["status"] == "SUCCESS" and isinstance(obs_data, dict):
+                call_entry["output_preview"] = _preview_trace_dict(obs_data, max_chars=240)
+            calls.append(call_entry)
             if retried:
                 calls[-1]["retried"] = True
         return {

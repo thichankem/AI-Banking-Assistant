@@ -4,7 +4,7 @@
   "type": "module",
   "engines": { "node": ">=22.12.0" },
   "scripts": {
-    "build": "esbuild chart.js diagram.js --bundle --splitting --format=esm --target=es2022 --minify --legal-comments=linked --tree-shaking=true --chunk-names=chunks/[name]-[hash] --outdir=../../static/visualizations"
+    "build": "esbuild chart.js diagram.js --bundle --splitting --format=esm --target=es2022 --minify --legal-comments=linked --tree-shaking=true --chunk-names=chunks/[name]-[hash] --outdir=dist"
   },
   "dependencies": {
     "echarts": "6.1.0",

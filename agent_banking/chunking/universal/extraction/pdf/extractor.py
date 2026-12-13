@@ -30,7 +30,7 @@ class PdfExtractor:
     def __init__(self, asset_dir, cache, vision_client=None, review_client=None,
                  dpi=_PIPELINE["dpi"], max_pages=_PIPELINE["max_pdf_pages"],
                  max_page_pixels=_PIPELINE["max_page_pixels"], use_decision=True, *, search_language="vi", workers=1,
-                 review_incomplete=False, previous_partial_pages=0, review_page_indexes=None):
+                 review_incomplete=False, previous_partial_pages=0, review_page_indexes=None, native_text_first=None):
         if isinstance(dpi, bool) or not isinstance(dpi, int) or not _MIN_DPI <= dpi <= _MAX_DPI or isinstance(max_pages, bool) or not isinstance(max_pages, int) or max_pages < 1:
             raise ValueError("PDF limits require " + str(_MIN_DPI) + ".." + str(_MAX_DPI) + " DPI and positive max_pages")
         if isinstance(workers, bool) or not isinstance(workers, int) or workers < 1:
@@ -50,6 +50,15 @@ class PdfExtractor:
         self.review_incomplete = review_incomplete
         self.previous_partial_pages = previous_partial_pages
         self.review_page_indexes = review_page_indexes
+        if native_text_first is None:
+            env_flag = settings.env("CHUNKING_PDF_NATIVE_TEXT_FIRST", "").strip().lower()
+            if env_flag in ("true", "1"):
+                native_text_first = True
+            elif env_flag in ("false", "0"):
+                native_text_first = False
+            else:
+                native_text_first = bool(_PDF_CFG.get("native_text_first", False))
+        self.native_text_first = bool(native_text_first)
 
     def extract(self, source, source_name):
         import pymupdf
@@ -71,10 +80,41 @@ class PdfExtractor:
             ir["extraction_method"] = "pdf_cloud_ocr"
             ir["visual_policy"] = "pdf_cloud_ocr"
             page_count = len(document)
+            native_layouts = {}
+            if self.native_text_first:
+                from .native_text import native_page, page_requires_scan
 
+                for page_index in range(page_count):
+                    page = document[page_index]
+                    if page.get_image_info():
+                        continue
+                    native = native_page(page, {})
+                    if native and not page_requires_scan(page, native):
+                        native_layouts[page_index] = (native, page.rotation)
+
+            ocr_indices = [idx for idx in range(page_count) if idx not in native_layouts]
+            if self.native_text_first and page_count > 0 and not ocr_indices:
+                ir["extraction_method"] = "pdf_native_text"
+                ir["visual_policy"] = "pdf_native_text"
+
+            ocr_map = {}
             failed_pages = []
-            for outcome in self._page_outcomes(ir, document):
-                page_index, sha, rotation, layout, error = outcome
+            if ocr_indices:
+                for outcome in self._page_outcomes(ir, document, page_indices=ocr_indices):
+                    page_index, sha, rotation, layout, error = outcome
+                    ocr_map[page_index] = (sha, rotation, layout, error)
+
+            for page_index in range(page_count):
+                if page_index in native_layouts:
+                    native_elements, rotation = native_layouts[page_index]
+                    ir["page_reviews"].append({
+                        "page_index": page_index, "verdict": "accepted", "method": "pdf_native_text",
+                        "content": "text", "incomplete": False, "native_elements": len(native_elements),
+                    })
+                    for element in native_elements:
+                        self._append_native(ir, element, page_index, rotation)
+                    continue
+                sha, rotation, layout, error = ocr_map[page_index]
                 if error is not None:
                     error.pdf_page_number = page_index + 1
                     failed_pages.append(error)
@@ -95,10 +135,12 @@ class PdfExtractor:
                                            "region_audit": layout.get("region_audit", [])})
                 for element in layout["elements"]:
                     self._append(ir, element, page_index, sha, rotation)
+            pages_requiring_ocr = len(ocr_indices)
             ocr_statistics = {
                 "source_pages": page_count,
-                "pages_requiring_ocr": page_count,
-                "ocr_pages_processed": page_count - len(failed_pages),
+                "native_text_pages": len(native_layouts),
+                "pages_requiring_ocr": pages_requiring_ocr,
+                "ocr_pages_processed": pages_requiring_ocr - len(failed_pages),
                 "ocr_partial_pages": sum(review.get("incomplete") is True for review in ir["page_reviews"]),
                 "ocr_failed_pages": len(failed_pages),
                 "ocr_failed_page_numbers": [error.pdf_page_number for error in failed_pages],
@@ -123,18 +165,22 @@ class PdfExtractor:
             }
         return ir
 
-    def _page_outcomes(self, ir, document):
+    def _page_outcomes(self, ir, document, page_indices=None):
         from ...models.text_client import ordered_parallel
 
         def process_rendered(item):
             page_index, pixels, width, height, sha, rotation = item
             return self._read_rendered_page(pixels, width, height, sha, page_index, rotation)
 
+        if page_indices is None:
+            targets = list(range(len(document)))
+        else:
+            targets = list(page_indices)
         # Rendering uses one PyMuPDF document on this thread. Keep only one
         # batch of page images in memory while the cloud requests run.
-        for start in range(0, len(document), self.workers):
-            stop = min(start + self.workers, len(document))
-            rendered = [self._render_page(ir, document[index], index) for index in range(start, stop)]
+        for start in range(0, len(targets), self.workers):
+            stop = min(start + self.workers, len(targets))
+            rendered = [self._render_page(ir, document[index], index) for index in targets[start:stop]]
             yield from ordered_parallel(process_rendered, rendered, len(rendered))
             del rendered
 
@@ -177,6 +223,37 @@ class PdfExtractor:
             error.pdf_render_sha256 = sha
             error.pdf_page_number = page_index + 1
             raise
+
+    def _append_native(self, ir, element, page, rotation):
+        identifier = ir["document_id"] + ":v" + ir["document_version"][:_PREFIX_HEX_LEN] + ":b" + str(len(ir["blocks"]))
+        kind = element["type"]
+        if kind == "table":
+            granularity = "table"
+        else:
+            granularity = "block"
+        block = {"id": identifier, "type": kind, "text": element.get("text", ""), "order": len(ir["blocks"]),
+                 "provenance": {"page_index": page, "page_number": page + 1, "region": "body",
+                                "bbox": element["bbox"], "coordinate_system": "normalized_page",
+                                "bbox_granularity": granularity,
+                                "order_evidence": element.get("order_evidence", "native_reading_order"),
+                                "rotation": rotation,
+                                "method": "pdf_native_text"}}
+        if element.get("native_font_size"):
+            block["typography"] = {"font_size": element["native_font_size"]}
+        if kind == "heading" and "level" in element:
+            block["level"] = element["level"]
+        if kind == "table":
+            table = deepcopy(element["table_data"])
+            table["table_id"] = identifier
+            table["grid"] = table["header_grid"] + table["rows"]
+            table["header_detection"] = "native_vector_grid"
+            block["table_data"] = table
+            for row_index, row in enumerate(table["grid"]):
+                for column, value in enumerate(row):
+                    self._unit(ir, block, value, {"row": row_index, "column": column})
+        else:
+            self._unit(ir, block, block["text"], {})
+        ir["blocks"].append(block)
 
     def _append(self, ir, element, page, sha, rotation):
         identifier = ir["document_id"] + ":v" + ir["document_version"][:_PREFIX_HEX_LEN] + ":b" + str(len(ir["blocks"]))

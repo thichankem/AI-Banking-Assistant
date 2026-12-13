@@ -22,7 +22,7 @@ def ordered_candidates(candidates, prefer_deep=False):
     return sorted((item for item in candidates if model_configured(item)), key=lambda item: item.profile != priority)
 
 
-def apply_chat_options(payload, candidate, output_tokens, *, repair=False, sdk=False):
+def apply_chat_options(payload, candidate, output_tokens, *, repair=False, sdk=False, concise=False, response_format=None):
     payload.pop("max_tokens", None)
     payload.pop("max_completion_tokens", None)
     payload[candidate.token_parameter] = output_tokens
@@ -31,14 +31,19 @@ def apply_chat_options(payload, candidate, output_tokens, *, repair=False, sdk=F
             payload["temperature"] = candidate.temperature
     else:
         payload.pop("temperature", None)
-    if candidate.json_mode == "on" or (candidate.json_mode == "auto" and repair):
+    if candidate.json_mode == "schema":
+        if not repair and isinstance(response_format, dict):
+            payload["response_format"] = response_format
+        else:
+            payload.pop("response_format", None)
+    elif candidate.json_mode == "on" or (candidate.json_mode == "auto" and repair):
         payload["response_format"] = {"type": "json_object"}
     elif candidate.json_mode == "off":
         payload.pop("response_format", None)
     if candidate.reasoning_effort:
         payload["reasoning_effort"] = candidate.reasoning_effort
     thinking = candidate.thinking
-    if thinking is None and candidate.disable_thinking:
+    if thinking is None and (candidate.disable_thinking or concise):
         thinking = False
     if thinking is not None:
         setting = {_THINKING_TEMPLATE_KEY: {_THINKING_ENABLE_KEY: thinking}}
@@ -63,7 +68,11 @@ def request_metadata(payload, candidate):
         if key in payload:
             metadata[key] = payload[key]
     if "response_format" in payload:
-        metadata["json_mode"] = "object"
+        fmt = payload["response_format"]
+        if isinstance(fmt, dict) and fmt.get("type") == "json_schema":
+            metadata["json_mode"] = "schema"
+        else:
+            metadata["json_mode"] = "object"
     template = payload.get(
         _THINKING_TEMPLATE_KEY,
         payload.get("extra_body", {}).get(_THINKING_TEMPLATE_KEY, {}),

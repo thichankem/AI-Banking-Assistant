@@ -2,6 +2,9 @@
 
 from agent_banking.config.settings import settings
 from agent_banking.core.search_text import is_procedure_query, search_key
+from urllib.parse import quote, urlencode
+from agent_banking.core.document_revisions import is_document_version
+from agent_banking.core.search_text import leading_step_number
 
 _AGT_CFG = settings.section("agent")
 
@@ -182,9 +185,32 @@ def _render_images_text(images) -> str:
 
 def _label_guide_screen(content, source, section, query):
     name = source.replace("\\", "/").rsplit("/", 1)[-1]
-    if not search_key(name).startswith("hdsd ") or not search_key(section).startswith("buoc "):
+    if not search_key(name).startswith("hdsd "):
         return content
     lines = content.splitlines()
+    if not search_key(section).startswith("buoc "):
+        # Multi-screen HDSD section: strip each inline mock phone screen block cleanly.
+        kept = []
+        idx = 0
+        while idx < len(lines):
+            line = lines[idx]
+            if line.strip().startswith(_GUIDE_TIME_PREFIX):
+                fragment = search_key(" ".join(lines[idx:idx + _GUIDE_FRAGMENT_LINES]))
+                if any(marker in fragment for marker in _GUIDE_BRAND_MARKERS):
+                    end_idx = idx + 1
+                    while end_idx < len(lines):
+                        sk = search_key(lines[end_idx])
+                        if "xac nhan thao tac" in sk:
+                            end_idx += 1
+                            break
+                        if sk.startswith("buoc "):
+                            break
+                        end_idx += 1
+                    idx = end_idx
+                    continue
+            kept.append(line)
+            idx += 1
+        return "\n".join(kept).strip()
     for index, line in enumerate(lines[:_GUIDE_SCAN_LINES]):
         if index and line.strip().startswith(_GUIDE_TIME_PREFIX):
             fragment = search_key(" ".join(lines[index:index + _GUIDE_FRAGMENT_LINES]))
@@ -242,8 +268,11 @@ def _format_retrieved_doc_context(doc, max_chars=None, query="") -> str:
         display_source = source_name
 
     header_parts = []
+    source_file = source_name.replace("\\", "/").rsplit("/", 1)[-1].strip()
     if display_source:
         header_parts.append(display_source)
+    if source_file and source_file not in display_source and source_file.lower().endswith(".docx"):
+        header_parts.append(source_file)
     if breadcrumb and breadcrumb != display_source:
         header_parts.append(breadcrumb)
     if section_title and section_title not in breadcrumb:
@@ -276,6 +305,8 @@ def _format_retrieved_doc_context(doc, max_chars=None, query="") -> str:
     if pages:
         pages.sort()
         header_parts.append("Trang " + ", ".join(str(p) for p in pages))
+    elif source_name.lower().endswith(".docx"):
+        header_parts.append("Tài liệu DOCX (không đánh số trang vật lý)")
     temporal = meta.get("temporal") or {}
     if not isinstance(temporal, dict):
         temporal = {}
@@ -446,3 +477,495 @@ def _format_retrieved_doc_context(doc, max_chars=None, query="") -> str:
     if header_line:
         return header_line
     return body_text
+
+
+_SUPPORT_LINE_MARKERS = (
+    "hotline", "tong dai", "1900", "cskh", "cham soc khach hang",
+    "kenh ho tro", "lien he ho tro", "ho tro 24 7", "ho tro khach hang",
+)
+_ACTION_STEP_MARKERS = (
+    "buoc ", "chon ", "nhan ", "nhap ", "bam ", "quet ", "chup ",
+    "xac thuc", "dang nhap", "mo ung dung", "tai ung dung",
+    "man hinh", "thao tac", "truy cap", "gat nut",
+)
+_APP_VISUAL_REGION_TYPES = ("app_step", "slide_visual")
+
+
+def _as_dict(val) -> dict:
+    if isinstance(val, dict):
+        return val
+    return {}
+
+
+def is_hex64(value: str) -> bool:
+    if not isinstance(value, str) or len(value) != 64:
+        return False
+    return all(ch in "0123456789abcdef" for ch in value)
+
+
+def _parse_frame_index_from_caption(text: str) -> int:
+    if not text:
+        return 999999
+    lower_text = str(text).lower()
+    pos = lower_text.find("khung ")
+    if pos < 0:
+        return 999999
+    tail = lower_text[pos + 6:].strip()
+    slash_idx = tail.find("/")
+    if slash_idx <= 0:
+        return 999999
+    num_str = tail[:slash_idx].strip()
+    if num_str.isdigit() and int(num_str) > 0:
+        return int(num_str) - 1
+    return 999999
+
+
+def _image_order_key(img: dict) -> tuple:
+    page_num = 999999
+    raw_page, raw_page_idx = img.get("page_number"), img.get("page_index")
+    if type(raw_page) is int and raw_page > 0:
+        page_num = raw_page
+    elif type(raw_page_idx) is int and raw_page_idx >= 0:
+        page_num = raw_page_idx + 1
+
+    raw_region_idx = img.get("region_index")
+    if type(raw_region_idx) is int and raw_region_idx >= 0:
+        region_idx = raw_region_idx
+    else:
+        region_idx = _parse_frame_index_from_caption(str(img.get("display_caption") or img.get("caption") or ""))
+
+    bbox_x = bbox_y = 999999.0
+    bbox = img.get("bbox")
+    if isinstance(bbox, (list, tuple)) and len(bbox) >= 2:
+        try:
+            bbox_x = float(bbox[0])
+            bbox_y = float(bbox[1])
+        except (TypeError, ValueError):
+            bbox_x = bbox_y = 999999.0
+    return (page_num, region_idx, bbox_y, bbox_x)
+
+
+def _normalize_image_entry(img: dict, citation: dict, doc_name: str):
+    if not isinstance(img, dict):
+        return None
+    asset_id = str(img.get("asset_id") or img.get("sha256") or "").strip().lower()
+    if not is_hex64(asset_id):
+        return None
+
+    page_number = None
+    raw_page, raw_page_idx = img.get("page_number"), img.get("page_index")
+    if type(raw_page) is int and raw_page > 0:
+        page_number = raw_page
+    elif type(raw_page_idx) is int and raw_page_idx >= 0:
+        page_number = raw_page_idx + 1
+
+    raw_region_idx, raw_region_cnt = img.get("region_index"), img.get("region_count")
+    region_index = None
+    if type(raw_region_idx) is int and raw_region_idx >= 0:
+        region_index = raw_region_idx
+    region_count = None
+    if type(raw_region_cnt) is int and raw_region_cnt > 0:
+        region_count = raw_region_cnt
+
+    caption = str(
+        img.get("display_caption") or img.get("caption") or img.get("title")
+        or citation.get("section_title") or doc_name
+    ).strip()
+
+    entry = {
+        "asset_id": asset_id, "url": "/api/assets/" + asset_id,
+        "citation_label": str(citation.get("label") or ""),
+        "source": str(citation.get("source") or ""),
+        "document_name": doc_name,
+        "section_title": str(citation.get("section_title") or ""),
+        "page_number": page_number, "region_index": region_index, "region_count": region_count,
+        "region_type": str(img.get("region_type") or "figure"),
+        "caption": caption, "width": int(img.get("width") or 0), "height": int(img.get("height") or 0),
+    }
+    step = img.get("step_number")
+    if type(step) is int and step > 0:
+        entry["step_number"] = step
+    source = entry["source"]
+    bbox = img.get("bbox")
+    if (page_number and source.lower().endswith(".pdf") and isinstance(bbox, (list, tuple)) and len(bbox) == 4
+            and all(type(c) in (int, float) for c in bbox) and 0 <= bbox[0] < bbox[2] <= 1 and 0 <= bbox[1] < bbox[3] <= 1):
+        params = {"source": source, "page": page_number, "bbox": ",".join(map(str, bbox))}
+        if is_document_version(citation.get("document_version")):
+            params["version"] = citation["document_version"]
+        entry["detail_url"] = "/api/documents/pdf/region?" + urlencode(params)
+    return entry
+
+
+def _extract_chunk_images(citation: dict, chunk: dict) -> list:
+    if not isinstance(chunk, dict) or not isinstance(chunk.get("images"), list) or not chunk["images"]:
+        return []
+    meta = _as_dict(chunk.get("business_metadata"))
+    src = str(citation.get("source") or chunk.get("source") or "")
+    doc_name = extract_document_name(src, meta)
+
+    by_asset = {}
+    for raw_img in chunk["images"]:
+        entry = _normalize_image_entry(raw_img, citation, doc_name)
+        if entry is None:
+            continue
+        direct_rank = 1
+        if raw_img.get("match_strength") == "direct":
+            direct_rank = 0
+        existing = by_asset.get(entry["asset_id"])
+        if existing is None or direct_rank < existing[0]:
+            by_asset[entry["asset_id"]] = (direct_rank, _image_order_key(raw_img), entry)
+
+    items = sorted(by_asset.values(), key=lambda pair: pair[1])
+    return [pair[2] for pair in items]
+
+
+def _line_citation_position(line: str, label: str, cit_index) -> int | None:
+    if type(cit_index) is not int or cit_index <= 0:
+        if label and (offset := line.find(label)) >= 0:
+            return offset
+        return None
+    target = str(cit_index)
+    cursor = 0
+    while (open_idx := line.find("[", cursor)) >= 0:
+        close_idx = line.find("]", open_idx + 1)
+        if close_idx < 0:
+            break
+        inner = line[open_idx + 1:close_idx]
+        if label and line[open_idx:close_idx + 1] == label:
+            return open_idx
+        if inner.casefold().startswith(("nguồn", "nguon", "source")):
+            part_offset = open_idx + 1
+            for part in inner.replace(";", ",").split(","):
+                token = part.strip().casefold()
+                for prefix in ("nguồn", "nguon", "source"):
+                    token = token.removeprefix(prefix)
+                token = token.lstrip(" :")
+                if token and token.split()[0] == target:
+                    return part_offset
+                part_offset += len(part) + 1
+        cursor = close_idx + 1
+    return None
+
+
+def _citation_answer_context(citation: dict, answer_text: str) -> tuple:
+    if not answer_text:
+        return ((0, 0), False, False)
+    label, cit_index = str(citation.get("label") or ""), citation.get("index")
+    first_pos = None
+    support_only = True
+    shows_action = False
+    for pos, line in enumerate(answer_text.splitlines()):
+        offset = _line_citation_position(line, label, cit_index)
+        if offset is None:
+            continue
+        if first_pos is None:
+            first_pos = (pos, offset)
+        key = " " + search_key(line) + " "
+        action = any(marker in key for marker in _ACTION_STEP_MARKERS)
+        shows_action = shows_action or action
+        support_only = support_only and not action and any(marker in key for marker in _SUPPORT_LINE_MARKERS)
+    return (first_pos, support_only, shows_action)
+
+
+def _image_source_key(source) -> str:
+    return str(source or "").replace("\\", "/").strip().casefold()
+
+
+def _image_workflow(chunk: dict) -> tuple:
+    parts = str(chunk.get("breadcrumb") or "").split(" > ")
+    for index, part in enumerate(parts):
+        if leading_step_number(part) is not None:
+            return tuple(parts[:index])
+    return ()
+
+
+def resolve_cited_images(
+    citations: list, retrieved_chunks: list, status: str, max_images: int | None = None, answer_text: str = ""
+) -> list:
+    """Show answer-linked illustrations, with each workflow in document reading order."""
+    if status == "BLOCKED" or not citations or not retrieved_chunks:
+        return []
+    by_chunk_id = {}
+    by_source_section = {}
+    for chunk in retrieved_chunks:
+        if not isinstance(chunk, dict):
+            continue
+        cid = str(chunk.get("chunk_id") or "")
+        if cid:
+            by_chunk_id.setdefault(cid, chunk)
+        skey = _image_source_key(chunk.get("source"))
+        if skey:
+            by_source_section.setdefault((skey, str(chunk.get("section_title") or "")), []).append(chunk)
+
+    best_by_asset = {}
+    for cit_pos, citation in enumerate(citations):
+        if not isinstance(citation, dict):
+            continue
+        first_pos, support_only, shows_action = _citation_answer_context(citation, answer_text)
+        if first_pos is None:
+            continue
+        skey = _image_source_key(citation.get("source"))
+        sec = str(citation.get("section_title") or "")
+        chunk = by_chunk_id.get(str(citation.get("chunk_id") or ""))
+        if chunk is None and skey:
+            matches = by_source_section.get((skey, sec), [])
+            if len(matches) == 1:
+                chunk = matches[0]
+        if chunk is None:
+            continue
+        chunk_source = _image_source_key(chunk.get("source"))
+        if (skey and chunk_source and skey != chunk_source) or not isinstance(chunk.get("images"), list) or not chunk["images"]:
+            continue
+
+        meta = _as_dict(chunk.get("business_metadata"))
+        source = str(citation.get("source") or chunk.get("source") or "")
+        doc_name = extract_document_name(source, meta)
+        skey = _image_source_key(source or doc_name)
+        section = str(chunk.get("section_title") or sec)
+        step = leading_step_number(section)
+        workflow = _image_workflow(chunk)
+        source_pages = set(extract_page_numbers(meta))
+        items, app_frames = [], {}
+        for raw_img in chunk["images"]:
+            entry = _normalize_image_entry(raw_img, {**citation, "source": source}, doc_name)
+            if entry is None:
+                continue
+            is_app = entry["region_type"] in _APP_VISUAL_REGION_TYPES
+            if is_app and entry["page_number"]:
+                app_frames.setdefault(entry["page_number"], set()).add(entry["asset_id"])
+            items.append((raw_img, entry, is_app))
+
+        for raw_img, entry, is_app in items:
+            if raw_img.get("match_strength") == "page_context":
+                continue
+            page = entry["page_number"]
+            if page and source_pages and page not in source_pages:
+                continue
+            if is_app:
+                if support_only or (answer_text and not shows_action and step is None):
+                    continue
+                frame_step = entry.get("step_number")
+                if frame_step is not None and step is not None and frame_step != step:
+                    continue
+                count, region_count = len(app_frames.get(page, ())), entry["region_count"]
+                if frame_step is None and (len(app_frames) > 1 or (count > 1 and (region_count is None or count >= region_count))):
+                    continue
+                if step is not None and frame_step is None and count <= 1:
+                    entry["step_number"] = step
+            direct = raw_img.get("match_strength") == "direct"
+            app_workflow = ()
+            if is_app:
+                app_workflow = workflow
+            group = (skey, app_workflow)
+            preference = (not direct, -bool(entry.get("step_number")), len(items), first_pos, cit_pos)
+            previous = best_by_asset.get(entry["asset_id"])
+            if previous is None or preference < previous[0]:
+                best_by_asset[entry["asset_id"]] = (preference, group, _image_order_key(raw_img), entry, is_app)
+
+    surviving = list(best_by_asset.values())
+    group_positions = {}
+    for preference, group, _, _, _ in surviving:
+        pos = preference[-2:]
+        group_positions[group] = min(pos, group_positions.get(group, pos))
+    surviving.sort(key=lambda item: (group_positions[item[1]], item[1], item[2], item[0][-2:], item[3]["asset_id"]))
+    if max_images is None:
+        max_images = 8
+        if any(item[4] for item in surviving):
+            max_images = 16
+    return [item[3] for item in surviving[:max(0, max_images)]]
+
+
+def extract_page_numbers(business_metadata: dict) -> list:
+    """Collect sorted unique 1-based page numbers from citation or provenance metadata."""
+    if not isinstance(business_metadata, dict):
+        return []
+    pages = set()
+    cit_meta = business_metadata.get("citation")
+    if isinstance(cit_meta, dict) and isinstance(cit_meta.get("page_numbers"), list):
+        for p in cit_meta["page_numbers"]:
+            if type(p) is int and p > 0:
+                pages.add(p)
+    if not pages:
+        prov = _as_dict(business_metadata.get("provenance"))
+        locs = prov.get("locations")
+        if isinstance(locs, list):
+            for loc in locs:
+                if not isinstance(loc, dict):
+                    continue
+                p_num, p_idx = loc.get("page_number"), loc.get("page_index")
+                if type(p_num) is int and p_num > 0:
+                    pages.add(p_num)
+                elif type(p_idx) is int and p_idx >= 0:
+                    pages.add(p_idx + 1)
+    return sorted(pages)
+
+
+def extract_document_name(source: str, business_metadata: dict) -> str:
+    """Resolve human-readable document name without extension when metadata omits it."""
+    if isinstance(business_metadata, dict):
+        doc_name = str(business_metadata.get("document_name") or "").strip()
+        if doc_name:
+            return doc_name
+    clean = str(source or "").replace("\\", "/").rsplit("/", 1)[-1].strip()
+    if "." in clean:
+        return clean.rsplit(".", 1)[0]
+    return clean
+
+
+def build_pdf_url(source: str, page_numbers: list, version="") -> str:
+    """Build browser-ready inline PDF URL with #page=N anchor for PDF sources."""
+    clean = str(source or "").replace("\\", "/").strip().lstrip("/")
+    if not clean or not clean.lower().endswith(".pdf"):
+        return ""
+    url = "/api/documents/pdf?source=" + quote(clean, safe="")
+    if is_document_version(version):
+        url += "&version=" + version
+    if isinstance(page_numbers, list) and page_numbers and type(page_numbers[0]) is int and page_numbers[0] > 0:
+        url = url + "#page=" + str(page_numbers[0])
+    return url
+
+
+def format_citation_excerpt(chunk: dict, max_chars: int = 4000) -> str:
+    """Return literal chunk text or markdown table fallback, bounded to max_chars."""
+    if not isinstance(chunk, dict):
+        return ""
+    text = str(chunk.get("content") or "").strip()
+    if not text:
+        table_data = chunk.get("table_data")
+        rows = []
+        if isinstance(table_data, dict):
+            if isinstance(table_data.get("grid"), list):
+                rows = table_data["grid"]
+            else:
+                if isinstance(table_data.get("header_grid"), list):
+                    rows.extend(table_data["header_grid"])
+                if isinstance(table_data.get("rows"), list):
+                    rows.extend(table_data["rows"])
+        elif isinstance(table_data, list):
+            rows = table_data
+        md_lines = []
+        for idx, row in enumerate(rows):
+            if not isinstance(row, (list, tuple)) or not row:
+                continue
+            cells = [str(cell).replace("|", "\\|").replace("\n", " ").strip() for cell in row]
+            md_lines.append("| " + " | ".join(cells) + " |")
+            if idx == 0:
+                md_lines.append("| " + " | ".join(["---"] * len(cells)) + " |")
+        text = "\n".join(md_lines).strip()
+
+    if len(text) > max_chars:
+        cutoff = text.rfind(" ", max(0, max_chars - 120), max_chars)
+        if cutoff > max_chars // 2:
+            return text[:cutoff].rstrip() + "..."
+        return text[:max_chars].rstrip() + "..."
+    return text
+
+
+def extract_file_type(source: str, business_metadata: dict) -> str:
+    """Resolve normalized file extension type (pdf, docx, xlsx) without leading dot."""
+    clean_src = str(source or "").strip().lower()
+    for ext in ("pdf", "docx", "xlsx"):
+        if clean_src.endswith("." + ext):
+            return ext
+    if isinstance(business_metadata, dict):
+        meta_ft = str(business_metadata.get("file_type") or "").strip().lower().removeprefix(".")
+        if meta_ft in ("pdf", "docx", "xlsx"):
+            return meta_ft
+    return ""
+
+
+def extract_citation_provenance(business_metadata: dict) -> dict:
+    """Extract compact, frontend-safe location anchors from chunk business_metadata."""
+    if not isinstance(business_metadata, dict):
+        return {}
+    prov = _as_dict(business_metadata.get("provenance"))
+    allowed_loc_keys = (
+        "part", "xpath", "region", "parent_cell", "sheet_name", "cell_range",
+        "source_row", "page_number", "page_index", "page_asset_sha256",
+    )
+    compact_locs = []
+    if isinstance(prov.get("locations"), list):
+        for loc in prov["locations"][:24]:
+            if isinstance(loc, dict):
+                cleaned = {k: loc[k] for k in allowed_loc_keys if k in loc and loc[k] is not None and loc[k] != ""}
+                if cleaned:
+                    compact_locs.append(cleaned)
+    compact_spans = []
+    if isinstance(prov.get("source_spans"), list):
+        for sp in prov["source_spans"][:12]:
+            if isinstance(sp, dict):
+                sp_entry = {k: sp[k] for k in ("start", "end", "chunk_start", "chunk_end") if type(sp.get(k)) is int}
+                if sp_entry:
+                    compact_spans.append(sp_entry)
+    out = {}
+    if prov.get("method"):
+        out["method"] = str(prov["method"])
+    if compact_locs:
+        out["locations"] = compact_locs
+    if compact_spans:
+        out["source_spans"] = compact_spans
+    if business_metadata.get("excel_table_id"):
+        out["excel_table_id"] = str(business_metadata["excel_table_id"])
+    return out
+
+
+def enrich_citations(citations: list, retrieved_chunks: list, cited_images: list, status: str) -> list:
+    """Attach source document metadata, page numbers, original excerpt, and images to citations."""
+    if status == "BLOCKED" or not citations:
+        return []
+    by_chunk_id, by_source_section, images_by_label = {}, {}, {}
+    if isinstance(retrieved_chunks, list):
+        for chunk in retrieved_chunks:
+            if not isinstance(chunk, dict):
+                continue
+            cid = str(chunk.get("chunk_id") or "")
+            if cid:
+                by_chunk_id.setdefault(cid, chunk)
+            src = str(chunk.get("source") or "")
+            if src:
+                by_source_section.setdefault((src, str(chunk.get("section_title") or "")), chunk)
+    if isinstance(cited_images, list):
+        for img in cited_images:
+            if isinstance(img, dict) and img.get("citation_label"):
+                images_by_label.setdefault(str(img["citation_label"]), []).append(img)
+
+    enriched = []
+    for item in citations:
+        if not isinstance(item, dict):
+            continue
+        cid, src, sec = str(item.get("chunk_id") or ""), str(item.get("source") or ""), str(item.get("section_title") or "")
+        chunk = by_chunk_id.get(cid)
+        if chunk is None and src:
+            chunk = by_source_section.get((src, sec))
+        if chunk is None:
+            chunk = {}
+        meta = _as_dict(chunk.get("business_metadata"))
+        enriched_item = dict(item)
+        pages = extract_page_numbers(meta)
+        enriched_item["document_name"] = extract_document_name(src, meta)
+        enriched_item["file_type"] = extract_file_type(src, meta)
+        if meta.get("source_url"):
+            enriched_item["source_url"] = meta["source_url"]
+        quality = _as_dict(meta.get("quality"))
+        if quality.get("ocr_uncertain_pages"):
+            enriched_item["ocr_uncertain_pages"] = list(quality["ocr_uncertain_pages"])
+        if quality.get("ocr_uncertain_images"):
+            enriched_item["ocr_uncertain_images"] = True
+        enriched_item["page_numbers"] = pages
+        excel_cit = meta.get("citation")
+        if isinstance(excel_cit, dict) and excel_cit.get("sheet_name"):
+            enriched_item["sheet_name"] = excel_cit["sheet_name"]
+            enriched_item["cell_ranges"] = excel_cit.get("cell_ranges", [])
+        enriched_item["pdf_url"] = build_pdf_url(src, pages, enriched_item.get("document_version", ""))
+        enriched_item["chunk_type"] = str(chunk.get("chunk_type") or "text")
+        enriched_item["excerpt"] = format_citation_excerpt(chunk)
+        prov_summary = extract_citation_provenance(meta)
+        if prov_summary:
+            enriched_item["provenance"] = prov_summary
+        chunk_imgs = _extract_chunk_images(item, chunk)
+        if chunk_imgs:
+            enriched_item["images"] = chunk_imgs
+        else:
+            enriched_item["images"] = list(images_by_label.get(str(item.get("label") or ""), []))
+        enriched.append(enriched_item)
+    return enriched

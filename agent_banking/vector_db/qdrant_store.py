@@ -17,7 +17,7 @@ from agent_banking.chunking.universal.planning.schema import VALID_CHUNK_TYPES, 
 from agent_banking.config.settings import settings
 from agent_banking.core.numeric_tokens import extract_canonical_numeric_tokens
 from agent_banking.core.policy_dates import extract_policy_dates
-from agent_banking.core.search_text import search_key
+from agent_banking.core.search_text import extract_chunk_pages, search_key, source_stem
 
 _VDB_CFG = settings.section("vector_db")
 
@@ -1148,11 +1148,7 @@ class QdrantBankingStore:
             inherited_note = self._bm25_table_notes.get(chunk_idx_key, "")
             if inherited_note and inherited_note.casefold() not in str(content_text).casefold():
                 content_text = str(content_text) + "\n" + inherited_note
-            source_name = str(chunk.get("source") or "").replace("\\", "/").rsplit("/", 1)[-1]
-            if "." in source_name:
-                source_stem = source_name.rsplit(".", 1)[0]
-            else:
-                source_stem = source_name
+            src_stem = source_stem(str(chunk.get("source") or ""))
             doc_name = str(chunk.get("document_name") or "").strip()
             meta = chunk.get("business_metadata")
             if not isinstance(meta, dict):
@@ -1160,34 +1156,15 @@ class QdrantBankingStore:
             if not doc_name:
                 doc_name = str(meta.get("document_name") or "").strip()
             sheet_label = ""
-            page_nums = []
             cit = meta.get("citation")
             if isinstance(cit, dict):
-                sh_val = str(cit.get("sheet_name") or "").strip()
-                if sh_val:
-                    sheet_label = sh_val
-                raw_cit_pages = cit.get("page_numbers")
-                if isinstance(raw_cit_pages, list):
-                    for p_val in raw_cit_pages:
-                        if type(p_val) is int and p_val > 0 and p_val not in page_nums:
-                            page_nums.append(p_val)
-            prov = meta.get("provenance")
-            if not page_nums and isinstance(prov, dict):
-                locs = prov.get("locations")
-                if isinstance(locs, list):
-                    for loc in locs:
-                        if isinstance(loc, dict):
-                            p_val = loc.get("page_number")
-                            if type(p_val) is not int and type(loc.get("page_index")) is int and loc["page_index"] >= 0:
-                                p_val = loc["page_index"] + 1
-                            if type(p_val) is int and p_val > 0 and p_val not in page_nums:
-                                page_nums.append(p_val)
+                sheet_label = str(cit.get("sheet_name") or "").strip()
+            page_nums = extract_chunk_pages(meta)
             page_label = ""
             if page_nums:
-                page_nums.sort()
                 page_label = "Trang " + " ".join(str(p) for p in page_nums)
             meta_labels = []
-            for label in (doc_name, source_stem, sheet_label, page_label):
+            for label in (doc_name, src_stem, sheet_label, page_label):
                 if label and label.casefold() not in breadcrumb_text.casefold():
                     if label not in meta_labels:
                         meta_labels.append(label)

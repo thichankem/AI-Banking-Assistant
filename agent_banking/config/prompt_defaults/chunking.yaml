@@ -200,6 +200,11 @@ chunking:
       gi cua A-Bank va tra loi duoc kieu cau hoi nao. Bo qua hoan toan chu giao dien gia lap (09:41, 5G 100%, Xin chao Nguyen
       Van An, so the/tai khoan mau 1029 3847 5689). Tra ve DUNG JSON object dang: {"contexts": {"chunk_id_1": "...", "chunk_id_2":
       "..."}}.'
+    contextual_user_template: |
+      Tai lieu: {source}
+      Tom tat cac muc chinh trong tai lieu: {doc_outline}
+      Danh sach chunks can bo sung ngu canh:
+      {payload_json}
   review:
     headings_question:
       type: choice

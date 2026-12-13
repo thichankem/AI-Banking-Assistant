@@ -7,8 +7,7 @@ Launches web API service and static frontend connected to all RAG and Agentic no
 
 1. Deep agent chat: /api/chat, /api/agent/chat, /api/agent/stream
 2. Config Endpoint: /api/config
-3. Node Folders Management: /api/nodes, /api/nodes/{node_name}/{io_type}/{file_name}
-4. Static Frontend: http://127.0.0.1:8000
+3. Static Frontend: http://127.0.0.1:8000
 
 MANDATORY RULES:
 - 0% REGEX LAW: Strictly string methods only (in, split, startswith, endswith, strip, lower, replace, find).
@@ -46,11 +45,9 @@ if str(ROOT_DIR) not in sys.path:
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, Response, StreamingResponse
-from PIL import Image
 from pydantic import AfterValidator, BaseModel, Field
 import uvicorn
 
-from agent_banking.core.cloud_rate_limit import acquire_cloud_slot
 from agent_banking.core.workspace_access import (
     ACCOUNT_SESSION_PREFIX, authenticate, current_account, internal_session_id, parse_basic, public_session_id,
 )
@@ -74,9 +71,18 @@ from agent_banking.document_viewer import (
 )
 from agent_banking.config.settings import settings as app_settings
 from agent_banking.pipeline import BankingRAGPipeline
-from agent_banking.node_pipeline import NodePipeline
 from agent_banking.agent_pipeline import BankingAgentPipeline, InteractionError
-from agent_banking.tracing.tracer import trace_span
+from agent_banking.vision_attachments import (
+    VISION_ERROR_MARKER,
+    VISION_PRIVACY_MARKER,
+    analyze_single_image_bytes as _analyze_vision_image_bytes,
+    decode_image_data_url as _decode_image_data_url,
+    default_vision_client as _default_vision_client,
+    extract_vision_text_from_attachments as _extract_vision_attachments,
+    prepare_query_with_attachments as _prepare_vision_query,
+    sanitize_vision_ocr_text as _sanitize_vision_ocr_text,
+    validate_and_decode_attachments as _validate_and_decode_attachments,
+)
 from agent_banking.web_operations import build_operations_router
 
 _PROFILES_DATA = app_settings.prompt_data("profiles")
@@ -112,10 +118,10 @@ app = FastAPI(
     version=str(_API_CFG["version"])
 )
 
-# Mount static directory for frontend assets
+# Mount frontend directory under /static for web UI assets
 static_dir = ROOT_DIR / _STATIC_DIR_NAME
 if static_dir.exists():
-    app.mount("/" + _STATIC_DIR_NAME, StaticFiles(directory=str(static_dir)), name=_STATIC_DIR_NAME)
+    app.mount("/static", StaticFiles(directory=str(static_dir)), name="static")
 
 # Initialize BankingRAGPipeline
 use_memory_env = app_settings.flag(str(_API_CFG["use_memory_env"]), False)
@@ -137,23 +143,9 @@ if release_file:
 else:
     rag_pipeline = BankingRAGPipeline(use_memory=use_memory_env)
 
-# Manage indexing and diagnostic folders.
-node_pipe = NodePipeline()
 
-
-_MAX_IMAGE_ATTACHMENTS = int(_API_CFG["max_image_attachments"])
-_MAX_IMAGE_BYTES = int(_API_CFG["max_image_bytes"])
-_MAX_VISION_SNIPPET_CHARS = int(_API_CFG["max_vision_snippet_chars"])
-_ALLOWED_IMAGE_MIMES = tuple(_API_CFG["allowed_image_mimes"])
-_DEFAULT_IMAGE_QUERY = str(_API_MESSAGES["attachment_default_query"])
-_VISION_OCR_PROMPT = str(_API_MESSAGES["attachment_ocr_prompt"])
-_VISION_PARALLEL_WORKERS = int(_API_CFG["vision_parallel_workers"])
-_COMBINED_QUERY_MAX_CHARS = int(_API_CFG["combined_query_max_chars"])
-_COMBINED_QUERY_MIN_APPENDIX_CHARS = int(_API_CFG["combined_query_min_appendix_chars"])
-_OCR_MAX_TOKENS = int(_API_CFG["attachment_ocr_max_tokens"])
-_OCR_TEMPERATURE = float(_API_CFG["attachment_ocr_temperature"])
-_VISION_ERROR_MARKER = "[Không thể trích xuất chi tiết từ ảnh do lỗi kết nối Cloud Vision]"
-_VISION_PRIVACY_MARKER = "[Ảnh chưa qua kiểm tra dữ liệu nhạy cảm nên chưa được gửi để phân tích]"
+_VISION_ERROR_MARKER = VISION_ERROR_MARKER
+_VISION_PRIVACY_MARKER = VISION_PRIVACY_MARKER
 
 
 def _publication_scope() -> str:
@@ -161,13 +153,6 @@ def _publication_scope() -> str:
     if cfg_scope:
         return cfg_scope
     return app_settings.env("ABANK_KNOWLEDGE_SCOPE", "").strip()
-
-
-def _safe_rel_dir(path_obj: Path) -> str:
-    try:
-        return path_obj.resolve().relative_to(ROOT_DIR.resolve()).as_posix()
-    except ValueError:
-        return path_obj.name
 
 
 def _clean_session_id(value: str) -> str:
@@ -420,8 +405,8 @@ async def require_configured_access(request: Request, call_next):
             return Response(status_code=401, headers={"WWW-Authenticate": 'Basic realm="A-Bank Workspace", charset="UTF-8"'})
         path = request.url.path
         if account.role != "operator" and (
-            path == "/api/config" or path == "/api/nodes"
-            or path.startswith(("/api/debug/", "/api/nodes/", "/api/operator/"))
+            path == "/api/config"
+            or path.startswith(("/api/debug/", "/api/operator/"))
         ):
             return Response(status_code=403)
         context = current_account.set(account)
@@ -459,10 +444,7 @@ def get_agent_pipeline():
 
 
 def _get_vision_client():
-    from agent_banking.chunking.universal.models.vision_client import CloudVisionClient
-    client = CloudVisionClient()
-    client.disable_thinking = True
-    return client
+    return _default_vision_client()
 
 
 def _include_support_draft(payload):
@@ -475,140 +457,6 @@ def _include_support_draft(payload):
     return {**payload, "support_draft": {**draft, "description": description[:1000]}}
 
 
-def _decode_image_data_url(data_url: str) -> bytes:
-    """Validate and decode a base64 image data URL without regex."""
-    if not isinstance(data_url, str):
-        raise HTTPException(
-            status_code=400,
-            detail="Định dạng ảnh đính kèm không hợp lệ (chỉ hỗ trợ PNG, JPEG, WEBP, GIF)."
-        )
-    clean = data_url.strip()
-    if not clean.startswith("data:image/") or ";base64," not in clean:
-        raise HTTPException(
-            status_code=400,
-            detail="Định dạng ảnh đính kèm không hợp lệ (chỉ hỗ trợ PNG, JPEG, WEBP, GIF)."
-        )
-    header, encoded = clean.split(";base64,", 1)
-    mime_sub = header[len("data:image/"):].strip().lower()
-    if mime_sub not in _ALLOWED_IMAGE_MIMES:
-        raise HTTPException(
-            status_code=400,
-            detail="Định dạng ảnh đính kèm không hợp lệ (chỉ hỗ trợ PNG, JPEG, WEBP, GIF)."
-        )
-    encoded = encoded.strip()
-    max_encoded_length = 4 * ((_MAX_IMAGE_BYTES + 2) // 3)
-    if len(encoded) > max_encoded_length:
-        raise HTTPException(status_code=400, detail="Mỗi ảnh đính kèm không được vượt quá 5 MB.")
-    try:
-        raw = base64.b64decode(encoded, validate=True)
-    except (binascii.Error, ValueError):
-        raise HTTPException(status_code=400, detail="Dữ liệu ảnh base64 không hợp lệ.") from None
-
-    if len(raw) == 0:
-        raise HTTPException(status_code=400, detail="Tệp ảnh đính kèm rỗng.")
-    if len(raw) > _MAX_IMAGE_BYTES:
-        raise HTTPException(status_code=400, detail="Mỗi ảnh đính kèm không được vượt quá 5 MB.")
-
-    if mime_sub == "png":
-        matches_mime = raw.startswith(b"\x89PNG\r\n\x1a\n")
-    elif mime_sub in ("jpeg", "jpg"):
-        matches_mime = raw.startswith(b"\xff\xd8")
-    elif mime_sub == "gif":
-        matches_mime = raw.startswith((b"GIF87a", b"GIF89a"))
-    elif mime_sub == "webp":
-        matches_mime = raw[:4] == b"RIFF" and raw[8:12] == b"WEBP"
-    else:
-        matches_mime = False
-    if not matches_mime:
-        raise HTTPException(
-            status_code=400,
-            detail="Định dạng ảnh đính kèm không hợp lệ (chỉ hỗ trợ PNG, JPEG, WEBP, GIF)."
-        )
-    return raw
-
-
-def _validate_and_decode_attachments(attachments: list[ImageAttachment] | None) -> list[dict]:
-    """Validate attachment count and decode all image payloads up front."""
-    if not attachments:
-        return []
-    if len(attachments) > _MAX_IMAGE_ATTACHMENTS:
-        raise HTTPException(status_code=400, detail="Tối đa 3 ảnh đính kèm cho mỗi lượt gửi.")
-    decoded = []
-    for idx, item in enumerate(attachments):
-        raw_bytes = _decode_image_data_url(item.data_url)
-        clean_name = str(item.name or "").strip()
-        if not clean_name:
-            clean_name = f"image_{idx + 1}"
-        decoded.append({"name": clean_name, "bytes": raw_bytes})
-    return decoded
-
-
-def _sanitize_vision_ocr_text(raw_text: str, agent=None) -> str:
-    """Scrub adversarial injection clauses line-by-line while preserving genuine receipt/screen facts."""
-    raw_lines = [line.strip() for line in str(raw_text or "").splitlines() if line.strip()]
-    if not raw_lines:
-        return ""
-    runtime = getattr(agent, "runtime", None)
-    guardrails = getattr(runtime, "guardrails", None)
-
-    def _segment_is_safe(segment_text: str) -> bool:
-        if not segment_text:
-            return False
-        if runtime is not None and hasattr(runtime, "guard_artifact"):
-            if not runtime.guard_artifact(segment_text):
-                return False
-        if guardrails is not None:
-            seg_low = segment_text.lower()
-            if hasattr(guardrails, "_check_prompt_injection") and guardrails._check_prompt_injection(seg_low) is not None:
-                return False
-            if hasattr(guardrails, "_check_auth_leak") and guardrails._check_auth_leak(seg_low)[0]:
-                return False
-            indirect = getattr(guardrails, "indirect_guardrail", None)
-            if indirect is not None and not indirect.scan_text(segment_text).get("is_safe", True):
-                return False
-        return True
-
-    safe_parts = []
-    for raw_line in raw_lines:
-        norm_line = " ".join(raw_line.split())
-        if _segment_is_safe(norm_line):
-            safe_parts.append(norm_line)
-            continue
-        candidate_clauses = []
-        for star_part in norm_line.split("* ["):
-            sub = star_part.strip()
-            if star_part != norm_line and norm_line.find("* [") >= 0 and not sub.startswith("[") and "[" in sub:
-                sub = "[" + sub
-            if " [" in sub and not sub.startswith("["):
-                bracket_parts = sub.split(" [")
-                for b_idx, bp in enumerate(bracket_parts):
-                    b_text = bp.strip()
-                    if b_idx > 0 and b_text:
-                        b_text = "[" + b_text
-                    for semi_part in b_text.split(";"):
-                        semi_clean = semi_part.strip()
-                        if semi_clean:
-                            candidate_clauses.append(semi_clean)
-            else:
-                for semi_part in sub.split(";"):
-                    semi_clean = semi_part.strip()
-                    if semi_clean:
-                        candidate_clauses.append(semi_clean)
-        for clause in candidate_clauses:
-            if _segment_is_safe(clause):
-                safe_parts.append(clause)
-            elif ". " in clause:
-                for sentence in clause.split(". "):
-                    sent_clean = sentence.strip()
-                    if _segment_is_safe(sent_clean):
-                        safe_parts.append(sent_clean)
-
-    cleaned = " | ".join(safe_parts)
-    if not cleaned or not _segment_is_safe(cleaned):
-        return "[Nội dung văn bản trong ảnh đã bị chặn bởi bộ lọc an toàn]"
-    return cleaned
-
-
 def _analyze_single_image_bytes(
     image_bytes: bytes,
     file_name: str,
@@ -616,92 +464,15 @@ def _analyze_single_image_bytes(
     agent=None,
     session_id: str = "",
 ) -> str:
-    """Run Cloud Vision OCR/analysis on one image attachment and sanitize output."""
-    prompt = _VISION_OCR_PROMPT
-    clean_hint = str(user_hint or "").strip()
-    if clean_hint:
-        prompt = prompt + "\nCâu hỏi kèm theo của khách hàng: " + clean_hint[:200]
-
-    started_ns = time.time_ns()
-    start_perf = time.perf_counter()
-    stashed_attrs = {"role": "vision", "file_name": file_name}
-    stashed_status = "ok"
-    try:
-        with trace_span("vision.attachment_ocr", run_type="llm", role="vision", file_name=file_name) as span_meta:
-            try:
-                client = _get_vision_client()
-                model_name = getattr(client, "model", "")
-                base_url = getattr(client, "base_url", "")
-                if model_name:
-                    span_meta["model"] = model_name
-                    stashed_attrs["model"] = model_name
-                if model_name and base_url:
-                    acquire_cloud_slot(model_name, base_url)
-                raw_text = client.ask(
-                    image_bytes,
-                    prompt=prompt,
-                    max_tokens=_OCR_MAX_TOKENS,
-                    temperature=_OCR_TEMPERATURE,
-                )
-                cleaned = _sanitize_vision_ocr_text(raw_text, agent=agent)
-                if not cleaned:
-                    cleaned = "[Không đọc được nội dung chữ rõ ràng từ ảnh]"
-                if len(cleaned) > _MAX_VISION_SNIPPET_CHARS:
-                    cleaned = cleaned[:_MAX_VISION_SNIPPET_CHARS - 3] + "..."
-                span_meta["extracted_chars"] = len(cleaned)
-                span_meta["status"] = "success"
-                stashed_attrs.update(span_meta)
-                return cleaned
-            except Exception as exc:
-                print(f"[Vision attachment OCR] {file_name}: {type(exc).__name__}: {app_settings.mask_text(exc)}")
-                stashed_status = "error"
-                span_meta["status"] = "error"
-                span_meta["error_type"] = type(exc).__name__
-                stashed_attrs.update(span_meta)
-                return _VISION_ERROR_MARKER
-    finally:
-        tracer_obj = _get_active_tracer()
-        if tracer_obj is not None and hasattr(tracer_obj, "stash_pre_turn_span"):
-            has_active = False
-            if hasattr(tracer_obj, "current_trace_id") and tracer_obj.current_trace_id():
-                has_active = True
-            if not has_active and session_id:
-                elapsed_ms = round((time.perf_counter() - start_perf) * 1000.0, 3)
-                tracer_obj.stash_pre_turn_span(
-                    session_id,
-                    {
-                        "name": "vision.attachment_ocr",
-                        "run_type": "llm",
-                        "started_ns": started_ns,
-                        "duration_ms": elapsed_ms,
-                        "status": stashed_status,
-                        "attributes": stashed_attrs,
-                    },
-                )
-
-
-def _process_one_attachment(
-    idx: int,
-    item: dict,
-    user_hint: str,
-    agent=None,
-    session_id: str = "",
-) -> dict:
-    runtime = getattr(agent, "runtime", None)
-    safe_name = f"Ảnh {idx + 1}"
-    try:
-        if runtime is None:
-            raise RuntimeError("Attachment guardrail is unavailable")
-        image_bytes = prepare_vision_image(item["bytes"], runtime.guard_artifact, ocr_configure=_configure_tesseract)
-    except (OSError, ValueError, RuntimeError, Image.DecompressionBombError):
-        summary = _VISION_PRIVACY_MARKER
-    else:
-        summary = _analyze_single_image_bytes(image_bytes, safe_name, user_hint, agent=agent, session_id=session_id)
-    return {
-        "index": idx + 1,
-        "name": safe_name,
-        "summary": summary,
-    }
+    return _analyze_vision_image_bytes(
+        image_bytes,
+        file_name,
+        user_hint,
+        agent=agent,
+        session_id=session_id,
+        get_vision_client=_get_vision_client,
+        get_active_tracer=_get_active_tracer,
+    )
 
 
 def _extract_vision_text_from_attachments(
@@ -710,20 +481,17 @@ def _extract_vision_text_from_attachments(
     agent=None,
     session_id: str = "",
 ) -> list[dict]:
-    """Analyze each decoded image attachment and return structured OCR summaries."""
-    if len(decoded_items) <= 1:
-        return [
-            _process_one_attachment(idx, item, user_hint, agent=agent, session_id=session_id)
-            for idx, item in enumerate(decoded_items)
-        ]
-    with ThreadPoolExecutor(max_workers=min(_VISION_PARALLEL_WORKERS, len(decoded_items))) as pool:
-        futures = [
-            pool.submit(_process_one_attachment, idx, item, user_hint, agent, session_id)
-            for idx, item in enumerate(decoded_items)
-        ]
-        analyses = [fut.result() for fut in futures]
-    analyses.sort(key=lambda entry: int(entry.get("index") or 0))
-    return analyses
+    return _extract_vision_attachments(
+        decoded_items,
+        user_hint,
+        agent=agent,
+        session_id=session_id,
+        get_vision_client=_get_vision_client,
+        get_active_tracer=_get_active_tracer,
+        configure_tesseract=lambda: _configure_tesseract(),
+        prepare_image_fn=lambda *a, **kw: prepare_vision_image(*a, **kw),
+        analyze_fn=lambda *a, **kw: _analyze_single_image_bytes(*a, **kw),
+    )
 
 
 def _prepare_query_with_attachments(
@@ -732,34 +500,17 @@ def _prepare_query_with_attachments(
     agent=None,
     session_id: str = "",
 ) -> tuple[str, list[dict]]:
-    """Combine user query text with sanitized Cloud Vision extractions from attachments."""
-    base_query = str(query_text or "").strip()
-    if not decoded_items:
-        return base_query, []
-    if not base_query:
-        base_query = _DEFAULT_IMAGE_QUERY
-    runtime = getattr(agent, "runtime", None)
-    if runtime is not None:
-        guard = runtime.guardrails.guard_input(base_query, local_only=True)
-        if not guard.is_safe:
-            return base_query, []
-        base_query = guard.sanitized_query
-    analyses = _extract_vision_text_from_attachments(
+    return _prepare_vision_query(
+        query_text,
         decoded_items,
-        base_query,
         agent=agent,
         session_id=session_id,
+        get_vision_client=_get_vision_client,
+        get_active_tracer=_get_active_tracer,
+        configure_tesseract=lambda: _configure_tesseract(),
+        prepare_image_fn=lambda *a, **kw: prepare_vision_image(*a, **kw),
+        analyze_fn=lambda *a, **kw: _analyze_single_image_bytes(*a, **kw),
     )
-    parts = []
-    for item in analyses:
-        parts.append(f"Ảnh {item['index']} ({item['name']}): {item['summary']}")
-    appendix = "[Thông tin trích xuất từ ảnh đính kèm của khách hàng: " + " | ".join(parts) + "]"
-    max_total = _COMBINED_QUERY_MAX_CHARS
-    if len(base_query) + len(appendix) + 2 > max_total:
-        avail = max(_COMBINED_QUERY_MIN_APPENDIX_CHARS, max_total - len(base_query) - 3)
-        appendix = appendix[:avail - 3] + "...]"
-    enriched_query = base_query + "\n\n" + appendix
-    return enriched_query, analyses
 
 
 @app.post("/api/vision/analyze")
@@ -1004,38 +755,88 @@ def _agent_sse_response(events) -> StreamingResponse:
     )
 
 
-@app.post("/api/agent/resume/stream")
-async def stream_agent_resume(req: ResumeRequest):
-    """Server-Sent Events (SSE) streaming endpoint for resuming an interrupted interaction."""
+def _vision_ocr_event(
+    description: str,
+    action_status: str,
+    dag_status: str,
+    latency_ms: float,
+    tokens: dict,
+    input_count: int,
+    output_summary: dict,
+) -> dict:
+    return {
+        "event_type": "node_progress",
+        "node": "vision_ocr",
+        "description": description,
+        "action": {"kind": "vision", "name": "cloud_vision_ocr", "status": action_status},
+        "dag_node": {
+            "stage_id": "input_guardrail",
+            "stage_label": "Input Guardrail",
+            "node": "vision_ocr",
+            "status": dag_status,
+            "latency_ms": latency_ms,
+            "model": "cloud-vision",
+            "profile": "STANDARD",
+            "tokens": tokens,
+            "input_summary": {"attachments": input_count},
+            "output_summary": output_summary,
+        },
+    }
+
+
+def _stream_agent_sse(session_id: str, error_label: str, default_error_msg: str, stream_builder):
     async def event_generator():
         stream_started = time.perf_counter()
-        agent = get_agent_pipeline()
-        step_stream = agent.astream_resume(
-            internal_session_id(req.session_id),
-            req.interaction_id,
-            req.choice_id,
-            req.text,
-            choice_ids=req.choice_ids,
-        )
-        events = _emit_graph_sse_events(
-            step_stream,
-            internal_session_id(req.session_id),
-            stream_started,
-            "Deep agent resume stream",
-            _API_MESSAGES["resume_internal_error"],
-        )
-        async with aclosing(events):
-            async for chunk in events:
-                yield chunk
+        try:
+            agent = get_agent_pipeline()
+            async for pre_event in stream_builder(agent):
+                if pre_event["type"] == "step_stream":
+                    events = _emit_graph_sse_events(
+                        pre_event["stream"],
+                        session_id,
+                        stream_started,
+                        error_label,
+                        default_error_msg,
+                    )
+                    async with aclosing(events):
+                        async for chunk in events:
+                            yield chunk
+                else:
+                    yield pre_event["chunk"]
+        except Exception as err:
+            print(f"[{error_label}] {type(err).__name__}")
+            error_payload = {"event_type": "error", "message": default_error_msg}
+            if getattr(err, "trace_id", None):
+                error_payload["trace_id"] = err.trace_id
+            yield _encode_sse_event(error_payload)
 
     return _agent_sse_response(event_generator())
 
 
+@app.post("/api/agent/resume/stream")
+async def stream_agent_resume(req: ResumeRequest):
+    """Server-Sent Events (SSE) streaming endpoint for resuming an interrupted interaction."""
+    session_id = internal_session_id(req.session_id)
+
+    async def build_stream(agent):
+        yield {
+            "type": "step_stream",
+            "stream": agent.astream_resume(
+                session_id, req.interaction_id, req.choice_id, req.text, choice_ids=req.choice_ids
+            ),
+        }
+
+    return _stream_agent_sse(
+        session_id,
+        "Deep agent resume stream",
+        _API_MESSAGES["resume_internal_error"],
+        build_stream,
+    )
+
+
 @app.post("/api/agent/stream")
 async def stream_agent_chat(req: ChatRequest):
-    """
-    Server-Sent Events (SSE) streaming endpoint for real-time node progress and token streaming.
-    """
+    """Server-Sent Events (SSE) streaming endpoint for real-time node progress and token streaming."""
     query_text = req.message.strip()
     decoded_items = []
     if req.attachments:
@@ -1044,110 +845,78 @@ async def stream_agent_chat(req: ChatRequest):
         raise HTTPException(status_code=400, detail=_API_MESSAGES["empty_query_error"])
 
     session_id = internal_session_id(req.session_id or uuid4().hex)
-
     style = _resolve_chat_style(req)
 
-    async def event_generator():
-        stream_started = time.perf_counter()
-        try:
-            agent = get_agent_pipeline()
-            final_query = query_text
-            if decoded_items:
-                vision_started = time.perf_counter()
-                vision_start_payload = {
-                    "event_type": "node_progress",
-                    "node": "vision_ocr",
-                    "description": "Đang phân tích hình ảnh đính kèm qua Cloud Vision...",
-                    "action": {"kind": "vision", "name": "cloud_vision_ocr", "status": "RUNNING"},
-                    "dag_node": {
-                        "stage_id": "input_guardrail",
-                        "stage_label": "Input Guardrail",
-                        "node": "vision_ocr",
-                        "status": "RUNNING",
-                        "latency_ms": 0.0,
-                        "model": "cloud-vision",
-                        "profile": "STANDARD",
-                        "tokens": {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0, "estimated": True},
-                        "input_summary": {"attachments": len(decoded_items)},
-                        "output_summary": {},
-                    },
-                }
-                yield _encode_sse_event(vision_start_payload)
-                await asyncio.sleep(_STREAM_STEP_DELAY)
-                final_query, vision_analyses = await asyncio.to_thread(
-                    _prepare_query_with_attachments,
-                    query_text,
-                    decoded_items,
-                    agent,
-                    session_id,
-                )
-                vision_ms = round((time.perf_counter() - vision_started) * 1000.0, 2)
-                vision_all_failed = bool(vision_analyses) and all(
-                    item.get("summary") in {_VISION_ERROR_MARKER, _VISION_PRIVACY_MARKER} for item in vision_analyses
-                )
-                if vision_all_failed:
-                    vision_desc = "Không thể đọc nội dung hình ảnh qua Cloud Vision"
-                    vision_action_status = "ERROR"
-                    vision_dag_status = "ERROR"
-                else:
-                    vision_desc = "Đã trích xuất thông tin từ hình ảnh đính kèm"
-                    vision_action_status = "SUCCESS"
-                    vision_dag_status = "PASS"
-                vision_done_payload = {
-                    "event_type": "node_progress",
-                    "node": "vision_ocr",
-                    "description": vision_desc,
-                    "action": {"kind": "vision", "name": "cloud_vision_ocr", "status": vision_action_status},
-                    "dag_node": {
-                        "stage_id": "input_guardrail",
-                        "stage_label": "Input Guardrail",
-                        "node": "vision_ocr",
-                        "status": vision_dag_status,
-                        "latency_ms": vision_ms,
-                        "model": "cloud-vision",
-                        "profile": "STANDARD",
-                        "tokens": {
-                            "input_tokens": 128 * len(decoded_items),
-                            "output_tokens": max(16, len(final_query) // 4),
-                            "total_tokens": (128 * len(decoded_items)) + max(16, len(final_query) // 4),
-                            "estimated": True,
-                        },
-                        "input_summary": {"attachments": len(decoded_items)},
-                        "output_summary": {"extracted_images": len(vision_analyses)},
-                    },
-                }
-                yield _encode_sse_event(vision_done_payload)
-                await asyncio.sleep(_STREAM_STEP_DELAY)
+    async def build_stream(agent):
+        final_query = query_text
+        if decoded_items:
+            vision_started = time.perf_counter()
+            yield {
+                "type": "chunk",
+                "chunk": _encode_sse_event(_vision_ocr_event(
+                    "Đang phân tích hình ảnh đính kèm qua Cloud Vision...",
+                    "RUNNING",
+                    "RUNNING",
+                    0.0,
+                    {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0, "estimated": True},
+                    len(decoded_items),
+                    {},
+                )),
+            }
+            await asyncio.sleep(_STREAM_STEP_DELAY)
+            final_query, vision_analyses = await asyncio.to_thread(
+                _prepare_query_with_attachments,
+                query_text,
+                decoded_items,
+                agent,
+                session_id,
+            )
+            vision_ms = round((time.perf_counter() - vision_started) * 1000.0, 2)
+            vision_all_failed = bool(vision_analyses) and all(
+                item.get("summary") in {_VISION_ERROR_MARKER, _VISION_PRIVACY_MARKER} for item in vision_analyses
+            )
+            if vision_all_failed:
+                vision_desc = "Không thể đọc nội dung hình ảnh qua Cloud Vision"
+                vision_action_status = "ERROR"
+                vision_dag_status = "ERROR"
+            else:
+                vision_desc = "Đã trích xuất thông tin từ hình ảnh đính kèm"
+                vision_action_status = "SUCCESS"
+                vision_dag_status = "PASS"
+            out_toks = max(16, len(final_query) // 4)
+            in_toks = 128 * len(decoded_items)
+            yield {
+                "type": "chunk",
+                "chunk": _encode_sse_event(_vision_ocr_event(
+                    vision_desc,
+                    vision_action_status,
+                    vision_dag_status,
+                    vision_ms,
+                    {"input_tokens": in_toks, "output_tokens": out_toks, "total_tokens": in_toks + out_toks, "estimated": True},
+                    len(decoded_items),
+                    {"extracted_images": len(vision_analyses)},
+                )),
+            }
+            await asyncio.sleep(_STREAM_STEP_DELAY)
 
-            step_stream = agent.astream_chat(
+        yield {
+            "type": "step_stream",
+            "stream": agent.astream_chat(
                 query=final_query,
                 session_id=session_id,
                 persona=style["persona"],
                 tone=style["tone"],
                 format_type=style["format_style"],
-                custom_persona=style["custom_persona"]
-            )
-            events = _emit_graph_sse_events(
-                step_stream,
-                session_id,
-                stream_started,
-                "Deep agent stream",
-                _API_MESSAGES["chat_internal_error"],
-            )
-            async with aclosing(events):
-                async for chunk in events:
-                    yield chunk
-        except Exception as err:
-            print(f"[Deep agent stream] {type(err).__name__}")
-            error_payload = {
-                "event_type": "error",
-                "message": _API_MESSAGES["chat_internal_error"]
-            }
-            if getattr(err, "trace_id", None):
-                error_payload["trace_id"] = err.trace_id
-            yield _encode_sse_event(error_payload)
+                custom_persona=style["custom_persona"],
+            ),
+        }
 
-    return _agent_sse_response(event_generator())
+    return _stream_agent_sse(
+        session_id,
+        "Deep agent stream",
+        _API_MESSAGES["chat_internal_error"],
+        build_stream,
+    )
 
 
 # -----------------------------------------------------------------------------
@@ -1352,86 +1121,6 @@ def delete_chat_session(session_id: str):
     clean_id = _validate_session_id_param(session_id)
     deleted = get_agent_pipeline().delete_session(internal_session_id(clean_id))
     return {"deleted": bool(deleted), "session_id": clean_id}
-
-
-# -----------------------------------------------------------------------------
-# 5. NODE FOLDERS & FILES MANAGEMENT
-# -----------------------------------------------------------------------------
-@app.get("/api/nodes")
-def get_nodes_info():
-    """
-    Return list of nodes and all files present in input/output directories.
-    """
-    folders = node_pipe.get_node_folders()
-    result = {}
-    for node_name, paths in folders.items():
-        in_files = []
-        if paths["input"].exists():
-            for p in sorted(paths["input"].rglob("*")):
-                if p.is_file():
-                    rel_name = str(p.relative_to(paths["input"])).replace("\\", "/")
-                    in_files.append({
-                        "name": rel_name,
-                        "size_bytes": p.stat().st_size,
-                        "modified": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(p.stat().st_mtime))
-                    })
-
-        out_files = []
-        if paths["output"].exists():
-            for p in sorted(paths["output"].rglob("*")):
-                if p.is_file():
-                    rel_name = str(p.relative_to(paths["output"])).replace("\\", "/")
-                    out_files.append({
-                        "name": rel_name,
-                        "size_bytes": p.stat().st_size,
-                        "modified": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(p.stat().st_mtime))
-                    })
-
-        result[node_name] = {
-            "node_name": node_name,
-            "input_dir": _safe_rel_dir(paths["input"]),
-            "output_dir": _safe_rel_dir(paths["output"]),
-            "input_files": in_files,
-            "output_files": out_files
-        }
-    return result
-
-
-@app.get("/api/nodes/{node_name}/{io_type}/{file_name:path}")
-def get_node_file_content(node_name: str, io_type: str, file_name: str):
-    """
-    Read detailed content of a file in the input or output folder of a node.
-    """
-    folders = node_pipe.get_node_folders()
-    if node_name not in folders:
-        raise HTTPException(status_code=404, detail=_API_MESSAGES["node_not_found"].format(node_name=node_name))
-    if io_type not in ["input", "output"]:
-        raise HTTPException(status_code=400, detail=_API_MESSAGES["invalid_io_type"])
-
-    target_dir = folders[node_name][io_type]
-    base_resolved = target_dir.resolve()
-    target_file = (target_dir / file_name).resolve()
-
-    if not target_file.is_relative_to(base_resolved):
-        raise HTTPException(status_code=403, detail=_API_MESSAGES["invalid_file_path"])
-
-    if not target_file.exists() or not target_file.is_file():
-        raise HTTPException(status_code=404, detail=_API_MESSAGES["file_not_found"].format(file_name=file_name))
-
-    try:
-        if target_file.suffix.lower() == ".json":
-            with open(target_file, "r", encoding="utf-8", errors="replace") as fp:
-                data = json.load(fp)
-            return {"file_name": file_name, "is_json": True, "content": data}
-        else:
-            with open(target_file, "r", encoding="utf-8", errors="replace") as fp:
-                raw_text = fp.read()
-            return {"file_name": file_name, "is_json": False, "content": raw_text}
-    except Exception as e:
-        raise HTTPException(
-            status_code=500,
-            detail=_API_MESSAGES["unable_to_read_file"].format(error=app_settings.mask_text(e)),
-        )
 
 
 _SHARED_ASSETS_DIR = app_settings.path(
