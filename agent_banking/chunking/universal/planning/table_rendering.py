@@ -6,6 +6,7 @@ from ..text.boundaries import protected_markup_spans
 
 
 def markdown_row(row):
+    """Render a table row as Markdown, escaping pipes and backslashes outside math spans."""
     rendered = []
     for value in row:
         value = str(value)
@@ -26,6 +27,7 @@ def markdown_row(row):
 
 
 def table_markdown(headers, rows):
+    """Render headers, separator line, and data rows as a Markdown table."""
     return "\n".join([markdown_row(headers), markdown_row(["---"] * len(headers))]
                      + [markdown_row(row) for row in rows])
 
@@ -71,10 +73,12 @@ def table_fragment_data(block, rows, row_start):
 
 
 def escape_html(text):
+    """Escape &, <, and > characters for safe HTML output."""
     return str(text).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
 def _render_cell_text(value):
+    """Escape cell text while preserving sup, sub, and OMML code tags and converting newlines to <br>."""
     escaped = []
     cursor = 0
     while cursor < len(value):

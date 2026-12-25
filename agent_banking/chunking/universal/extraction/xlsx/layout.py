@@ -12,6 +12,7 @@ from .package import CellRange, a1, column_name, currency_unit
 
 @dataclass(frozen=True)
 class Region:
+    """Immutable description of an explicit, inferred, or sparse worksheet region."""
     bounds: CellRange
     name: str = ""
     kind: str = "inferred"
@@ -29,15 +30,18 @@ _HEADER_WORDS = _QUESTIONS | _ANSWERS | {
 
 
 def bounds_of(coords):
+    """Return the minimal CellRange enclosing a non-empty iterable of coordinates."""
     rows, columns = zip(*coords)
     return CellRange(min(rows), min(columns), max(rows), max(columns))
 
 
 def visible(cell):
+    """Return whether a cell exists, is not skipped, and has non-whitespace text."""
     return cell is not None and cell.kind != "skipped" and bool(cell.text.strip())
 
 
 def vertical_faq(cells, explicit):
+    """Yield adjacent single-cell question and answer coordinate pairs outside explicit regions."""
     by_row = defaultdict(list)
     for point, cell in cells.items():
         if visible(cell):
@@ -65,6 +69,7 @@ def vertical_faq(cells, explicit):
 
 
 def _bands(points):
+    """Merge contiguous or adjacent numeric intervals into disjoint (start, end) bands."""
     end = None
     for start, stop in sorted(points):
         if end is None or start > end + 1:
@@ -78,6 +83,7 @@ def _bands(points):
 
 
 def _gap_regions(coords, merges):
+    """Recursively split coordinates along empty row or column bands while respecting merges."""
     pending = [coords]
     while pending:
         current = pending.pop()
@@ -105,10 +111,12 @@ def _gap_regions(coords, merges):
 
 
 def _row_key(cells, coords):
+    """Build a normalized (column, search_key) signature tuple for a row's coordinates."""
     return tuple((column, search_key(cells[row, column].text)) for row, column in coords)
 
 
 def _split_repeated_headers(region, coords, cells, merges, bold, classify_splits):
+    """Split vertically stacked tables at repeated or LLM-confirmed styled header rows."""
     by_row = defaultdict(list)
     for point in sorted(coords):
         by_row[point[0]].append(point)
@@ -160,6 +168,7 @@ def _split_repeated_headers(region, coords, cells, merges, bold, classify_splits
 
 
 def find_regions(cells, merges, explicit, bold, classify_splits):
+    """Yield explicit table/pivot regions followed by gap-split inferred regions."""
     available = {point for point, cell in cells.items() if visible(cell)}
     claimed = []
     for region in explicit:
@@ -176,6 +185,7 @@ def find_regions(cells, merges, explicit, bold, classify_splits):
 
 
 def sparse_regions(region, points):
+    """Split excessively sparse regions into per-row subregions to avoid dense blowup."""
     rows = defaultdict(list)
     columns = set()
     for point in points:
@@ -190,6 +200,7 @@ def sparse_regions(region, points):
 
 
 def _merge_sources(anchors, row, columns, occupied):
+    """Map columns in row covered by active merges back to each merge's origin cell."""
     for merge in anchors:
         if merge.top <= row <= merge.bottom:
             for column in columns:
@@ -199,6 +210,7 @@ def _merge_sources(anchors, row, columns, occupied):
 
 
 def _infer_headers(rows, columns, resolved, merges, bold):
+    """Infer the count of leading header rows, or return None when classification is needed."""
     if len(rows) < 2 or len(columns) < 2:
         return 0
     first = [resolved[rows[0]][column][0] for column in columns]
@@ -227,11 +239,13 @@ def _infer_headers(rows, columns, resolved, merges, bold):
 
 
 def _qa_column(headers, terms):
+    """Return the first column whose leaf header matches any normalized term in terms."""
     return next((column for column, text in headers.items()
                  if search_key(text.rsplit(" / ", 1)[-1]) in terms), None)
 
 
 def project_region(sheet, region, points, cells, merges, bold, document_key, classify):
+    """Resolve merged cells, optional banner title, headers, and metadata for a table region."""
     bounds = region.bounds
     owned = set(points)
     relevant_merges = [merge for merge in merges if bounds.overlaps(merge)
@@ -326,6 +340,7 @@ def project_region(sheet, region, points, cells, merges, bold, document_key, cla
 
 
 def row_record(row, columns, resolved, headers):
+    """Serialize one projected row's visible cells, origins, formats, and currency units."""
     values = {}
     for column in columns:
         cell, origin = resolved[row][column]

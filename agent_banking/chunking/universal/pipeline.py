@@ -13,65 +13,22 @@ from .planning.planner import ChunkPlanner
 from .extraction.sources import (
     discover_documents as discover_documents,
     document_source_root,
-    document_source_name as document_source_name,
     resolve_document_source,
 )
 from .fingerprint import chunker_fingerprint
 from .enrichment.enricher import ModelEnricher
 from .enrichment.image_context import RESOLVED_IMAGE_STATUSES
-from .planning.schema import (
-    build_universal_chunk, link_chunk_sequence, infer_business_metadata,
-    generate_chunk_id, REQUIRED_UNIVERSAL_SCHEMA_KEYS, VALID_CHUNK_TYPES,
-)
 
 _CHUNKING = settings.section("chunking")
 _PIPELINE = _CHUNKING["pipeline"]
-_ENRICH_IMAGE_CFG = _CHUNKING["enrichment"]["image_context"]
 
 PIPELINE_VERSION = _PIPELINE["version"]
 MODULE = Path(__file__).resolve().parent.parent
-_DOCUMENT_LOCK = threading.RLock()
-
-
-def _parse_markdown_table_to_2d_list(text):
-    """Compatibility parser; escaped pipes remain within their source cells."""
-    rows = []
-    had_separator = False
-    for line in str(text or "").splitlines():
-        line = line.strip()
-        if not line.startswith("|"):
-            continue
-        cells = []
-        value = []
-        escaped = False
-        for character in line[1:]:
-            if escaped:
-                if character not in ("\\", "|"):
-                    value.append("\\")
-                value.append(character)
-                escaped = False
-            elif character == "\\":
-                escaped = True
-            elif character == "|":
-                cells.append("".join(value).strip())
-                value = []
-            else:
-                value.append(character)
-        if escaped:
-            value.append("\\")
-        if value:
-            cells.append("".join(value).strip())
-        separator = bool(cells) and len(rows) == 1 and not had_separator and all(
-            cell.strip(":") and set(cell.strip(":")) == {"-"} for cell in cells
-        )
-        if separator:
-            had_separator = True
-        elif cells:
-            rows.append(cells)
-    return rows or None
 
 
 class UniversalDocxChunker:
+    """Layout-aware document chunker supporting DOCX, PDF, and XLSX inputs."""
+
     def __init__(self, cache_db_path=None, base_url=None, api_key=None, model=None,
                  dpi=_PIPELINE["dpi"], max_chunk_words=None, cache=None, vision_client=None,
                  target_chunk_tokens=_PIPELINE["target_chunk_tokens"],
@@ -89,6 +46,7 @@ class UniversalDocxChunker:
                  search_language=None, ocr_docx_images=_PIPELINE["ocr_docx_images"], excel_metadata=None,
                  review_incomplete_pdf=False, previous_partial_pdf_pages=0, review_pdf_page_indexes=None,
                  include_hidden_sheets=False):
+        """Initialize extractors, planner, cache, and source snapshot state."""
         if max_chunk_chars is None and max_chunk_size is not None:
             max_chunk_chars = max_chunk_size
         if min_section_size is not None and min_section_chars == 0:
@@ -167,11 +125,13 @@ class UniversalDocxChunker:
         self._doc_lock = threading.RLock()
 
     def fingerprint(self):
+        """Return the configuration and code fingerprint for this chunker instance."""
         return chunker_fingerprint(self, PIPELINE_VERSION)
 
     _resolve_source = staticmethod(resolve_document_source)
 
     def _extract_ir(self, source, name, fmt):
+        """Dispatch document extraction to the PDF, XLSX, or DOCX extractor."""
         if fmt == "pdf":
             return self.pdf_extractor.extract(source, name)
         if fmt == "xlsx":
@@ -179,6 +139,7 @@ class UniversalDocxChunker:
         return self.extractor.extract(source, name)
 
     def chunk_document(self, docx_path=None, docx_bytes=None, source_name=None, expected_format=None):
+        """Extract, enrich, plan, and return chunks for a single document under tracing."""
         with self._doc_lock:
             self.last_artifact = None
             source_root = getattr(self.config, "CHUNKING_INPUT_DIR", MODULE / "input")
@@ -199,19 +160,24 @@ class UniversalDocxChunker:
 
     @property
     def last_artifact(self):
+        """Return the thread-local planning artifact produced by the most recent run."""
         return getattr(self._result, "artifact", None)
 
     @last_artifact.setter
     def last_artifact(self, value):
+        """Store the thread-local planning artifact for the most recent run."""
         self._result.artifact = value
 
     def chunk_pdf(self, pdf_path=None, pdf_bytes=None, source_name=None):
+        """Chunk a PDF document from a path or raw bytes."""
         return self.chunk_document(docx_path=pdf_path, docx_bytes=pdf_bytes, source_name=source_name, expected_format="pdf")
 
     def chunk_xlsx(self, xlsx_path=None, xlsx_bytes=None, source_name=None):
+        """Chunk an XLSX workbook from a path or raw bytes."""
         return self.chunk_document(docx_path=xlsx_path, docx_bytes=xlsx_bytes, source_name=source_name, expected_format="xlsx")
 
     def _process_ir(self, ir):
+        """Classify, enrich, plan, validate readiness, and optionally contextualize an IR."""
         from .enrichment.review import annotate_page_quality
         from .text.language import classify_text_blocks
 
@@ -289,16 +255,20 @@ class UniversalDocxChunker:
         return chunks
 
     def chunk_docx(self, docx_path=None, **kwargs):
+        """Chunk a DOCX document from a path or forwarded keyword arguments."""
         return self.chunk_document(docx_path=docx_path, expected_format="docx", **kwargs)
 
     def chunk_file(self, file_path, **kwargs):
+        """Chunk a supported document file, inferring its format automatically."""
         return self.chunk_document(docx_path=file_path, **kwargs)
 
     @property
     def docx_chunker(self):
+        """Return this chunker instance for backward compatibility."""
         return self
 
     def chunk_directory(self, dir_path, extensions=None, max_files=None, *, source_root=None):
+        """Discover and chunk supported documents inside a directory under source_root."""
         target_dir = Path(dir_path)
         if not target_dir.exists():
             return []
@@ -321,6 +291,7 @@ class UniversalDocxChunker:
         return all_chunks
 
     def chunk_dataset(self, dataset_dir, output_dir=None):
+        """Chunk a dataset directory, returning chunks with timing statistics and optionally writing chunks.json."""
         start_t = time.time()
         dataset_path = Path(dataset_dir)
         all_chunks = self.chunk_directory(dataset_path)
@@ -338,17 +309,19 @@ class UniversalDocxChunker:
         return all_chunks, stats
 
     def close(self):
+        """Close the SQLite cache if this chunker created it."""
         if self._owns_cache:
             self.cache.close()
 
     def __enter__(self):
+        """Return this chunker when entering a context manager."""
         return self
 
     def __exit__(self, exc_type, exc_val, exc_tb):
+        """Close owned resources when exiting a context manager."""
         self.close()
 
 
 # Historical class names remain supported by all current callers.
-UniversalDocumentChunker = UniversalDocxChunker
 LayoutAwareChunker = UniversalDocxChunker
 DLAChunker = UniversalDocxChunker

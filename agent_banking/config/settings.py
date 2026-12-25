@@ -67,11 +67,13 @@ class MaskedSecret(SecretStr):
     """Secret string wrapper that masks values in str(), repr(), and logs."""
 
     def __str__(self) -> str:
+        """Return a masked placeholder when the secret is non-empty, else an empty string."""
         if self.get_secret_value():
             return "***"
         return ""
 
     def __repr__(self) -> str:
+        """Return a constant masked representation."""
         return "***"
 
 
@@ -94,12 +96,14 @@ class AppConfigSchema(BaseModel):
 
 
 def _load_dotenv_once() -> None:
+    """Load the project .env file without overriding existing environment variables."""
     env_file = ROOT_DIR / ".env"
     if env_file.is_file():
         load_dotenv(env_file, override=False)
 
 
 def _load_yaml_dict(path: Path) -> dict:
+    """Load a YAML file and verify its top-level value is a dictionary."""
     if not path.is_file():
         raise FileNotFoundError(f"Missing configuration file: {path.name}")
     loaded = yaml.safe_load(path.read_text(encoding="utf-8-sig"))
@@ -111,6 +115,7 @@ def _load_yaml_dict(path: Path) -> dict:
 
 
 def _deep_merge(base: dict, incoming: dict) -> dict:
+    """Recursively merge incoming dictionary values into base in place."""
     for key, value in incoming.items():
         if key in base and isinstance(base[key], dict) and isinstance(value, dict):
             _deep_merge(base[key], value)
@@ -120,6 +125,7 @@ def _deep_merge(base: dict, incoming: dict) -> dict:
 
 
 def _lookup_dotted(tree: dict, dotted_key: str) -> object:
+    """Resolve a dot-separated key path inside a nested dictionary."""
     if not dotted_key:
         raise KeyError("Configuration key must not be empty")
     cursor: object = tree
@@ -131,6 +137,7 @@ def _lookup_dotted(tree: dict, dotted_key: str) -> object:
 
 
 def _mask_prefixed_tokens(text: str, prefix: str, replacement: str) -> str:
+    """Replace token substrings starting with prefix with a replacement mask."""
     if prefix not in text:
         return text
     out = []
@@ -157,6 +164,7 @@ def _mask_prefixed_tokens(text: str, prefix: str, replacement: str) -> str:
 
 
 def _mask_header_tokens(text: str, header_prefix: str) -> str:
+    """Redact credential values following a given authorization header prefix."""
     low = text.lower()
     needle = header_prefix.lower()
     if needle not in low:
@@ -200,6 +208,7 @@ class Settings:
         app_yaml_path: Path | None = None,
         prompts_dir: Path | None = None,
     ) -> None:
+        """Load env vars, validate required keys, parse app.yaml, and merge prompts."""
         if load_env:
             _load_dotenv_once()
         if validate_env:
@@ -222,6 +231,7 @@ class Settings:
         self._paths = self._config.get("core", {}).get("paths", {})
 
     def _load_prompts(self, directory: Path) -> dict:
+        """Merge default prompt YAML files with optional overrides from directory."""
         merged: dict = {}
         for filename in _PROMPT_FILES:
             _deep_merge(merged, _load_yaml_dict(DEFAULT_PROMPTS_DIR / filename))
@@ -365,10 +375,12 @@ class Settings:
 
     @property
     def ROOT_DIR(self) -> Path:
+        """Return the project root directory path."""
         return ROOT_DIR
 
     @property
     def CONFIG_DIR(self) -> Path:
+        """Return the configuration directory path."""
         return CONFIG_DIR
 
 

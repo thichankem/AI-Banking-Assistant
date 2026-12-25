@@ -17,7 +17,10 @@ _TABLE_ERROR_PREVIEW = _LAYOUT_CFG["table_error_preview_chars"]
 
 
 class _Cells(HTMLParser):
+    """HTMLParser helper that parses a single non-nested HTML table into cell spans."""
+
     def __init__(self):
+        """Initialize parser state for tracking table sections, rows, spans, and formats."""
         super().__init__(convert_charrefs=True)
         self.cells = []
         self.occupied = set()
@@ -32,6 +35,7 @@ class _Cells(HTMLParser):
         self.formats = []
 
     def handle_starttag(self, tag, attrs):
+        """Open table, section, row, cell, or inline formatting elements with validation."""
         if tag == "table":
             if self.in_table or self.finished:
                 raise ValueError("Expected exactly one nonnested serialized table")
@@ -90,12 +94,14 @@ class _Cells(HTMLParser):
             raise ValueError("Unsupported serialized table tag: " + tag)
 
     def handle_data(self, text):
+        """Append character data inside the active cell and reject loose outside text."""
         if self.cell is not None:
             self.cell["text"] += text
         elif text.strip():
             raise ValueError("Visible table text must be represented inside cells; captions need separate elements")
 
     def handle_endtag(self, tag):
+        """Close open HTML table elements and enforce balanced structure and spans."""
         if tag in ("td", "th"):
             if self.cell is None or self.cell_tag != tag or self.formats:
                 raise ValueError("Unexpected serialized cell ending or unclosed formula format")
@@ -130,6 +136,7 @@ class _Cells(HTMLParser):
 
 
 def table_from_html(markup, header_rows):
+    """Parse a complete HTML table string into a validated grid dictionary."""
     if not isinstance(markup, str) or isinstance(header_rows, bool) or not isinstance(header_rows, int) or header_rows < 0:
         raise ValueError("Table HTML requires a string and nonnegative header_row_count")
     parser = _Cells()
@@ -158,6 +165,7 @@ def table_from_html(markup, header_rows):
 
 
 def _header_labels(cells, count, width):
+    """Join non-empty header cell labels per column in row-major order."""
     labels = [[] for _ in range(width)]
     origins = sorted((cell for cell in cells if cell["row"] < count and cell["text"]),
                      key=lambda cell: (cell["row"], cell["column"]))
@@ -168,6 +176,7 @@ def _header_labels(cells, count, width):
 
 
 def validate_table(table, *, require_complete=False):
+    """Validate table structure, header grid, cell spans, and optional completeness."""
     if not isinstance(table, dict):
         raise ValueError("PDF table must be structured")
     headers, rows = table.get("headers"), table.get("rows")

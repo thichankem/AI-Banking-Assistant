@@ -66,7 +66,7 @@ inputSchema:
         group_by:
           type: array
           maxItems: 4
-          description: Optional column names or letters to count/summarize matching Excel rows (e.g. Loại, Tỉnh/thành phố).
+          description: Optional column names or letters to count/summarize matching Excel rows (e.g. Type, Province/City).
           items: {type: string, minLength: 1, maxLength: 200}
         filters:
           type: array

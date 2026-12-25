@@ -76,11 +76,8 @@ from agent_banking.vision_attachments import (
     VISION_ERROR_MARKER,
     VISION_PRIVACY_MARKER,
     analyze_single_image_bytes as _analyze_vision_image_bytes,
-    decode_image_data_url as _decode_image_data_url,
     default_vision_client as _default_vision_client,
-    extract_vision_text_from_attachments as _extract_vision_attachments,
     prepare_query_with_attachments as _prepare_vision_query,
-    sanitize_vision_ocr_text as _sanitize_vision_ocr_text,
     validate_and_decode_attachments as _validate_and_decode_attachments,
 )
 from agent_banking.web_operations import build_operations_router
@@ -149,6 +146,7 @@ _VISION_PRIVACY_MARKER = VISION_PRIVACY_MARKER
 
 
 def _publication_scope() -> str:
+    """Return the active knowledge publication scope from config or environment."""
     cfg_scope = str(getattr(config, "KNOWLEDGE_PUBLICATION_SCOPE", "") or "").strip()
     if cfg_scope:
         return cfg_scope
@@ -156,6 +154,7 @@ def _publication_scope() -> str:
 
 
 def _clean_session_id(value: str) -> str:
+    """Validate and strip a caller-provided session identifier."""
     clean = value.strip()
     if not clean or clean.startswith(ACCOUNT_SESSION_PREFIX) or len(clean) > int(_API_CFG["session_id_max_length"]):
         raise ValueError("Invalid session_id")
@@ -171,11 +170,15 @@ SessionId = Annotated[str, AfterValidator(_clean_session_id)]
 
 # Pydantic Schemas
 class ImageAttachment(BaseModel):
+    """Base64 data URL payload for a single attached image."""
+
     name: str = Field(default="", max_length=120)
     data_url: str = Field(min_length=20, max_length=8_000_000)
 
 
 class ChatRequest(BaseModel):
+    """Request body for synchronous and streaming agent chat endpoints."""
+
     message: str = ""
     persona: str | None = _DEFAULT_PERSONA
     tone: str | None = _DEFAULT_TONE
@@ -186,11 +189,15 @@ class ChatRequest(BaseModel):
 
 
 class VisionAnalyzeRequest(BaseModel):
+    """Request body for standalone Cloud Vision attachment analysis."""
+
     message: str = ""
     attachments: list[ImageAttachment] = Field(min_length=1, max_length=3)
 
 
 class SessionRequest(BaseModel):
+    """Request body referencing an existing chat session."""
+
     session_id: SessionId = Field(
         min_length=int(_API_CFG["session_id_min_length"]),
         max_length=int(_API_CFG["session_id_max_length"])
@@ -198,6 +205,8 @@ class SessionRequest(BaseModel):
 
 
 class ResumeRequest(SessionRequest):
+    """Request body for resuming an interrupted agent interaction."""
+
     interaction_id: str = Field(
         min_length=int(_API_CFG["interaction_id_length"]),
         max_length=int(_API_CFG["interaction_id_length"])
@@ -212,15 +221,21 @@ class ResumeRequest(SessionRequest):
 
 
 class SessionCreateRequest(BaseModel):
+    """Request body for creating or registering a chat session."""
+
     session_id: SessionId | None = None
     title: str = Field(default="", max_length=120)
 
 
 class SessionUpdateRequest(BaseModel):
+    """Request body for updating chat session metadata."""
+
     title: str | None = Field(default=None, max_length=120)
 
 
 class PdfLocateRequest(BaseModel):
+    """Request body for locating citation passages inside PDF pages."""
+
     source: str = Field(min_length=1, max_length=512)
     page_numbers: list[int] = Field(default_factory=list, max_length=12)
     chunk_id: str = Field(default="", max_length=160)
@@ -235,6 +250,7 @@ class PdfLocateRequest(BaseModel):
 # -----------------------------------------------------------------------------
 @app.get("/")
 def serve_index():
+    """Serve the frontend index page with no-cache headers, or a status fallback."""
     index_file = ROOT_DIR / _STATIC_DIR_NAME / _INDEX_FILE_NAME
     if index_file.exists():
         return FileResponse(
@@ -289,6 +305,7 @@ def get_persona_profiles():
 
 
 def _configured_model_names() -> list[str]:
+    """Return unique configured model identifiers sorted longest-first for redaction."""
     names = []
     for key in (
         "MODEL",
@@ -312,6 +329,7 @@ def _configured_model_names() -> list[str]:
 
 
 def _mask_frontend_value(value):
+    """Recursively mask secrets, root paths, model names, and internal session IDs for UI output."""
     if isinstance(value, str):
         cleaned = app_settings.mask_text(value)
         root_str = str(ROOT_DIR.resolve())
@@ -335,6 +353,7 @@ def _mask_frontend_value(value):
 
 @app.get("/api/config")
 def get_config():
+    """Return masked runtime configuration, index count, and tracing status."""
     total_points = rag_pipeline.vector_store.count()
     return {
         "default_model": "configured",
@@ -387,6 +406,7 @@ _agent_pipeline_instance = BankingAgentPipeline(
 
 @app.middleware("http")
 async def require_configured_access(request: Request, call_next):
+    """Enforce workspace account authentication or bearer/basic access token when configured."""
     accounts = app_settings.env("ABANK_ACCOUNTS_FILE").strip()
     if accounts:
         if request.method not in {"GET", "HEAD", "OPTIONS"} and request.headers.get("sec-fetch-site") in {
@@ -440,14 +460,17 @@ async def require_configured_access(request: Request, call_next):
 
 
 def get_agent_pipeline():
+    """Return the singleton BankingAgentPipeline instance."""
     return _agent_pipeline_instance
 
 
 def _get_vision_client():
+    """Return the default Cloud Vision client."""
     return _default_vision_client()
 
 
 def _include_support_draft(payload):
+    """Attach a guarded support ticket draft to completed responses when present."""
     draft = support_draft.get()
     if not draft or payload.get("status") != "completed" or payload.get("audit_status") in {"ERROR", "BLOCKED"}:
         return payload
@@ -464,6 +487,7 @@ def _analyze_single_image_bytes(
     agent=None,
     session_id: str = "",
 ) -> str:
+    """Delegate single-image Cloud Vision OCR analysis using server hooks."""
     return _analyze_vision_image_bytes(
         image_bytes,
         file_name,
@@ -475,31 +499,13 @@ def _analyze_single_image_bytes(
     )
 
 
-def _extract_vision_text_from_attachments(
-    decoded_items: list[dict],
-    user_hint: str,
-    agent=None,
-    session_id: str = "",
-) -> list[dict]:
-    return _extract_vision_attachments(
-        decoded_items,
-        user_hint,
-        agent=agent,
-        session_id=session_id,
-        get_vision_client=_get_vision_client,
-        get_active_tracer=_get_active_tracer,
-        configure_tesseract=lambda: _configure_tesseract(),
-        prepare_image_fn=lambda *a, **kw: prepare_vision_image(*a, **kw),
-        analyze_fn=lambda *a, **kw: _analyze_single_image_bytes(*a, **kw),
-    )
-
-
 def _prepare_query_with_attachments(
     query_text: str,
     decoded_items: list[dict],
     agent=None,
     session_id: str = "",
 ) -> tuple[str, list[dict]]:
+    """Delegate combining user query text with sanitized vision attachment summaries."""
     return _prepare_vision_query(
         query_text,
         decoded_items,
@@ -570,11 +576,13 @@ def handle_agent_chat(req: ChatRequest):
 
 @app.post("/api/agent/status")
 def agent_status(req: SessionRequest):
+    """Return the current agent execution or interrupt status for a session."""
     return _mask_frontend_value(get_agent_pipeline().status(internal_session_id(req.session_id)))
 
 
 @app.post("/api/agent/resume")
 def agent_resume(req: ResumeRequest):
+    """Resume an interrupted agent turn synchronously with the caller's choice or text."""
     try:
         result = get_agent_pipeline().resume(
             internal_session_id(req.session_id),
@@ -598,6 +606,7 @@ def agent_resume(req: ResumeRequest):
 
 
 async def _emit_graph_sse_events(step_stream, session_id: str, stream_started: float, error_label: str, default_error_msg: str):
+    """Translate agent graph step events into masked SSE progress, token, done, or error frames."""
     final_response_text = ""
     has_final_output = False
     audit_status_used = "PASS"
@@ -724,11 +733,14 @@ async def _emit_graph_sse_events(step_stream, session_id: str, stream_started: f
 
 
 def _encode_sse_event(payload: dict) -> str:
+    """Mask and serialize a dictionary as a single SSE data frame."""
     return f"data: {json.dumps(_mask_frontend_value(payload), ensure_ascii=False)}\n\n"
 
 
 def _agent_sse_response(events) -> StreamingResponse:
+    """Wrap an async SSE event generator with periodic keep-alive comments."""
     async def with_keepalive():
+        """Yield upstream SSE chunks and emit keep-alive comments during idle waits."""
         async with aclosing(events):
             while True:
                 pending = asyncio.create_task(anext(events))
@@ -764,6 +776,7 @@ def _vision_ocr_event(
     input_count: int,
     output_summary: dict,
 ) -> dict:
+    """Construct a node_progress SSE payload describing the Cloud Vision OCR stage."""
     return {
         "event_type": "node_progress",
         "node": "vision_ocr",
@@ -785,7 +798,9 @@ def _vision_ocr_event(
 
 
 def _stream_agent_sse(session_id: str, error_label: str, default_error_msg: str, stream_builder):
+    """Create a StreamingResponse that runs a stream builder and maps failures to SSE error events."""
     async def event_generator():
+        """Emit pre-stream chunks and graph SSE events, capturing errors into SSE frames."""
         stream_started = time.perf_counter()
         try:
             agent = get_agent_pipeline()
@@ -819,6 +834,7 @@ async def stream_agent_resume(req: ResumeRequest):
     session_id = internal_session_id(req.session_id)
 
     async def build_stream(agent):
+        """Yield the resume step stream for the requested interrupted interaction."""
         yield {
             "type": "step_stream",
             "stream": agent.astream_resume(
@@ -848,13 +864,14 @@ async def stream_agent_chat(req: ChatRequest):
     style = _resolve_chat_style(req)
 
     async def build_stream(agent):
+        """Run optional vision OCR progress frames before yielding the chat step stream."""
         final_query = query_text
         if decoded_items:
             vision_started = time.perf_counter()
             yield {
                 "type": "chunk",
                 "chunk": _encode_sse_event(_vision_ocr_event(
-                    "Đang phân tích hình ảnh đính kèm qua Cloud Vision...",
+                    "Analyzing attached image(s) via Cloud Vision...",
                     "RUNNING",
                     "RUNNING",
                     0.0,
@@ -876,11 +893,11 @@ async def stream_agent_chat(req: ChatRequest):
                 item.get("summary") in {_VISION_ERROR_MARKER, _VISION_PRIVACY_MARKER} for item in vision_analyses
             )
             if vision_all_failed:
-                vision_desc = "Không thể đọc nội dung hình ảnh qua Cloud Vision"
+                vision_desc = "Unable to read image content via Cloud Vision"
                 vision_action_status = "ERROR"
                 vision_dag_status = "ERROR"
             else:
-                vision_desc = "Đã trích xuất thông tin từ hình ảnh đính kèm"
+                vision_desc = "Extracted information from attached image(s)"
                 vision_action_status = "SUCCESS"
                 vision_dag_status = "PASS"
             out_toks = max(16, len(final_query) // 4)
@@ -923,6 +940,7 @@ async def stream_agent_chat(req: ChatRequest):
 # 4. LIVE DEBUG & TRACING INSPECTOR API
 # -----------------------------------------------------------------------------
 def _get_active_tracer():
+    """Return the active tracer from the agent pipeline or fallback RAG pipeline."""
     agent = get_agent_pipeline()
     tracer_obj = getattr(agent, "tracer", None)
     if tracer_obj is None:
@@ -931,6 +949,7 @@ def _get_active_tracer():
 
 
 def _build_debug_system_config(tracer_obj) -> dict:
+    """Build masked system configuration and tracing metadata for debug responses."""
     points_count = None
     vector_store = getattr(rag_pipeline, "vector_store", None)
     if vector_store is not None and hasattr(vector_store, "count"):
@@ -966,6 +985,7 @@ def _build_debug_system_config(tracer_obj) -> dict:
 
 
 def _validate_trace_id(trace_id: str) -> str:
+    """Validate and strip a trace identifier path parameter."""
     if not isinstance(trace_id, str) or "\x00" in trace_id:
         raise HTTPException(status_code=400, detail="Invalid trace_id")
     clean = trace_id.strip()
@@ -1047,6 +1067,7 @@ def clear_debug_traces(session_id: str | None = None, scope: str = "session"):
 # 4B. MULTI-SESSION HISTORY MANAGEMENT (SYNCED WITH SQLITE CHECKPOINTER)
 # -----------------------------------------------------------------------------
 def _validate_session_id_param(session_id: str) -> str:
+    """Validate a session_id query or path parameter, raising HTTP 400 on failure."""
     try:
         return _clean_session_id(session_id)
     except ValueError:
@@ -1132,6 +1153,7 @@ _HEX_CHARS = "0123456789abcdef"
 
 
 def _is_valid_asset_id(asset_id: str) -> bool:
+    """Return True if asset_id is a 64-character lowercase hexadecimal digest."""
     if not isinstance(asset_id, str) or len(asset_id) != 64:
         return False
     for ch in asset_id:
@@ -1141,6 +1163,7 @@ def _is_valid_asset_id(asset_id: str) -> bool:
 
 
 def _find_asset_file(asset_id: str):
+    """Locate a PNG visual asset by digest within shared or publication asset directories."""
     if not _is_valid_asset_id(asset_id):
         return None
     filename = asset_id + ".png"
@@ -1277,6 +1300,7 @@ def _schedule_pdf_prewarm(citations) -> None:
     allowed = _allowed_pdf_dirs()
 
     def _run():
+        """Pre-warm OCR bounding boxes and clear in-flight tracking keys."""
         try:
             prewarm_pdf_citations(snapshot, allowed, _PDF_OCR_CACHE_DB)
         except Exception:
@@ -1290,6 +1314,7 @@ def _schedule_pdf_prewarm(citations) -> None:
 
 
 def _indexed_source(source, scope, version=""):
+    """Resolve a canonical indexed source name and its chunks matching scope and optional version."""
     source_groups = getattr(getattr(rag_pipeline, "vector_store", None), "source_groups", None)
     if source_groups is None:
         return source, []
@@ -1308,6 +1333,7 @@ def _indexed_source(source, scope, version=""):
 
 
 def _indexed_chunk(chunks, chunk_id):
+    """Find the indexed chunk matching chunk_id after stripping row or summary suffixes."""
     if not chunk_id:
         return None
     base_id = chunk_id.split(":row:", 1)[0].removesuffix(":summary")

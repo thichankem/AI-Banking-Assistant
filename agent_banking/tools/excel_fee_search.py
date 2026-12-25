@@ -47,6 +47,7 @@ _FEE_NAME_COL_CUES = (" khoan muc ", " dich vu ", " loai phi ", " ten phi ")
 
 
 def _source_stem(value: str) -> str:
+    """Return the casefolded basename of a document path without its known file extension."""
     name = str(value or "").replace("\\", "/").rsplit("/", 1)[-1].casefold()
     for extension in (".pdf", ".docx", ".xlsx"):
         if name.endswith(extension):
@@ -55,10 +56,12 @@ def _source_stem(value: str) -> str:
 
 
 def is_corporate_fee_query(query_key: str) -> bool:
+    """Return True if the normalized query targets corporate (KHDN) fee schedules."""
     return any(cue in query_key for cue in _CORPORATE_FEE_QUERY_CUES)
 
 
 def chunk_excel_sheet_key(chunk: dict) -> str:
+    """Extract and normalize the Excel sheet name from chunk citation or table metadata."""
     if not isinstance(chunk, dict):
         return ""
     meta = chunk.get("business_metadata")
@@ -75,6 +78,7 @@ def chunk_excel_sheet_key(chunk: dict) -> str:
 
 
 def excel_marker_depth(marker_raw: str) -> int | None:
+    """Map an Excel hierarchy marker (Roman, numeric, dotted, letter, parenthesized) to depth."""
     marker = str(marker_raw or "").strip().lower().rstrip(".)")
     if not marker:
         return None
@@ -176,6 +180,7 @@ def _resolve_fee_candidate_tables(
                 candidate_tables.append((source, tid, chunk_excel_sheet_key(ch)))
 
     def _table_sort_key(entry):
+        """Prioritize corporate or personal fee sheets according to query scope."""
         sh_k = entry[2]
         if is_corp:
             if sh_k == "bieu phi khdn":
@@ -192,6 +197,7 @@ def _resolve_fee_candidate_tables(
 
 
 def _build_sheet_col_map(candidate_tables: list[tuple[str, str, str]], policy, labels) -> dict:
+    """Infer reusable fee name, price, and index column mappings for each (source, sheet)."""
     sheet_col_map = {}
     for s_src, s_tid, s_sh in candidate_tables:
         if not s_sh or (s_src, s_sh) in sheet_col_map:
@@ -208,6 +214,7 @@ def _build_sheet_col_map(candidate_tables: list[tuple[str, str, str]], policy, l
 
 
 def _resolve_row_columns(columns: dict, source: str, sheet_key: str, tbl_sheet_key: str, sheet_col_map: dict):
+    """Resolve fee row columns, inheriting sheet headers or BP column defaults when missing."""
     names, prices, stt_col = _detect_fee_columns(columns)
     inherited_headers = False
     col_titles = dict(columns)
@@ -236,6 +243,7 @@ def _resolve_row_columns(columns: dict, source: str, sheet_key: str, tbl_sheet_k
 
 
 def _row_is_priced(values: dict, prices: list[str], row_match: int) -> bool:
+    """Return True if any fee column contains a numeric, free, or tariff-note value."""
     for col in prices:
         cell = values.get(col)
         if not cell:
@@ -253,6 +261,7 @@ def _materialize_fee_row(
     chunks: list, source: str, table_id: str, column: str, value: str,
     matched_row_id: int, matched_sec_path: str, matched_col_titles: dict, policy,
 ) -> dict | None:
+    """Build a retrieved document dict for one matched Excel fee row with location metadata."""
     spec = {"table_id": table_id, "filters": [{"column": column, "op": "eq", "value": value}]}
     if policy.dated:
         spec["as_of"] = policy.day
@@ -301,10 +310,10 @@ def _materialize_fee_row(
     cit_meta = (picked.get("business_metadata") or {}).get("citation") or {}
     sh_label = str(cit_meta.get("sheet_name") or "").strip()
     ranges_list = cit_meta.get("cell_ranges") or []
-    range_label = f"dòng {matched_row_id}"
+    range_label = f"row {matched_row_id}"
     if ranges_list:
         range_label = str(ranges_list[0])
-    loc_prefix = f"Vị trí dòng Excel: sheet '{sh_label}', dòng {matched_row_id} ({range_label})"
+    loc_prefix = f"Excel row location: sheet '{sh_label}', row {matched_row_id} ({range_label})"
     matched_row_dict, raw_cols = None, {}
     for ch_item in chunks:
         td_item = (ch_item.get("table_data") or {}).get("excel") or {}
@@ -318,15 +327,15 @@ def _materialize_fee_row(
     if matched_row_dict is not None and matched_col_titles and matched_col_titles != raw_cols:
         rebuilt = [loc_prefix]
         if matched_sec_path:
-            rebuilt.append(f"Nhóm mục: {matched_sec_path}")
+            rebuilt.append(f"Section group: {matched_sec_path}")
         for ck, cell in matched_row_dict["values"].items():
             if cell.get("text"):
                 rebuilt.append(f"{matched_col_titles.get(ck, ck)}: {cell['text']}")
         return {**picked, "content": "\n".join(rebuilt)}
     cur_content = str(picked.get("content") or "")
-    if not cur_content.startswith("Vị trí dòng Excel:"):
+    if not cur_content.startswith(("Excel row location:", "Vị trí dòng Excel:")):
         if matched_sec_path:
-            return {**picked, "content": loc_prefix + "\nNhóm mục: " + matched_sec_path + "\n" + cur_content}
+            return {**picked, "content": loc_prefix + "\nSection group: " + matched_sec_path + "\n" + cur_content}
         return {**picked, "content": loc_prefix + "\n" + cur_content}
     return picked
 
@@ -593,6 +602,7 @@ def maybe_auto_excel_summary(clean_query, ranked, ordered, corpus, scope, as_of=
             loai_col = c_lbl
 
     def _match_col_vals(target_col: str) -> list[str]:
+        """Return distinct values for target_col mentioned in the query, longest match first."""
         for ck, clbl in col_labels.items():
             if clbl == target_col:
                 hits = []

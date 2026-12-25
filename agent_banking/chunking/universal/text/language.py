@@ -25,12 +25,14 @@ _DEFAULT_FOREIGN_LABEL = _LANG_RULES["default_foreign_label"]
 
 
 def _is_identifier_char(ch):
+    """Return whether ch can appear inside a mixed-script identifier token."""
     if ch in _IDENTIFIER_PUNCT or ch.isalpha() or ch.isdecimal():
         return True
     return unicodedata.category(ch).startswith("M")
 
 
 def _iter_identifier_tokens(text):
+    """Yield (start, end, token) tuples for contiguous identifier-like runs."""
     start = None
     for idx, ch in enumerate(text):
         if _is_identifier_char(ch):
@@ -44,6 +46,7 @@ def _iter_identifier_tokens(text):
 
 
 def _words(text):
+    """Extract lowercase alphabetic word tokens from text."""
     chars = []
     for char in text.lower():
         if char.isalpha():
@@ -54,6 +57,7 @@ def _words(text):
 
 
 def _profile(text):
+    """Count Latin vs. non-Latin letters, Vietnamese markers, and stopword hits."""
     text = unicodedata.normalize("NFC", text)
     latin = 0
     other = 0
@@ -86,6 +90,7 @@ def _profile(text):
 
 
 def _foreign_from_profile(profile):
+    """Classify a script/word profile as non_latin, non_vietnamese_latin, or None."""
     latin, other, marked, vi, foreign = profile
     if other and (not latin or other >= latin and not marked and not vi):
         return "non_latin"
@@ -95,7 +100,7 @@ def _foreign_from_profile(profile):
 
 
 def foreign_language(text):
-    """Keep ambiguous Latin text in context, including Vietnamese without dấu."""
+    """Keep ambiguous Latin text in context, including unaccented Vietnamese."""
     return _foreign_from_profile(_profile(text))
 
 
@@ -120,6 +125,7 @@ def _sentence_spans(text):
 
 
 def _append_span(spans, start, end, language):
+    """Append a span, coalescing it with the prior span if adjacent and same language."""
     if spans and spans[-1][1] == start and spans[-1][2] == language:
         spans[-1] = (spans[-1][0], end, language)
     else:
@@ -162,6 +168,7 @@ def _mask_protected_text(text, spans):
 
 
 def _non_latin_runs(text):
+    """Yield (start, end) ranges for contiguous non-Latin letter runs meeting the minimum length."""
     left = None
     last = None
     count = 0
@@ -191,10 +198,12 @@ def _non_latin_runs(text):
 
 
 def _projection_gap(text, left, right):
+    """Return whether removing text[left:right] requires inserting a separating space."""
     return 0 < left < right < len(text) and not (text[left - 1].isspace() or text[right].isspace())
 
 
 def without_foreign_spans(text, spans):
+    """Remove specified spans from text while inserting separating spaces where needed."""
     if not spans:
         return text
     parts = []
@@ -216,6 +225,7 @@ def projected_offset(text, spans, offset):
 
 
 def vietnamese_projection(block):
+    """Return the searchable Vietnamese projection of a text block."""
     if block.get("foreign_language"):
         return ""
     return without_foreign_spans(block.get("text", ""), block.get("foreign_spans", []))
@@ -227,12 +237,14 @@ def project_vietnamese(text):
 
 
 def project_search_text(text, *, search_language="vi"):
+    """Return text unchanged when search_language is 'all', otherwise project to Vietnamese."""
     if search_language == "all":
         return text
     return project_vietnamese(text)
 
 
 def _protected_spans(text):
+    """Collect and merge protected markup spans and mixed-script identifier tokens."""
     spans = protected_markup_spans(text)
     # A script transition within an identifier (such as 12中文-34 or AB中文CD)
     # is insufficient evidence to remove anything from the token.
@@ -263,6 +275,7 @@ def _protected_spans(text):
 
 
 def source_foreign_spans(text):
+    """Detect foreign spans in text while keeping protected markup and identifiers searchable."""
     protected_spans = _protected_spans(text)
     spans = foreign_spans(_mask_protected_text(text, protected_spans))
     if not spans or not protected_spans:
@@ -288,6 +301,7 @@ def source_foreign_spans(text):
 
 
 def classify_text_blocks(blocks, *, search_language="vi"):
+    """Annotate text blocks in place with foreign_language or foreign_spans metadata."""
     for block in blocks:
         if block["type"] not in TEXT_TYPES:
             continue

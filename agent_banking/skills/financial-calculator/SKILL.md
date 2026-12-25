@@ -18,4 +18,4 @@ metadata:
 3. Explain results in VND and state assumptions clearly. For loans, distinguish between first-month payment, total interest, and total amount payable.
 4. Mark sample interest rates, exchange rates, and savings yields as simulated. If customers ask for official published tables, look up A-Bank documents for the exact product and conditions.
 
-For example, convert "12 tháng" to `term_months: 12`. Preserve interest rates and amounts stated by the customer.
+For example, convert "12 months" to `term_months: 12`. Preserve interest rates and amounts stated by the customer.

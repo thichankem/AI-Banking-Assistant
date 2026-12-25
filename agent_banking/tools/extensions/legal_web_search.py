@@ -50,19 +50,23 @@ MAX_SEARCHES_PER_TURN = int(_LWS_CFG["max_searches_per_turn"])
 
 
 def _is_word_char(ch: str) -> bool:
+    """Return True if ch is alphanumeric or an underscore."""
     return ch.isalnum() or ch == "_"
 
 
 def _is_code_letter(ch: str) -> bool:
+    """Return True if ch is an ASCII letter or Vietnamese D-with-stroke."""
     upper = ch.upper()
     return ("A" <= upper <= "Z") or ch in ("Đ", "đ")
 
 
 def _is_code_alnum(ch: str) -> bool:
+    """Return True if ch is a valid legal document code letter or ASCII digit."""
     return _is_code_letter(ch) or ("0" <= ch <= "9")
 
 
 def _extract_document_codes(text: str) -> list[str]:
+    """Extract Vietnamese legal document code identifiers (e.g., 2345/QD-NHNN) without regex."""
     if not isinstance(text, str) or "/" not in text:
         return []
     codes = []
@@ -128,6 +132,7 @@ def _extract_document_codes(text: str) -> list[str]:
 
 
 def _is_valid_document_path(path: str) -> bool:
+    """Validate that a URL path matches the allowlisted TVPL /van-ban/...-<id>.aspx format."""
     if not isinstance(path, str):
         return False
     lower = path.lower()
@@ -156,6 +161,7 @@ def _is_valid_document_path(path: str) -> bool:
 
 
 def _has_private_number(text: str) -> bool:
+    """Detect runs of 9+ digits indicative of private account or ID numbers, ignoring year ranges."""
     digit_run = 0
     for idx, ch in enumerate(text):
         if ch.isdigit():
@@ -177,6 +183,7 @@ def _has_private_number(text: str) -> bool:
 
 
 def _has_private_code(folded_key: str) -> bool:
+    """Detect OTP, PIN, CVV, or verification code keywords followed by 3+ digits."""
     words = folded_key.split()
     for idx, word in enumerate(words):
         if word in ("otp", "pin", "cvv") and idx + 1 < len(words):
@@ -192,6 +199,7 @@ def _has_private_code(folded_key: str) -> bool:
 
 
 def _extract_articles(folded_key: str) -> list[str]:
+    """Extract normalized article references such as 'dieu 12' or 'dieu 4a' from folded text."""
     words = folded_key.split()
     found = []
     for idx, word in enumerate(words):
@@ -205,6 +213,7 @@ def _extract_articles(folded_key: str) -> list[str]:
 
 
 def _find_article_headings(text: str) -> list[tuple[int, str]]:
+    """Locate line offsets and numbers for legal article headings ('Article <n>.') in text."""
     if not isinstance(text, str) or not text:
         return []
     headings = []
@@ -244,6 +253,7 @@ def _find_article_headings(text: str) -> list[tuple[int, str]]:
 
 
 def provider_key(provider: str) -> str:
+    """Return the configured API key environment value for Tavily or Brave Search."""
     if provider == "tavily":
         return settings.env("TAVILY_API_KEY", "").strip()
     return settings.env("BRAVE_SEARCH_API_KEY", "").strip() or settings.env("BRAVE_API_KEY", "").strip()
@@ -262,6 +272,7 @@ _TVPL_BOILERPLATE_MARKERS = (
 
 
 def _strip_benign_quotes(query: str) -> str:
+    """Replace straight and curly quote marks with spaces and collapse whitespace."""
     cleaned = query
     for ch in ('"', "'", "“", "”", "‘", "’"):
         if ch in cleaned:
@@ -270,11 +281,13 @@ def _strip_benign_quotes(query: str) -> str:
 
 
 def _is_tvpl_boilerplate(text: str) -> bool:
+    """Return True if text contains known TVPL account or site boilerplate prompts."""
     low = text.casefold()
     return any(marker in low for marker in _TVPL_BOILERPLATE_MARKERS)
 
 
 def _query_is_public_legal(query: str) -> bool:
+    """Validate that a search query asks about public legal documents without operators or PII."""
     query = _strip_benign_quotes(query)
     if not 3 <= len(query) <= 300:
         return False
@@ -301,6 +314,7 @@ def _query_is_public_legal(query: str) -> bool:
 
 
 def _reserve_request(provider: str) -> bool:
+    """Atomically reserve one monthly quota slot for provider in SQLite if under limit."""
     try:
         raw_limit = settings.env(f"LEGAL_WEB_SEARCH_{provider.upper()}_MONTHLY_LIMIT", "")
         if raw_limit:
@@ -340,11 +354,15 @@ def _refund_request(provider: str) -> None:
 
 
 class _NoRedirects(HTTPRedirectHandler):
+    """HTTP redirect handler that refuses all redirects."""
+
     def redirect_request(self, req, fp, code, msg, headers, newurl):
+        """Return None to prevent urllib from following HTTP redirects."""
         return None
 
 
 def _provider_results(provider: str, query: str, key: str) -> list:
+    """Execute a bounded, non-redirecting search request against Tavily or Brave and return rows."""
     include_articles = provider == "tavily" and bool(_extract_articles(search_key(query)))
     if provider == "tavily":
         if include_articles:
@@ -402,12 +420,14 @@ def legal_document_url(raw_url: str) -> str:
 
 
 def _clean_text(value, limit: int) -> str:
+    """HTML-unescape, collapse whitespace, and truncate text to limit characters."""
     if not isinstance(value, str):
         return ""
     return " ".join(unescape(value).split())[:limit].strip()
 
 
 def _article_passages(value, articles):
+    """Extract the longest body passage for each requested article heading in raw text."""
     if not isinstance(value, str) or not articles:
         return []
     clean = unescape(value).replace("**", "")
@@ -432,6 +452,7 @@ def _article_passages(value, articles):
 
 
 def _documents(provider: str, rows: list, query: str) -> list[dict]:
+    """Filter, sanitize, deduplicate, and rank provider rows into legal evidence documents."""
     expected_codes = {search_key(code) for code in _extract_document_codes(query)}
     articles = set(_extract_articles(search_key(query)))
     scored_docs = []
@@ -525,6 +546,7 @@ def _documents(provider: str, rows: list, query: str) -> list[dict]:
 
 
 def _cache_get(provider: str, query_key: str) -> list[dict] | None:
+    """Return unexpired cached web search documents for (provider, query_key) from SQLite."""
     try:
         if not _QUOTA_DB.exists():
             return None
@@ -552,6 +574,7 @@ def _cache_get(provider: str, query_key: str) -> list[dict] | None:
 
 
 def _cache_put(provider: str, query_key: str, documents: list[dict]) -> None:
+    """Persist non-empty web search documents in SQLite with the current timestamp."""
     if not documents:
         return
     try:
@@ -576,6 +599,7 @@ def _cache_put(provider: str, query_key: str, documents: list[dict]) -> None:
 
 
 def _gazette_cache_get(code_key: str) -> tuple[str, str, str] | None:
+    """Return unexpired cached gazette (url, title, content) for code_key from SQLite."""
     try:
         if not _QUOTA_DB.exists():
             return None
@@ -602,6 +626,7 @@ def _gazette_cache_get(code_key: str) -> tuple[str, str, str] | None:
 
 
 def _gazette_cache_put(code_key: str, url: str, title: str, content: str) -> None:
+    """Persist extracted official gazette PDF text in SQLite with the current timestamp."""
     if not url or not content:
         return
     try:
@@ -664,6 +689,7 @@ def search_provider(provider: str, query: str) -> dict:
 
 
 def _gazette_pdf_url(value, document_id) -> str:
+    """Validate that value is an allowlisted Official Gazette PDF URL matching document_id."""
     if not isinstance(value, str) or type(document_id) is not int or document_id <= 0:
         return ""
     try:
@@ -685,6 +711,7 @@ def _gazette_pdf_url(value, document_id) -> str:
 
 
 def _gazette_page_text(page) -> str:
+    """Extract non-empty lines from a PDF page while removing Official Gazette running headers."""
     lines = [line.strip() for line in page.get_text().splitlines() if line.strip()]
     for index, line in enumerate(lines[:4]):
         if search_key(line).startswith("cong bao so "):
@@ -698,10 +725,12 @@ def _gazette_page_text(page) -> str:
 
 
 def _gazette_code_key(text: str) -> str:
+    """Normalize a legal document code for case- and diacritic-insensitive matching."""
     return _clean_text(text, 100).upper().replace(" ", "").replace("Đ", "D")
 
 
 def _gazette_query_variants(code: str) -> list[str]:
+    """Generate accented and unaccented ND/QD spelling variants for gazette API lookup."""
     variants = [code]
     for src, dst in (("/ND-", "/NĐ-"), ("/QD-", "/QĐ-"), ("/NĐ-", "/ND-"), ("/QĐ-", "/QD-")):
         if src in code:
@@ -712,7 +741,7 @@ def _gazette_query_variants(code: str) -> list[str]:
 
 
 def _fetch_gazette_pdf(code: str) -> tuple[str, str, str, str]:
-    """Fetch and cache the exact numbered official PDF from Công Báo Chính Phủ."""
+    """Fetch and cache the exact numbered official PDF from the Official Gazette portal."""
     import pymupdf
 
     code_key = "v2:" + _gazette_code_key(code)
@@ -819,6 +848,7 @@ def _gazette_articles(code: str, articles: set[str]) -> tuple[list[dict], str]:
 
 
 def _all_article_passages(value: str, limit: int = 3500) -> list[tuple[int, str, str]]:
+    """Parse and return all legal article body passages ordered by first appearance."""
     if not isinstance(value, str) or not value:
         return []
     clean = unescape(value).replace("**", "")
@@ -964,6 +994,7 @@ def _gazette_general(code: str, query: str) -> tuple[list[dict], str]:
 
 
 def _select_legal_evidence(pool: list, articles: set[str]) -> tuple[list, set[str]]:
+    """Greedily select up to 4 evidence entries maximizing coverage of requested articles."""
     remaining = pool.copy()
     uncovered = articles.copy()
     selected = []
@@ -978,11 +1009,13 @@ def _select_legal_evidence(pool: list, articles: set[str]) -> tuple[list, set[st
 
 
 def _query_needs_scope_articles(query: str) -> bool:
+    """Return True if the query asks about regulation scope or applicable subjects."""
     folded = " " + search_key(query) + " "
     return " pham vi dieu chinh " in folded or " doi tuong ap dung " in folded
 
 
 def _selected_lacks_scope_articles(selected: list) -> bool:
+    """Return True if none of the selected documents includes article bodies or scope cues."""
     for entry in selected:
         doc = entry[0]
         meta = doc.get("business_metadata") or {}

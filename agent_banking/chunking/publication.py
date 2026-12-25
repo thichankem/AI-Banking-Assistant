@@ -50,6 +50,7 @@ _QUALITY_METRICS = tuple(_PIPELINE_CFG["quality_metrics"])
 
 
 def publication_asset_path(output, filename):
+    """Resolve an asset reference and ensure it stays within the publication assets directory."""
     root = output.resolve()
     reference = Path(filename)
     windows_reference = PureWindowsPath(filename)
@@ -63,6 +64,7 @@ def publication_asset_path(output, filename):
 
 
 def use_relative_asset_paths(output, chunks, artifact):
+    """Rewrite absolute asset paths in chunks and artifacts to publication-relative POSIX paths."""
     root = output.resolve()
     items = list(artifact["document"]["assets"].values())
     items.extend(image for chunk in chunks for image in chunk["images"] if isinstance(image, dict))
@@ -78,6 +80,7 @@ def use_relative_asset_paths(output, chunks, artifact):
 
 
 def _publication_path(output, filename, directory):
+    """Validate and resolve a JSON publication path inside the expected subdirectory."""
     relative = Path(filename)
     if relative.parent != Path(directory) or relative.suffix != ".json":
         raise ValueError("Unexpected chunking publication path: " + str(filename))
@@ -88,6 +91,7 @@ def _publication_path(output, filename, directory):
 
 
 def _snapshot_records(manifest):
+    """Validate manifest document records, uniqueness, statuses, and counts."""
     records = manifest.get("records")
     if not isinstance(records, list) or type(manifest.get("total_files")) is not int or len(records) != manifest["total_files"]:
         raise ValueError("Chunking publication document count mismatch")
@@ -111,6 +115,7 @@ def _snapshot_records(manifest):
 
 
 def _load_snapshot(output, manifest, require_ready):
+    """Load and verify a published chunk snapshot against its document artifacts."""
     if not isinstance(manifest, dict) or manifest.get("schema_version") != _SCHEMA_VERSION or "active_aggregate_file" not in manifest:
         raise ValueError("Chunking output uses an obsolete publication contract; rerun chunking")
     if type(manifest.get("index_ready")) is not bool or (require_ready and not manifest["index_ready"]):
@@ -156,6 +161,7 @@ def _load_snapshot(output, manifest, require_ready):
 
 
 def _validate_document(output, chunks, artifact, source, digest, fingerprint):
+    """Verify document identity, chunk sequence, parent links, and asset hashes."""
     if not isinstance(artifact, dict):
         raise ValueError("Missing document validation artifact")
     document = artifact["document"]
@@ -187,6 +193,7 @@ def _validate_document(output, chunks, artifact, source, digest, fingerprint):
 
 
 def _read_cached(output, record, source, digest, fingerprint):
+    """Load cached chunks and artifact for a source if checksums and metadata still match."""
     if (not isinstance(record, dict) or not isinstance(digest, str) or not digest
             or record.get("input_sha256") != digest or record.get("pipeline_fingerprint") != fingerprint):
         return None
@@ -206,6 +213,7 @@ def _read_cached(output, record, source, digest, fingerprint):
 
 
 def _publish_document_files(output, chunks, artifact, digest, fingerprint):
+    """Atomically write per-document chunk and artifact files and return their manifest record."""
     n = _PREFIX_HASH_LENGTH
     prefix = artifact["document"]["document_id"] + "_" + digest[:n] + "_" + fingerprint[:n]
     chunk_file = Path("chunks_per_file") / (prefix + "_" + content_hash(chunks)[:n] + ".json")
@@ -222,6 +230,7 @@ def _publish_document_files(output, chunks, artifact, digest, fingerprint):
 
 
 def publish_snapshot(output, chunks, manifest, aliases):
+    """Write an immutable aggregate snapshot, per-document aliases, and publication manifests."""
     aggregate = json.dumps(chunks, ensure_ascii=False, indent=2).encode("utf-8")
     digest = hashlib.sha256(aggregate).hexdigest()
     snapshot = Path("snapshots") / (digest + ".json")
@@ -240,6 +249,7 @@ def publish_snapshot(output, chunks, manifest, aliases):
 
 
 def load_published_chunks(output_dir, require_ready=True, *, return_manifest=False):
+    """Load and verify published chunks, retrying if a newer manifest replaces the snapshot."""
     output = Path(output_dir)
     manifest_path = output / _MANIFEST_FILENAME
     manifest_bytes = manifest_path.read_bytes()
@@ -262,6 +272,7 @@ def load_published_chunks(output_dir, require_ready=True, *, return_manifest=Fal
 def run_auto_chunking(input_dir=None, output_dir=None, force=False, max_files=None, *,
                       require_ready=None, clean_output=False,
                       retry_delays=None, **chunker_options):
+    """Acquire the publication lock and run incremental or clean document chunking."""
     chunking_cfg = settings.section("chunking")
     if retry_delays is None:
         retry_delays = _DEFAULT_RETRY_DELAYS
@@ -291,6 +302,7 @@ def run_auto_chunking(input_dir=None, output_dir=None, force=False, max_files=No
 def _run_auto_chunking(input_dir=None, output_dir=None, force=False, max_files=None, *,
                        require_ready=None, clean_output=False,
                        retry_delays=None, excel_metadata_path=None, policy_metadata_path=None, **chunker_options):
+    """Discover, chunk, validate, retry, and publish documents under an active writer lock."""
     from .policy_revision import (
         attach_policy_revision,
         is_policy_source,
@@ -358,6 +370,7 @@ def _run_auto_chunking(input_dir=None, output_dir=None, force=False, max_files=N
         permanent_failures = set()
 
         def process(source, path, attempt):
+            """Chunk or reuse cached artifacts for one source document and record its outcome."""
             beginning = time.perf_counter()
             try:
                 digest = file_hash(path)

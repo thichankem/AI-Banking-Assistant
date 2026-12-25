@@ -20,7 +20,7 @@
             subParts.push(item.document_name);
         }
         if (Number.isInteger(item.step_number)) {
-            subParts.push("Bước " + item.step_number);
+            subParts.push("Step " + item.step_number);
         }
         if (item.page_number) {
             subParts.push("Trang " + item.page_number);
@@ -81,7 +81,7 @@
         const overlay = document.createElement("dialog");
         overlay.className = "image-lightbox-overlay";
         overlay.setAttribute("closedby", "any");
-        overlay.setAttribute("aria-label", "Xem ảnh phóng to");
+        overlay.setAttribute("aria-label", "Zoomed image viewer");
 
         const dialog = document.createElement("div");
         dialog.className = "image-lightbox-content";
@@ -96,11 +96,11 @@
         closeBtn.type = "button";
         closeBtn.className = "image-lightbox-close";
         closeBtn.textContent = "×";
-        closeBtn.setAttribute("aria-label", "Đóng ảnh phóng to");
+        closeBtn.setAttribute("aria-label", "Close zoomed image");
 
         const originalLink = document.createElement("a");
         originalLink.className = "image-lightbox-original";
-        originalLink.textContent = "Mở ảnh đầy đủ";
+        originalLink.textContent = "Open full image";
         originalLink.target = "_blank";
         originalLink.rel = "noopener";
 
@@ -113,8 +113,8 @@
         prevBtn.type = "button";
         prevBtn.className = "image-lightbox-nav image-lightbox-prev";
         prevBtn.textContent = "‹";
-        prevBtn.setAttribute("aria-label", "Ảnh trước");
-        prevBtn.title = "Ảnh trước (←)";
+        prevBtn.setAttribute("aria-label", "Previous image");
+        prevBtn.title = "Previous image (<-)";
 
         const fullImg = document.createElement("img");
         fullImg.className = "image-lightbox-img";
@@ -124,8 +124,8 @@
         nextBtn.type = "button";
         nextBtn.className = "image-lightbox-nav image-lightbox-next";
         nextBtn.textContent = "›";
-        nextBtn.setAttribute("aria-label", "Ảnh tiếp theo");
-        nextBtn.title = "Ảnh tiếp theo (→)";
+        nextBtn.setAttribute("aria-label", "Next image");
+        nextBtn.title = "Next image (->)";
 
         stage.append(prevBtn, fullImg, nextBtn);
 
@@ -145,7 +145,7 @@
                 return;
             }
 
-            let imgAlt = "Hình ảnh minh họa";
+            let imgAlt = "Illustration";
             if (item.caption) {
                 imgAlt = item.caption;
             }
@@ -166,7 +166,7 @@
                 nextBtn.hidden = true;
             } else {
                 counterEl.hidden = false;
-                counterEl.textContent = "Ảnh " + (idx + 1) + " / " + total;
+                counterEl.textContent = "Image " + (idx + 1) + " / " + total;
                 prevBtn.hidden = false;
                 nextBtn.hidden = false;
                 prevBtn.disabled = idx <= 0;
@@ -269,18 +269,18 @@
 
     function regionTypeLabel(regionType) {
         if (regionType === "app_step") {
-            return "Thao tác App";
+            return "App Step";
         }
         if (regionType === "slide_visual") {
-            return "Hướng dẫn trực quan";
+            return "Visual Guide";
         }
         if (regionType === "table") {
-            return "Bảng biểu";
+            return "Table";
         }
         if (regionType === "visual_card") {
-            return "Thẻ chỉ số";
+            return "KPI Card";
         }
-        return "Minh họa";
+        return "Illustration";
     }
 
     function buildEvidenceImagesElement(images) {
@@ -307,7 +307,7 @@
         header.className = "evidence-images-header";
 
         const headerTitle = document.createElement("span");
-        headerTitle.textContent = "Hình ảnh minh họa liên quan (" + total + ")";
+        headerTitle.textContent = "Related illustrations (" + total + ")";
         header.appendChild(headerTitle);
         card.appendChild(header);
 
@@ -328,7 +328,7 @@
         const imgEl = document.createElement("img");
         imgEl.loading = "lazy";
         imgEl.decoding = "async";
-        let imgAlt = "Hình ảnh minh họa";
+        let imgAlt = "Illustration";
         if (firstItem.caption) {
             imgAlt = firstItem.caption;
         }
@@ -339,7 +339,7 @@
         if (total > 1) {
             const moreBadge = document.createElement("span");
             moreBadge.className = "evidence-image-more-badge";
-            moreBadge.textContent = "+" + (total - 1) + " ảnh";
+            moreBadge.textContent = "+" + (total - 1) + " more";
             thumbWrap.appendChild(moreBadge);
         }
 
@@ -396,12 +396,12 @@
 
     function chunkTypeLabel(chunkType) {
         if (chunkType === "table") {
-            return "Bảng biểu";
+            return "Table";
         }
         if (chunkType === "multimodal") {
-            return "Đa phương tiện";
+            return "Multimedia";
         }
-        return "Văn bản";
+        return "Text";
     }
 
     function resolveCitationFileType(citation) {
@@ -635,10 +635,10 @@
                 docTitle = sourceFileName(item.source);
             }
             if (docTitle) {
-                metaRows.push(["Tài liệu", docTitle]);
+                metaRows.push(["Document", docTitle]);
             }
             if (item.source) {
-                metaRows.push(["Tệp nguồn", item.source]);
+                metaRows.push(["Source file", item.source]);
             }
             let sectionPath = item.breadcrumb;
             if (!sectionPath) {
@@ -647,7 +647,7 @@
                 sectionPath = item.breadcrumb + " > " + item.section_title;
             }
             if (sectionPath) {
-                metaRows.push(["Mục / Phân cấp", sectionPath]);
+                metaRows.push(["Section / Hierarchy", sectionPath]);
             }
             if (Array.isArray(item.page_numbers) && item.page_numbers.length > 0) {
                 metaRows.push(["Trang", "Trang " + item.page_numbers.join(", ")]);
@@ -658,7 +658,7 @@
                 if (xlTarget.rangeText) {
                     xlDisplay += " (" + xlTarget.rangeText + ")";
                 }
-                metaRows.push(["Bảng tính", xlDisplay]);
+                metaRows.push(["Spreadsheet", xlDisplay]);
             }
             for (const pair of metaRows) {
                 const row = document.createElement("div");
@@ -678,11 +678,11 @@
             if (excerptText) {
                 excerptEl.innerHTML = parseMarkdown(excerptText);
                 copyBtn.hidden = false;
-                copyBtn.textContent = "Sao chép";
+                copyBtn.textContent = "Copy";
             } else {
                 const emptyNote = document.createElement("p");
                 emptyNote.className = "citation-empty-note";
-                emptyNote.textContent = "Không có đoạn trích văn bản lưu kèm cho nguồn này.";
+                emptyNote.textContent = "No stored text excerpt for this source.";
                 excerptEl.appendChild(emptyNote);
                 copyBtn.hidden = true;
             }
@@ -705,7 +705,7 @@
         async function renderPdfReader(item, rawSource, renderToken) {
             docOutline.hidden = true;
             docOutline.replaceChildren();
-            setDocStatus("Đang tải cấu trúc trang PDF và định vị chính xác đoạn trích dẫn...");
+            setDocStatus("Loading PDF page layout and locating cited passage...");
 
             const sourceParams = encodeURIComponent(rawSource) + documentVersionQuery(item);
             const manifestKey = "pdf:" + sourceParams;
@@ -716,7 +716,7 @@
             } else {
                 manifestPromise = fetch("/api/documents/pdf/manifest?source=" + sourceParams).then((res) => {
                     if (!res.ok) {
-                        throw new Error("Không tải được manifest PDF (" + res.status + ")");
+                        throw new Error("Failed to load PDF manifest (" + res.status + ")");
                     }
                     return res.json();
                 });
@@ -777,7 +777,7 @@
                 if (renderToken !== citationDrawerState.renderToken) {
                     return;
                 }
-                setDocStatus(err.message || "Không thể mở tài liệu PDF.", true);
+                setDocStatus(err.message || "Unable to open PDF document.", true);
                 return;
             }
             if (renderToken !== citationDrawerState.renderToken) {
@@ -832,11 +832,11 @@
 
                 const placeholder = document.createElement("div");
                 placeholder.className = "pdf-page-placeholder";
-                placeholder.textContent = "Đang tải trang " + pNum + "...";
+                placeholder.textContent = "Loading page " + pNum + "...";
 
                 const img = document.createElement("img");
                 img.className = "pdf-page-img";
-                img.alt = "Trang " + pNum + " của " + (manifest.file_name || "PDF");
+                img.alt = "Page " + pNum + " of " + (manifest.file_name || "PDF");
                 img.addEventListener("load", () => {
                     placeholder.hidden = true;
                 });
@@ -859,7 +859,7 @@
             const focusBtn = document.createElement("button");
             focusBtn.type = "button";
             focusBtn.className = "doc-tool-btn doc-tool-primary";
-            focusBtn.textContent = "Tới vị trí trích dẫn";
+            focusBtn.textContent = "Jump to citation";
             leftGroup.appendChild(focusBtn);
 
             if (targetPages.length > 1) {
@@ -879,7 +879,7 @@
             prevPageBtn.type = "button";
             prevPageBtn.className = "doc-tool-btn";
             prevPageBtn.textContent = "‹";
-            prevPageBtn.title = "Trang trước";
+            prevPageBtn.title = "Previous page";
 
             const pageInput = document.createElement("input");
             pageInput.type = "number";
@@ -887,7 +887,7 @@
             pageInput.max = String(totalPages);
             pageInput.value = String(targetPages[0]);
             pageInput.className = "doc-page-input";
-            pageInput.setAttribute("aria-label", "Số trang PDF");
+            pageInput.setAttribute("aria-label", "PDF page number");
 
             const pageTotalLbl = document.createElement("span");
             pageTotalLbl.className = "doc-toolbar-label";
@@ -897,7 +897,7 @@
             nextPageBtn.type = "button";
             nextPageBtn.className = "doc-tool-btn";
             nextPageBtn.textContent = "›";
-            nextPageBtn.title = "Trang tiếp theo";
+            nextPageBtn.title = "Next page";
 
             leftGroup.append(prevPageBtn, pageInput, pageTotalLbl, nextPageBtn);
 
@@ -908,38 +908,38 @@
             zoomOutBtn.type = "button";
             zoomOutBtn.className = "doc-tool-btn";
             zoomOutBtn.textContent = "−";
-            zoomOutBtn.title = "Thu nhỏ";
+            zoomOutBtn.title = "Zoom out";
 
             const zoomLabelBtn = document.createElement("button");
             zoomLabelBtn.type = "button";
             zoomLabelBtn.className = "doc-tool-btn";
             zoomLabelBtn.textContent = "100%";
-            zoomLabelBtn.title = "Đặt lại thu phóng 100%";
+            zoomLabelBtn.title = "Reset zoom to 100%";
 
             const zoomInBtn = document.createElement("button");
             zoomInBtn.type = "button";
             zoomInBtn.className = "doc-tool-btn";
             zoomInBtn.textContent = "+";
-            zoomInBtn.title = "Phóng to";
+            zoomInBtn.title = "Zoom in";
 
             const searchWrap = document.createElement("div");
             searchWrap.className = "doc-search-wrap";
             const searchInput = document.createElement("input");
             searchInput.type = "search";
             searchInput.className = "doc-search-input";
-            searchInput.placeholder = "Tìm trong PDF...";
-            searchInput.setAttribute("aria-label", "Tìm kiếm nội dung trong PDF");
+            searchInput.placeholder = "Search PDF...";
+            searchInput.setAttribute("aria-label", "Search inside PDF");
             const searchGoBtn = document.createElement("button");
             searchGoBtn.type = "button";
             searchGoBtn.className = "doc-tool-btn";
-            searchGoBtn.textContent = "Tìm";
+            searchGoBtn.textContent = "Find";
             const searchCountEl = document.createElement("span");
             searchCountEl.className = "doc-search-count";
             const searchNextBtn = document.createElement("button");
             searchNextBtn.type = "button";
             searchNextBtn.className = "doc-tool-btn";
             searchNextBtn.textContent = "↓";
-            searchNextBtn.title = "Kết quả tiếp theo";
+            searchNextBtn.title = "Next match";
             searchNextBtn.hidden = true;
             searchWrap.append(searchInput, searchGoBtn, searchCountEl, searchNextBtn);
 
@@ -948,7 +948,7 @@
             openRawLink.href = buildPdfPageUrl(item, targetPages[0]);
             openRawLink.target = "_blank";
             openRawLink.rel = "noopener noreferrer";
-            openRawLink.textContent = "Mở PDF gốc ↗";
+            openRawLink.textContent = "Open original PDF ↗";
 
             rightGroup.append(zoomOutBtn, zoomLabelBtn, zoomInBtn, searchWrap, openRawLink);
             docToolbar.append(leftGroup, rightGroup);
@@ -1040,9 +1040,9 @@
                         if (item.label) {
                             pill.textContent = item.label;
                         } else if (item.index) {
-                            pill.textContent = "Nguồn " + item.index;
+                            pill.textContent = "Source " + item.index;
                         } else {
-                            pill.textContent = "Vị trí trích dẫn";
+                            pill.textContent = "Cited passage";
                         }
                         anchor.appendChild(pill);
                         rec.overlayLayer.appendChild(anchor);
@@ -1168,7 +1168,7 @@
                     paintOverlaysOnPages(activeLocatePages, []);
                     return;
                 }
-                setDocStatus("Đang tìm \"" + q + "\" trong toàn bộ PDF...");
+                setDocStatus("Searching \"" + q + "\" across PDF...");
                 try {
                     const resp = await fetch(
                         "/api/documents/pdf/search?source="
@@ -1177,7 +1177,7 @@
                         + encodeURIComponent(q)
                     );
                     if (!resp.ok) {
-                        setDocStatus("Không thể tìm kiếm trong PDF.", true);
+                        setDocStatus("Unable to search inside PDF.", true);
                         return;
                     }
                     const body = await resp.json();
@@ -1194,16 +1194,16 @@
                     if (activeSearchMatches.length === 0) {
                         searchCountEl.textContent = "0 kq";
                         searchNextBtn.hidden = true;
-                        setDocStatus("Không tìm thấy cụm từ \"" + q + "\" trong tài liệu.");
+                        setDocStatus("No matches found for \"" + q + "\".");
                     } else {
                         searchCountEl.textContent = "1/" + activeSearchMatches.length;
                         searchNextBtn.hidden = activeSearchMatches.length <= 1;
                         const firstMatch = activeSearchMatches[0];
                         scrollToPageHighlight(firstMatch.page_number, firstMatch.focus_box);
-                        setDocStatus("Tìm thấy trên " + activeSearchMatches.length + " trang.");
+                        setDocStatus("Found on " + activeSearchMatches.length + " page(s).");
                     }
                 } catch (_err) {
-                    setDocStatus("Lỗi kết nối khi tìm kiếm PDF.", true);
+                    setDocStatus("Connection error while searching PDF.", true);
                 }
             }
 
@@ -1242,12 +1242,12 @@
                 scrollToPageHighlight(targetPages[0], primaryInfo.focus_box);
                 setDocStatus("");
             } else {
-                setDocStatus("Đã mở trang " + targetPages[0] + " / " + totalPages + " của tài liệu PDF.");
+                setDocStatus("Opened page " + targetPages[0] + " / " + totalPages + " of PDF document.");
             }
         }
 
         async function renderDocxReader(item, rawSource, renderToken) {
-            setDocStatus("Đang tải toàn bộ nội dung file Word (.docx)...");
+            setDocStatus("Loading Word document (.docx)...");
             const sourceParams = encodeURIComponent(rawSource) + documentVersionQuery(item);
             const cacheKey = "docx:" + sourceParams + "|" + String(item.chunk_id || "");
             let data = docPreviewCache.get(cacheKey);
@@ -1259,7 +1259,7 @@
                         + encodeURIComponent(String(item.chunk_id || ""));
                     const resp = await fetch(url);
                     if (!resp.ok) {
-                        throw new Error("Không tải được file Word (" + resp.status + ")");
+                        throw new Error("Failed to load Word file (" + resp.status + ")");
                     }
                     data = await resp.json();
                     docPreviewCache.set(cacheKey, data);
@@ -1267,7 +1267,7 @@
                     if (renderToken !== citationDrawerState.renderToken) {
                         return;
                     }
-                    setDocStatus(err.message || "Không thể đọc file Word.", true);
+                    setDocStatus(err.message || "Unable to read Word file.", true);
                     return;
                 }
             }
@@ -1286,7 +1286,7 @@
             if (outlineList.length > 0) {
                 const outlineTitle = document.createElement("div");
                 outlineTitle.className = "doc-outline-title";
-                outlineTitle.textContent = "Mục lục văn bản";
+                outlineTitle.textContent = "Document outline";
                 docOutline.appendChild(outlineTitle);
                 for (const hd of outlineList) {
                     const btn = document.createElement("button");
@@ -1380,7 +1380,7 @@
             const focusBtn = document.createElement("button");
             focusBtn.type = "button";
             focusBtn.className = "doc-tool-btn doc-tool-primary";
-            focusBtn.textContent = "Tới vị trí trích dẫn";
+            focusBtn.textContent = "Jump to citation";
             focusBtn.disabled = matchedElements.length === 0;
             focusBtn.addEventListener("click", () => {
                 if (matchedElements.length > 0) {
@@ -1393,7 +1393,7 @@
                 const outlineBtn = document.createElement("button");
                 outlineBtn.type = "button";
                 outlineBtn.className = "doc-tool-btn";
-                outlineBtn.textContent = "Mục lục (" + outlineList.length + ")";
+                outlineBtn.textContent = "Outline (" + outlineList.length + ")";
                 outlineBtn.setAttribute("aria-pressed", "true");
                 outlineBtn.addEventListener("click", () => {
                     docOutline.hidden = !docOutline.hidden;
@@ -1414,8 +1414,8 @@
             const searchInput = document.createElement("input");
             searchInput.type = "search";
             searchInput.className = "doc-search-input";
-            searchInput.placeholder = "Tìm trong Word...";
-            searchInput.setAttribute("aria-label", "Tìm kiếm trong file Word");
+            searchInput.placeholder = "Search Word document...";
+            searchInput.setAttribute("aria-label", "Search inside Word file");
             const searchCount = document.createElement("span");
             searchCount.className = "doc-search-count";
             const searchNextBtn = document.createElement("button");
@@ -1471,7 +1471,7 @@
             downloadLink.href = buildRawFileUrl(item);
             downloadLink.target = "_blank";
             downloadLink.rel = "noopener noreferrer";
-            downloadLink.textContent = "Tải file Word ↗";
+            downloadLink.textContent = "Download Word ↗";
 
             rightGroup.append(searchWrap, downloadLink);
             docToolbar.append(leftGroup, rightGroup);
@@ -1481,14 +1481,14 @@
                 matchedElements[0].scrollIntoView({ behavior: "auto", block: "center" });
             } else {
                 docViewport.scrollTop = 0;
-                setDocStatus("Đã mở toàn bộ file Word (.docx).");
+                setDocStatus("Loaded full Word document (.docx).");
             }
         }
 
         async function renderXlsxReader(item, rawSource, renderToken) {
             docOutline.hidden = true;
             docOutline.replaceChildren();
-            setDocStatus("Đang tải dữ liệu bảng tính Excel (.xlsx)...");
+            setDocStatus("Loading Excel workbook (.xlsx)...");
 
             const targetInfo = extractCitationExcelTarget(item);
             const url = "/api/documents/xlsx/preview?source="
@@ -1505,14 +1505,14 @@
             try {
                 const resp = await fetch(url);
                 if (!resp.ok) {
-                    throw new Error("Không tải được file Excel (" + resp.status + ")");
+                    throw new Error("Failed to load Excel file (" + resp.status + ")");
                 }
                 data = await resp.json();
             } catch (err) {
                 if (renderToken !== citationDrawerState.renderToken) {
                     return;
                 }
-                setDocStatus(err.message || "Không thể đọc file Excel.", true);
+                setDocStatus(err.message || "Unable to read Excel file.", true);
                 return;
             }
             if (renderToken !== citationDrawerState.renderToken) {
@@ -1525,7 +1525,7 @@
             }
             if (sheets.length === 0) {
                 docViewport.replaceChildren();
-                setDocStatus("File Excel không có sheet hiển thị.", true);
+                setDocStatus("Excel file has no visible sheets.", true);
                 return;
             }
 
@@ -1546,13 +1546,13 @@
             const sheetTabBar = document.createElement("div");
             sheetTabBar.className = "xlsx-sheet-tabs";
             sheetTabBar.setAttribute("role", "tablist");
-            sheetTabBar.setAttribute("aria-label", "Danh sách Sheet Excel");
+            sheetTabBar.setAttribute("aria-label", "Excel sheets");
 
             const tableWrapper = document.createElement("div");
             tableWrapper.className = "xlsx-table-wrapper";
             tableWrapper.setAttribute("role", "region");
             tableWrapper.setAttribute("tabindex", "0");
-            tableWrapper.setAttribute("aria-label", "Nội dung bảng tính Excel");
+            tableWrapper.setAttribute("aria-label", "Excel worksheet content");
 
             shell.append(sheetTabBar, tableWrapper);
             docViewport.replaceChildren(shell);
@@ -1702,7 +1702,7 @@
             const focusBtn = document.createElement("button");
             focusBtn.type = "button";
             focusBtn.className = "doc-tool-btn doc-tool-primary";
-            focusBtn.textContent = "Tới ô trích dẫn";
+            focusBtn.textContent = "Jump to cited cell";
             focusBtn.addEventListener("click", () => {
                 if (resolvedSheetName) {
                     for (let idx = 0; idx < sheets.length; idx++) {
@@ -1725,7 +1725,7 @@
                 if (resolvedSheetName) {
                     sheetPrefix = resolvedSheetName + "!";
                 }
-                rangeBadge.textContent = "Vùng: " + sheetPrefix + targetInfo.rangeText;
+                rangeBadge.textContent = "Range: " + sheetPrefix + targetInfo.rangeText;
                 leftGroup.appendChild(rangeBadge);
             }
 
@@ -1737,8 +1737,8 @@
             const searchInput = document.createElement("input");
             searchInput.type = "search";
             searchInput.className = "doc-search-input";
-            searchInput.placeholder = "Tìm trong Sheet...";
-            searchInput.setAttribute("aria-label", "Tìm kiếm trong Sheet Excel");
+            searchInput.placeholder = "Search sheet...";
+            searchInput.setAttribute("aria-label", "Search inside Excel sheet");
             const searchCount = document.createElement("span");
             searchCount.className = "doc-search-count";
             const searchNextBtn = document.createElement("button");
@@ -1794,7 +1794,7 @@
             downloadLink.href = buildRawFileUrl(item);
             downloadLink.target = "_blank";
             downloadLink.rel = "noopener noreferrer";
-            downloadLink.textContent = "Tải file Excel ↗";
+            downloadLink.textContent = "Download Excel ↗";
 
             rightGroup.append(searchWrap, downloadLink);
             docToolbar.append(leftGroup, rightGroup);
@@ -1814,11 +1814,11 @@
             const renderToken = citationDrawerState.renderToken;
             clearActiveObserver();
 
-            let badgeText = "Nguồn trích dẫn";
+            let badgeText = "Cited source";
             if (item.label) {
                 badgeText = item.label;
             } else if (item.index) {
-                badgeText = "[Nguồn " + item.index + "]";
+                badgeText = "[Source " + item.index + "]";
             }
             badgeEl.textContent = badgeText;
             typeEl.textContent = chunkTypeLabel(item.chunk_type);
@@ -1828,7 +1828,7 @@
                 docTitle = sourceFileName(item.source);
             }
             if (!docTitle) {
-                docTitle = "Chi tiết tài liệu trích dẫn";
+                docTitle = "Citation Document Details";
             }
             titleEl.textContent = docTitle;
 
@@ -1874,9 +1874,9 @@
                     if (tabItem.label) {
                         tabBtn.textContent = tabItem.label;
                     } else if (tabItem.index) {
-                        tabBtn.textContent = "[Nguồn " + tabItem.index + "]";
+                        tabBtn.textContent = "[Source " + tabItem.index + "]";
                     } else {
-                        tabBtn.textContent = "Nguồn " + (idx + 1);
+                        tabBtn.textContent = "Source " + (idx + 1);
                     }
                     tabBtn.addEventListener("click", () => {
                         citationDrawerState.activePos = idx;
@@ -1903,13 +1903,13 @@
                 link.href = legalSource;
                 link.target = "_blank";
                 link.rel = "noopener noreferrer";
-                link.textContent = "Mở văn bản trên Thư Viện Pháp Luật ↗";
+                link.textContent = "Open document on Thu Vien Phap Luat ↗";
                 docToolbar.append(link);
-                setDocStatus("Đoạn trích từ kết quả tìm kiếm web.");
+                setDocStatus("Excerpt from web search results.");
                 return;
             }
             if (!rawSource || !fileType) {
-                setDocStatus("Nguồn trích dẫn này không gắn với tệp PDF, Word hoặc Excel gốc.");
+                setDocStatus("This citation is not linked to a local PDF, Word, or Excel file.");
                 return;
             }
             if (fileType === "pdf") {
@@ -1926,11 +1926,11 @@
             if (citationDrawerState.evidenceCollapsed) {
                 workspace.classList.add("evidence-collapsed");
                 toggleEvidenceBtn.setAttribute("aria-pressed", "true");
-                toggleEvidenceBtn.textContent = "Hiện đoạn Chunk";
+                toggleEvidenceBtn.textContent = "Show Chunk Excerpt";
             } else {
                 workspace.classList.remove("evidence-collapsed");
                 toggleEvidenceBtn.setAttribute("aria-pressed", "false");
-                toggleEvidenceBtn.textContent = "Mở rộng tài liệu";
+                toggleEvidenceBtn.textContent = "Expand document";
             }
         });
 
@@ -1952,7 +1952,7 @@
             if (!active || !active.excerpt) {
                 return;
             }
-            copyText(active.excerpt, copyBtn, "Sao chép");
+            copyText(active.excerpt, copyBtn, "Copy");
         });
 
         dialog.addEventListener("close", () => {

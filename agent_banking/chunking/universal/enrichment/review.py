@@ -34,6 +34,7 @@ _REVIEW_WINDOW_BYTES = _REVIEW_CFG["window_bytes"]
 
 
 def review_headings(enricher, ir, cloud_json):
+    """Validate proposed heading-level changes with the decision model and revert rejected edits."""
     by_id = {block["id"]: block for block in ir["blocks"]}
     changed = [proposal for proposal in ir.get("structure_proposals", [])
                if proposal["native_level"] != proposal["proposed_level"]]
@@ -58,6 +59,7 @@ def review_headings(enricher, ir, cloud_json):
             q_spec["instructions"] = render_prompt(q_spec["instructions"], index=index)
             questions["heading_" + str(index)] = q_spec
         def operation():
+            """Send one heading review batch to the decision model endpoint."""
             return cloud_json(endpoint.url.rstrip("/") + "/systemone", endpoint.api_key,
                               {"model": endpoint.model, "state": {"candidates": evidence}, "questions": questions},
                               timeout=_REVIEW_CFG["decision_timeout"])
@@ -78,6 +80,7 @@ def review_headings(enricher, ir, cloud_json):
 
 
 def _source_observations(ir):
+    """Yield source review warnings paired with previews of their referenced native blocks."""
     by_id = {block["id"]: block for block in ir["blocks"]}
     max_evidence = _REVIEW_CFG["observation_max_evidence"]
     chunk_step = _REVIEW_CFG["observation_chunk_step"]
@@ -101,6 +104,7 @@ def _source_observations(ir):
 
 
 def _review_state(ir):
+    """Build the compact document-level state payload for extraction routing."""
     coverage = ir.get("deterministic_coverage", {})
     err_chars = _REVIEW_CFG["structural_error_code_chars"]
     max_errs = _REVIEW_CFG["max_structural_errors"]
@@ -116,7 +120,9 @@ def _review_state(ir):
 
 
 def _observation_windows(ir, state):
+    """Partition source observations into byte-bounded windows for decision review."""
     def size(observations):
+        """Return the UTF-8 byte length of the serialized state with observations."""
         return len(json.dumps({**state, "source_observations": observations}, ensure_ascii=False).encode("utf-8"))
 
     compact_chars = _REVIEW_CFG["observation_compact_text_chars"]
@@ -138,10 +144,12 @@ def _observation_windows(ir, state):
 
 
 def _route(result):
+    """Extract the chosen review route string from a decision response."""
     return result["answers"]["review_route"]["choice"]
 
 
 def review_extraction(enricher, ir, cloud_json):
+    """Evaluate extraction quality across observation windows and select the strictest route."""
     endpoint = optional_model_call(ir, "review_route", lambda: model_primary("chunking.decision"))
     if endpoint is None:
         ir["decision_review"] = {"status": "unavailable"}
@@ -162,9 +170,11 @@ def review_extraction(enricher, ir, cloud_json):
     windows = _observation_windows(ir, state)
 
     def route(window):
+        """Request a cached review route decision for one observation window."""
         evidence = {**state, "source_observations": window}
 
         def operation():
+            """Call the /systemone endpoint for one extraction review window."""
             return cloud_json(endpoint.url.rstrip("/") + "/systemone", endpoint.api_key,
                               {"model": model, "state": evidence, "questions": questions},
                               timeout=_REVIEW_CFG["decision_timeout"])
@@ -235,6 +245,7 @@ def adjudicate_repair(enricher, ir, initial, state, observations, cloud_json):
                 "task": task}
     identifiers = {block["id"] for block in ir["blocks"]}
     def validate(value):
+        """Validate the adjudication route, reason, and referenced source block IDs."""
         if (not isinstance(value, dict) or value.get("route") not in ROUTES
                 or not isinstance(value.get("reason"), str) or not value["reason"].strip()):
             raise ValueError("Invalid extraction adjudication")
@@ -251,6 +262,7 @@ def adjudicate_repair(enricher, ir, initial, state, observations, cloud_json):
     adj_max_tokens = _ADJ_CFG["max_tokens"]
     adj_temp = _ADJ_CFG["temperature"]
     def adjudicate():
+        """Call the text LLM to adjudicate a repair route with bounded retry feedback."""
         messages = [{"role": "system", "content": STRUCTURE_SYSTEM_PROMPT},
                     {"role": "user", "content": json.dumps(evidence, ensure_ascii=False)}]
         attempt_budget = CloudAttempts()
@@ -282,6 +294,7 @@ def adjudicate_repair(enricher, ir, initial, state, observations, cloud_json):
     decision_endpoint = model_primary("chunking.decision")
     decision_model = decision_endpoint.model
     def confirm():
+        """Ask the decision model to confirm or reject the text LLM adjudication."""
         return cloud_json(decision_endpoint.url.rstrip("/") + "/systemone", decision_endpoint.api_key,
                           {"model": decision_model, "state": confirmation_state, "questions": questions},
                           timeout=_REVIEW_CFG["decision_timeout"])
@@ -296,6 +309,7 @@ def adjudicate_repair(enricher, ir, initial, state, observations, cloud_json):
 
 
 def evidence_preview(text, maximum):
+    """Truncate long text symmetrically in the middle using the configured omission marker."""
     if len(text) <= maximum:
         return text
     if maximum <= len(OMISSION) + 1:
@@ -306,6 +320,7 @@ def evidence_preview(text, maximum):
 
 
 def table_preview(grid, rows=_DEFAULT_ROWS, *, native=False):
+    """Return a row- and column-bounded preview of a table grid with optional language masking."""
     result = []
     for row in grid[:rows]:
         preview_row = []
@@ -319,12 +334,14 @@ def table_preview(grid, rows=_DEFAULT_ROWS, *, native=False):
 
 
 def record_model_warning(ir, stage, error_type):
+    """Log and record a non-fatal warning when an optional model stage falls back."""
     logger.warning("Optional chunking stage %s kept source defaults (%s)", stage, error_type)
     if ir is not None:
         ir.setdefault("model_warnings", []).append({"stage": stage, "error_type": error_type})
 
 
 def optional_model_call(ir, stage, operation):
+    """Execute an optional model call, recording a warning and returning None on expected failures."""
     try:
         return operation()
     except (ModelFallbackError, TimeoutError, ConnectionError, ValueError, TypeError, KeyError) as error:
@@ -333,6 +350,7 @@ def optional_model_call(ir, stage, operation):
 
 
 def annotate_page_quality(chunks, document):
+    """Flag chunks touching OCR pages or embedded DOCX images marked incomplete or unavailable."""
     uncertain = {review["page_index"] for review in document.get("page_reviews", [])
                  if review.get("incomplete") or review.get("content") == "unavailable"}
     uncertain_images = {review.get("asset_sha256") for review in document.get("docx_image_reviews", [])

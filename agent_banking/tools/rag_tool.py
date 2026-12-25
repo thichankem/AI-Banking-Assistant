@@ -13,15 +13,11 @@ from agent_banking.retrieval.hybrid_retriever import HybridRetriever, RetrievalU
 from agent_banking.retrieval.policy_graph import GRAPH_FILENAME, expand_links
 from agent_banking.retrieval.policy_versions import PolicyVersions
 from agent_banking.tools.excel_fee_search import (
-    _CORPORATE_FEE_QUERY_CUES,
     _FEE_TABLE_CUES,
     _PIN_STOPWORDS,
-    _ROMAN_HIERARCHY_TOKENS,
     _source_stem,
     chunk_excel_sheet_key as _chunk_excel_sheet_key,
     exact_excel_fee_evidence as _exact_excel_fee_evidence,
-    excel_marker_depth as _excel_marker_depth,
-    is_corporate_fee_query as _is_corporate_fee_query,
     maybe_auto_excel_summary as _maybe_auto_excel_summary,
 )
 from agent_banking.tools.excel_rows import lookup_excel_rows
@@ -66,12 +62,14 @@ _DOC_CODE_PREFIXES = frozenset(("bc", "bh", "bp", "gd", "hdsd", "ml", "nv", "pl"
 
 
 def _unwrap_chunk(item):
+    """Return the inner chunk dictionary when item wraps it under the 'chunk' key."""
     if isinstance(item, dict):
         return item.get("chunk", item)
     return item
 
 
 def _chunks_linked(left: dict, right: dict) -> bool:
+    """Return True when left and right are doubly linked adjacent chunks."""
     return (
         left.get("next_chunk_id") == right.get("chunk_id")
         and right.get("prev_chunk_id") == left.get("chunk_id")
@@ -79,6 +77,7 @@ def _chunks_linked(left: dict, right: dict) -> bool:
 
 
 def _scopes_compatible(ch_a: dict, ch_b: dict) -> bool:
+    """Return True if two chunks share a publication scope or both omit scope metadata."""
     scopes_a = set((ch_a.get("business_metadata") or {}).get("publication_scopes", ()))
     scopes_b = set((ch_b.get("business_metadata") or {}).get("publication_scopes", ()))
     if not scopes_a and not scopes_b:
@@ -87,6 +86,7 @@ def _scopes_compatible(ch_a: dict, ch_b: dict) -> bool:
 
 
 def _table_id_of(chunk: dict) -> str:
+    """Return the table_id string from chunk.table_data, or an empty string."""
     td = chunk.get("table_data")
     if isinstance(td, dict):
         return str(td.get("table_id") or "")
@@ -123,6 +123,7 @@ def _parse_source_code(text: str):
 
 
 def _is_structural_number_token(token: str) -> bool:
+    """Return True if token is 1-3 ASCII digits optionally followed by a single lowercase letter."""
     if not token or not token.isascii():
         return False
     digit_len = 0
@@ -152,7 +153,7 @@ def _extract_structural_targets(folded_key: str) -> set:
 
 
 def _find_query_page_spans(text: str) -> list:
-    """Locate 'trang [số] N' or 'page N' spans (1 <= N <= 9999) without regex."""
+    """Locate 'trang [so] N' or 'page N' spans (1 <= N <= 9999) without regex."""
     if not text:
         return []
     tokens = []
@@ -192,10 +193,12 @@ def _find_query_page_spans(text: str) -> list:
 
 
 def _extract_query_pages(text: str) -> set:
+    """Return the set of page number strings explicitly referenced in text."""
     return {page_str for _, _, page_str in _find_query_page_spans(text)}
 
 
 def _strip_query_page_mentions(text: str) -> str:
+    """Replace explicit page-reference spans in text with single spaces."""
     spans = _find_query_page_spans(text)
     if not spans:
         return text
@@ -208,7 +211,10 @@ def _strip_query_page_mentions(text: str) -> str:
 
 
 class AmbiguousSource(ValueError):
+    """Raised when a requested source basename matches multiple indexed documents."""
+
     def __init__(self, sources):
+        """Store the sorted list of ambiguous source identifiers."""
         super().__init__("Source basename is ambiguous; use the complete source label")
         self.sources = sorted(sources)
 
@@ -233,6 +239,7 @@ def _score_explicit_code_chunk(
     ch: dict, q_words: set[str], q_bigrams: set[str], q_num_tokens: set[str],
     wants_numbers: bool, code: str, in_candidates: bool = False,
 ) -> tuple[int, set[str]]:
+    """Score a chunk from an explicitly requested document code against query terms and numbers."""
     sec_title = str(ch.get("section_title") or "")
     full_text = sec_title + " " + str(ch.get("content") or "")[:900]
     sec_key = search_key(sec_title)
@@ -285,6 +292,7 @@ def _pin_explicit_doc_codes(query_key, candidates, ranked, related, seen, policy
     )
 
     def _evict_index(src_counts: dict) -> int | None:
+        """Choose the lowest-ranked non-essential reranked index to evict for a pinned chunk."""
         for idx in range(len(reranked) - 1, -1, -1):
             r_ch = _unwrap_chunk(reranked[idx])
             if isinstance(r_ch, dict) and src_counts.get(str(r_ch.get("source") or ""), 0) >= 2:
@@ -299,6 +307,7 @@ def _pin_explicit_doc_codes(query_key, candidates, ranked, related, seen, policy
         return None
 
     def _add_pinned_chunk(picked_ch: dict) -> bool:
+        """Insert a pinned explicit-code chunk into reranked (evicting if full) or related results."""
         identity = (picked_ch.get("source"), payload_index_key(picked_ch))
         if reranked is not None:
             if identity in ranked_keys:
@@ -453,6 +462,7 @@ def _reserve_query_targets(candidates, ranked, seen, query):
 
 
 def matches_exact(item: dict, exact: str) -> bool:
+    """Return True if the normalized exact phrase appears in any core text or metadata field."""
     raw = _unwrap_chunk(item)
     meta = raw.get("business_metadata") or {}
     fields = [raw.get(f) for f in ("source", "section_title", "breadcrumb", "content")]
@@ -462,6 +472,7 @@ def matches_exact(item: dict, exact: str) -> bool:
 
 
 def _relevant_result(item):
+    """Apply method-specific lexical, cross-encoder, and dense relevance thresholds to a result."""
     if "relevance_score" not in item:
         return True
     method = item.get("rerank_method")
@@ -476,6 +487,7 @@ def _relevant_result(item):
 
 
 def _extract_item_pages(raw: dict) -> list:
+    """Delegate extraction of page numbers from a raw chunk dictionary."""
     return extract_chunk_pages(raw)
 
 
@@ -512,6 +524,7 @@ def _summarize_rag_items(items, limit=15):
 
 
 def _context_section(chunk, procedure):
+    """Return the enclosing section breadcrumb used to group neighboring chunks."""
     breadcrumb = str(chunk.get("breadcrumb") or "")
     title_key = search_key(str(chunk.get("section_title") or ""))
     step_prefixes = tuple(_RAG_CFG["step_prefixes"])
@@ -524,11 +537,13 @@ def _context_section(chunk, procedure):
 
 
 def _app_guide(chunk):
+    """Return True if the chunk belongs to an app user-guide document."""
     name = str(chunk.get("source") or "").replace("\\", "/").rsplit("/", 1)[-1]
     return search_key(name).startswith(str(_RAG_CFG["app_guide_prefix"]))
 
 
 def _guide_header(chunk):
+    """Return True if the chunk matches the configured app-guide header signature."""
     body = str(chunk.get("content") or "")
     key = search_key(body)
     return (
@@ -539,6 +554,7 @@ def _guide_header(chunk):
 
 
 def _guide_logo(chunk):
+    """Return True if the chunk matches the configured app-guide logo banner signature."""
     title = search_key(str(chunk.get("section_title") or ""))
     body = str(chunk.get("content") or "")
     return (
@@ -549,6 +565,7 @@ def _guide_logo(chunk):
 
 
 def _source_neighbors(anchor, ordered, positions, procedure):
+    """Collect compatible adjacent chunks within the anchor's section up to configured hop limits."""
     position = positions.get(payload_index_key(anchor))
     section = _context_section(anchor, procedure)
     if position is None or not section:
@@ -805,6 +822,7 @@ class BankingRAGTool:
     description: str = RAG_TOOL_DESCRIPTION
 
     def __init__(self, pipeline_instance=None, config=None, use_memory: bool = False):
+        """Attach an existing BankingRAGPipeline or construct a new one from config."""
         if pipeline_instance is not None:
             self.pipeline = pipeline_instance
         else:
@@ -812,6 +830,7 @@ class BankingRAGTool:
             self.pipeline = BankingRAGPipeline(config=config, use_memory=use_memory)
 
     def _source_chunks(self, source, scope):
+        """Resolve a unique source label or code and return its chunks ordered by linked-list pointers."""
         store = getattr(self.pipeline, "vector_store", None)
         if isinstance(store, QdrantBankingStore):
             grouped = store.source_groups(scope)
@@ -869,12 +888,14 @@ class BankingRAGTool:
         return ordered
 
     def _ordered_passages_for(self, source: str, scope: str, policy, all_labels):
+        """Return policy-allowed ordered chunks for source along with their payload-key positions."""
         passages = self._source_chunks(source, scope)
         if policy.enabled:
             passages = [p for p in passages if policy.allows(p, all_labels)]
         return passages, {payload_index_key(p): i for i, p in enumerate(passages)}
 
     def _resolve_source_scope(self, source: str, scope: str, policy, search_query: str, offset, page, reading: bool):
+        """Resolve source filters, ambiguity candidates, policy labels, and reading mode state."""
         filters = {}
         if scope:
             filters["business_metadata.publication_scopes"] = scope
@@ -932,6 +953,7 @@ class BankingRAGTool:
         return filters, labels, source_chunks, source_status, source_candidates, offset, reading
 
     def _apply_llm_query_plan(self, clean_query: str, parsed_q, llm_plan: dict) -> None:
+        """Augment parsed_q's expanded query and BM25 keywords with LLM-planned rewrites and terms."""
         rewritten = str(llm_plan.get("rewritten_query") or "").strip()
         sem_terms = [str(t).strip() for t in (llm_plan.get("semantic_terms") or ()) if str(t).strip()]
         exp_base = str(getattr(parsed_q, "expanded_query", "") or clean_query)
@@ -962,7 +984,9 @@ class BankingRAGTool:
 
     @staticmethod
     def _ensure_decomposed_coverage(reranked: list, candidates: list, decomposed_batches: list, top_k: int) -> None:
+        """Ensure each decomposed sub-query batch contributes at least one entry in reranked results."""
         def _cand_ident(item):
+            """Return the (source, payload_index_key) identity tuple for a candidate item."""
             raw = _unwrap_chunk(item)
             if isinstance(raw, dict):
                 return (str(raw.get("source") or ""), payload_index_key(raw))
@@ -1016,6 +1040,7 @@ class BankingRAGTool:
     def _expand_neighbors_and_tables(
         self, ranked, related, ordered, seen, procedure, top_k, related_limit, contact, query_key, policy, all_labels, scope
     ):
+        """Populate related chunks with app-guide headers, linked table slices, section neighbors, and VAT notes."""
         if related_limit and contact and ranked:
             anchor = ranked[0]
             name = anchor.get("source")
@@ -1037,6 +1062,7 @@ class BankingRAGTool:
         deferred_neighbors = []
 
         def _add_or_defer(chunk_obj: dict, anchor_id: str) -> None:
+            """Append a neighbor chunk while under neighbor_cap, or defer it for backfill."""
             ident = (chunk_obj.get("source"), payload_index_key(chunk_obj))
             if ident in seen:
                 return
@@ -1119,6 +1145,7 @@ class BankingRAGTool:
             self._attach_vat_note(ranked, related, ordered, seen, policy, all_labels, scope)
 
     def _attach_vat_note(self, ranked, related, ordered, seen, policy, all_labels, scope) -> None:
+        """Attach the fee-schedule VAT note chunk when fee results lack an explicit GTGT/10% mention."""
         all_chunks = [*ranked, *(_unwrap_chunk(it) for it in related)]
         for ch in all_chunks:
             if isinstance(ch, dict) and ("gtgt" in search_key(str(ch.get("content") or "")) or "10%" in str(ch.get("content") or "")):
@@ -1144,6 +1171,7 @@ class BankingRAGTool:
                         return
 
     def _format_docs_and_citations(self, reranked, related, ordered, graph_annotations, policy, all_labels, score_precision):
+        """Normalize primary and related chunk items into output document dicts, source set, and citations."""
         default_source = TOOL_TEMPLATES["rag_default_source_label"]
         docs, sources, citations = [], set(), []
         for idx, item in enumerate([*reranked, *related]):
@@ -1360,6 +1388,7 @@ class BankingRAGTool:
         retriever, retrieval_errors, query_embeddings = self.pipeline.retriever, [], {}
 
         def _retrieve_with_weight(query_obj, eff_top, eff_cand, fdict, d_weight=None):
+            """Run the hybrid retriever with policy filtering, optional dense weight, and error capture."""
             if policy.enabled and not labels:
                 return []
             opts = {}
@@ -1379,6 +1408,7 @@ class BankingRAGTool:
             return items
 
         def search(query_obj):
+            """Retrieve candidates using the LLM-planned dense weight and restrict to allowed source chunks."""
             d_w = None
             if isinstance(llm_plan, dict) and llm_plan.get("method") == "llm_model":
                 d_w = llm_plan.get("dense_weight")
@@ -1542,7 +1572,7 @@ class BankingRAGTool:
                     if exact and not matches_exact(row, exact):
                         continue
                     row_ch = _unwrap_chunk(row)
-                    if explicit_row_q and isinstance(row_ch, dict) and str(row_ch.get("content") or "").startswith("Vị trí dòng Excel:"):
+                    if explicit_row_q and isinstance(row_ch, dict) and str(row_ch.get("content") or "").startswith(("Excel row location:", "Vị trí dòng Excel:")):
                         promoted.append({"chunk": row_ch, "relevance_score": 1.0, "rerank_score": 1.0, "rerank_method": "exact_excel_row"})
                     else:
                         related.append(row)
@@ -1673,6 +1703,7 @@ class BankingRAGTool:
 
     @staticmethod
     def _next_offset(offset, count, total):
+        """Return the next pagination offset when more items remain, or None."""
         if offset is not None and offset + count < total:
             return offset + count
         return None

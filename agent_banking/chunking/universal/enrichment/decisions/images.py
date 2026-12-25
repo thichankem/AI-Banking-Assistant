@@ -13,6 +13,7 @@ _DECISION_REASON = settings.get("chunking.enrichment.image_context.decision_reas
 
 
 def _attach_caption(ir, caption_block, target_block, existing):
+    """Copy a caption onto a visual target block and record its caption_of relation."""
     target_block["caption"] = caption_block["text"]
     if target_block["type"] == "image" and "image" in target_block:
         target_block["image"]["caption"] = caption_block["text"]
@@ -64,6 +65,7 @@ def attach_visual_captions(ir, ask_decisions, cache=None):
 
 
 def adjacent_source(blocks, index, distance, kinds):
+    """Return a neighboring block matching kinds, region, and page, or None."""
     neighbor = index + distance
     if not 0 <= neighbor < len(blocks):
         return None
@@ -77,18 +79,21 @@ def adjacent_source(blocks, index, distance, kinds):
 
 
 def _text(block):
+    """Return stripped text for a block, or an empty string if block is None."""
     if block is None:
         return ""
     return block.get("text", "").strip()
 
 
 def _native_title(info):
+    """Return the original source title prior to any decision-model override."""
     if info.get("title_source") == "decision_model":
         return info.get("source_title", "")
     return info.get("title", "")
 
 
 def _image_inputs(ir):
+    """Yield body image blocks alongside their heading, neighbors, preceding paragraphs, and captions."""
     blocks = ir["blocks"]
     by_id = {block["id"]: block for block in blocks}
     captions = {}
@@ -125,6 +130,7 @@ def _image_inputs(ir):
 
 
 def _record_evidence(context, choice, bundle, model, ir, existing):
+    """Persist literal title/context evidence and bundling metadata for an image block."""
     block, heading, preceding, following, paragraphs, explicit = context
     info = block["image"]
     original_title = _native_title(info)

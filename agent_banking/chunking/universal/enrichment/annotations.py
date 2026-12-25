@@ -14,10 +14,12 @@ class OptionalContextReferenceError(ValueError):
 
 
 def _known(identifier, choices):
+    """Return whether identifier is a string present in choices."""
     return isinstance(identifier, str) and identifier in choices
 
 
 def _validate_heading_levels(items, supplied, editable):
+    """Validate proposed heading levels against editable paragraph/heading blocks."""
     levels = {}
     for item in items:
         identifier = item.get("block_id")
@@ -34,6 +36,7 @@ def _validate_heading_levels(items, supplied, editable):
 
 
 def _validate_context(item, editable, sources, native_text):
+    """Validate context quote substrings and source block references for an editable block."""
     target = item.get("block_id")
     if not _known(target, editable):
         raise ValueError("Context target must be an editable block ID")
@@ -56,6 +59,7 @@ def _validate_context(item, editable, sources, native_text):
 
 
 def validate_annotations(result, window, native_text, *, quarantine_context=False):
+    """Validate all structure annotation arrays against the supplied window and source text."""
     if not isinstance(result, dict):
         raise ValueError("Structure response must be an object")
     for key in ANNOTATION_ARRAYS:
@@ -105,6 +109,7 @@ def _clean_identifier(value):
 
 
 def _clean_identifier_list(values):
+    """Strip separator punctuation from each entry in an identifier list."""
     if not isinstance(values, list):
         return values
     return [_clean_identifier(value) for value in values]
@@ -205,6 +210,7 @@ def filter_optional_annotations(result, window, native_text):
 
 
 def apply_annotations(ir, results, native_ids, by_id):
+    """Apply validated heading levels, relations, warnings, context quotes, and OCR reading orders."""
     proposed = {}
     warnings = {}
     related = {(item["from"], item["to"], item["type"]) for item in ir["relations"]}

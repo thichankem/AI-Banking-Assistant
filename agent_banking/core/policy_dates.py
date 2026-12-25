@@ -149,12 +149,14 @@ def _build_iso_date(year, month, day):
 
 
 def _skip_space(text, pos):
+    """Advance pos past consecutive whitespace characters."""
     while pos < len(text) and text[pos].isspace():
         pos += 1
     return pos
 
 
 def _date_word_end(text, pos, word):
+    """Skip a matching ASCII-folded date keyword followed by whitespace, else return pos."""
     end = pos + len(word)
     if end < len(text) and text[end].isspace() and search_key(text[pos:end]) == word:
         return _skip_space(text, end)
@@ -219,7 +221,7 @@ def _try_parse_date_at(text, start_idx, *, reject_invalid=False):
 
 
 def parse_calendar_date(raw_date):
-    """Parse a calendar date string (YYYY-MM-DD, DD/MM/YYYY, DD tháng MM năm YYYY) -> ISO YYYY-MM-DD or None."""
+    """Parse a calendar date string (YYYY-MM-DD, DD/MM/YYYY, or Vietnamese day-month-year) into ISO YYYY-MM-DD or None."""
     if not raw_date:
         return None
     text = normalize("NFC", str(raw_date)).strip()
@@ -348,7 +350,7 @@ def policy_query_date(query, as_of=None, *, today=None):
     if yesterday >= 0 and not _is_event_date(padded_norm, yesterday + 1, yesterday + len(" hom qua")):
         return current_day - timedelta(days=1), current_day
 
-    # Prevent 'thực hiện tại (quầy)' -> 'thuc hien tai' from false-matching 'hien tai'.
+    # Prevent 'thuc hien tai (counter)' from false-matching 'hien tai' (current).
     time_padded = padded_norm.replace(" thuc hien tai ", " ")
     for cur_phrase in _CURRENT_TIME_PHRASES:
         if _contains_token_phrase(time_padded, cur_phrase):
@@ -403,6 +405,7 @@ def _strip_vietnamese_for_match(clause):
 
 
 def _ends_with_date_trigger(prefix, trigger):
+    """Return True when folded prefix ends with trigger (with or without trailing 'ngay')."""
     trigger = trigger.rstrip(":")
     return (" " + prefix).endswith((" " + trigger, " " + trigger.removesuffix(" ngay"), " " + trigger + " ngay"))
 
@@ -443,7 +446,7 @@ def _extract_clause_dates(clause, source_is_circular=False):
             is_promo = True
             break
 
-    # Skip dates explicitly attached to another statutory/external norm ("Thông tư...", "Luật...", "Nghị định...")
+    # Skip dates explicitly attached to another statutory/external norm (Circular, Law, Decree).
     if not is_self and not source_is_circular:
         check_prefix = padded
         for trig in _START_TRIGGERS + _END_TRIGGERS:
@@ -528,7 +531,7 @@ def _chunk_location_label(chunk):
     bc = str(chunk.get("breadcrumb") or "").strip()
     if bc:
         return bc
-    return "Tài liệu"
+    return "Document"
 
 
 def extract_policy_dates(chunks):

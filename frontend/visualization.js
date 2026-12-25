@@ -15,7 +15,7 @@ function buildDataTable(visual) {
     const details = document.createElement('details');
     details.className = 'message-visualization-data';
     const summary = document.createElement('summary');
-    summary.textContent = 'Dữ liệu biểu đồ';
+    summary.textContent = 'Chart data';
     details.append(summary);
     details.addEventListener('toggle', () => {
         if (!details.open || details.children.length > 1) return;
@@ -91,7 +91,7 @@ async function show(entry, onSettled) {
             surface.removeAttribute('role');
             surface.removeAttribute('aria-label');
             surface.classList.add('message-visualization-error');
-            surface.textContent = 'Không thể hiển thị hình minh họa.';
+            surface.textContent = 'Unable to display visualization.';
             onSettled();
         }
     } finally {

@@ -14,6 +14,7 @@ NATIVE_TABLE_LOCK = Lock()
 
 
 def _has_soft_hyphen_digit(text):
+    """Return whether text contains a soft hyphen followed by a decimal digit."""
     cursor = text.find("\u00ad")
     while cursor != -1:
         pos = cursor + 1
@@ -26,10 +27,12 @@ def _has_soft_hyphen_digit(text):
 
 
 def unreliable_native_text(text):
+    """Return whether native text contains replacement chars or soft-hyphen digits."""
     return "\ufffd" in text or _has_soft_hyphen_digit(text)
 
 
 def normalized_page_box(page, bounds):
+    """Rotate, clip, and normalize a PDF rectangle to page-relative [0, 1] coordinates."""
     from pymupdf import Rect
     rect = (Rect(bounds) * page.rotation_matrix) & page.rect
     if rect.is_empty:
@@ -40,6 +43,7 @@ def normalized_page_box(page, bounds):
 
 
 def native_text_elements(page, clip=None, *, hidden=None):
+    """Extract native PDF text blocks with script tags and split column-crossing lines."""
     import pymupdf
     flags = pymupdf.TEXTFLAGS_DICT & ~pymupdf.TEXT_PRESERVE_IMAGES & ~pymupdf.TEXT_USE_CID_FOR_UNKNOWN_UNICODE
     if hidden is None:
@@ -126,6 +130,7 @@ def page_requires_scan(page, elements):
 
 
 def _image_area_reaches(boxes, threshold):
+    """Return whether the union area of image rectangles meets threshold."""
     areas = [(right - left) * (bottom - top) for left, top, right, bottom in boxes]
     if sum(areas) < threshold:
         return False
@@ -154,6 +159,7 @@ def _image_area_reaches(boxes, threshold):
 
 
 def furniture_key(element):
+    """Classify an element as a top or bottom margin furniture candidate, or return None."""
     top, bottom = element["bbox"][1], element["bbox"][3]
     text = compact(element["text"])
     if bottom <= _NATIVE_CFG["furniture_top_max"]:
@@ -164,10 +170,12 @@ def furniture_key(element):
 
 
 def furniture_signature(element, key):
+    """Build a repeat-matching key from margin key, rounded box, and font size."""
     return key, tuple(round(value, 2) for value in element["bbox"]), round(element.get("native_font_size", 0), 1)
 
 
 def native_page_number(text):
+    """Parse a margin label into (prefixed, numeric_parts), or return None."""
     text = text.strip("-–— ")
     prefixed = False
     for prefix in _FURNITURE_PREFIXES:
@@ -185,6 +193,7 @@ def native_page_number(text):
 
 
 def is_furniture(element, repeated, page_elements=(), page_number=None, page_count=None):
+    """Return whether a marginal element represents a page number or repeated furniture."""
     key = furniture_key(element)
     if key is None:
         return False
@@ -294,6 +303,7 @@ def native_table_elements(page, *, hidden=None):
 
 
 def native_page(page, repeated_margins):
+    """Combine native text and validated native tables while filtering margin furniture."""
     hidden = hidden_glyphs(page)
     elements = native_text_elements(page, hidden=hidden)
     native = elements

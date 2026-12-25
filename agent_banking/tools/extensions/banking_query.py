@@ -75,6 +75,7 @@ class ParsedQuery:
 
 
 def _has_digit(text: str) -> bool:
+    """Return True if text contains at least one digit character."""
     for ch in text:
         if ch.isdigit():
             return True
@@ -82,6 +83,7 @@ def _has_digit(text: str) -> bool:
 
 
 def _match_sub_rules(lower_q: str, words_set: set, branch: dict) -> tuple:
+    """Match the first sub-intent rule inside a domain branch and return its sub-intent and filters."""
     sub_intent = branch["default_sub_intent"]
     filters = dict(branch.get("suggested_filters", {}))
     for sub in branch.get("sub_rules", ()):
@@ -101,6 +103,7 @@ class BankingQueryParser:
     """
 
     def __init__(self, acronym_dict=None):
+        """Normalize acronym dictionary keys to NFC lowercase and sort longest-first."""
         if acronym_dict is not None:
             raw_dict = acronym_dict
         else:
@@ -681,7 +684,7 @@ def decompose_subqueries(clean_query: str) -> list:
     work = " ".join(unicodedata.normalize("NFC", clean_query).split())
     low = work.lower()
 
-    # 1. Comparison query: "So sánh <chủ đề> giữa <A> và <B>"
+    # 1. Comparison query: "Compare <topic> between <A> and <B>"
     comp_markers = ("so sánh ", "khác nhau ")
     if any(m in low for m in comp_markers) and " giữa " in low:
         giua_idx = low.find(" giữa ")

@@ -33,6 +33,7 @@ _MAX_POOL_SIZE = 32
 
 
 def _close_client_quietly(client) -> None:
+    """Close an HTTP or SDK client if callable, suppressing close errors."""
     if client is None:
         return
     try:
@@ -44,6 +45,7 @@ def _close_client_quietly(client) -> None:
 
 
 def _close_all_pooled_clients() -> None:
+    """Close and clear all thread-local pooled OpenAI clients."""
     with _POOL_LOCK:
         clients = list(_CLIENT_POOL.values())
         _CLIENT_POOL.clear()
@@ -55,6 +57,7 @@ atexit.register(_close_all_pooled_clients)
 
 
 def _evict_pooled_client(pool_key: tuple) -> None:
+    """Remove a pooled client by key and close it outside the pool lock."""
     if pool_key is None:
         return
     with _POOL_LOCK:
@@ -63,6 +66,7 @@ def _evict_pooled_client(pool_key: tuple) -> None:
 
 
 def _get_pooled_openai_client(openai_cls, api_key: str, base_url: str, timeout: float):
+    """Return a cached per-thread OpenAI client and pool key, evicting the oldest entry if full."""
     mod = getattr(openai_cls, "__module__", "") or ""
     if not mod.startswith("openai"):
         return None, None
@@ -97,7 +101,10 @@ def _get_pooled_openai_client(openai_cls, api_key: str, base_url: str, timeout: 
 
 
 class FallbackChatClient:
+    """OpenAI-compatible chat wrapper exposing .chat.completions.create with ordered fallback."""
+
     def __init__(self, module, primary=None, retry_delays=None, *, routed=False):
+        """Resolve the module's model chain, fingerprint, and retry delays."""
         self.module = module
         self.routed = routed
         self.candidates = get_model_chain(module, primary, routed=routed)
@@ -110,9 +117,11 @@ class FallbackChatClient:
         self.completions = self
 
     def create(self, validate=None, *, _candidate=None, _usage=None, **kwargs):
+        """Invoke the chat completion API through fallback candidates with tracing and validation."""
         from openai import OpenAI
 
         def call(candidate):
+            """Execute one completion request against a single candidate and validate its response."""
             payload = dict(kwargs)
             payload["model"] = candidate.model
             acquire_cloud_slot(candidate.model, candidate.url)
@@ -183,6 +192,7 @@ class FallbackChatClient:
         fallback_attempt_idx = 0
 
         def legacy_call(candidate):
+            """Wrap a single candidate attempt in a traced model.attempt span with error metadata."""
             nonlocal _usage, fallback_attempt_idx
             attempt_num = base_attempt + fallback_attempt_idx
             if fallback_attempt_idx > 0 and base_reason == "standard":

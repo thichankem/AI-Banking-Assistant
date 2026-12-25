@@ -10,10 +10,12 @@ from .publication import SUCCESS_STATUSES
 
 
 def is_policy_source(source):
+    """Return whether the source path is a supported PDF or Word policy file."""
     return Path(source).suffix.lower() in {".pdf", ".docx"}
 
 
 def read_policy_metadata(path):
+    """Load and validate declared policy edition metadata from a JSON file."""
     declarations = json.loads(path.read_text(encoding="utf-8-sig"))
     if not isinstance(declarations, dict):
         raise ValueError("Policy metadata must map source paths to edition metadata")
@@ -51,6 +53,7 @@ def read_policy_history(manifest_path, schema_version):
 
 
 def build_policy_revision(source, document, previous, declaration, chunks):
+    """Merge prior state, declarations, and extracted effective dates into a policy revision."""
     digest = document["document_version"]
     revision = {"policy_id": document["document_id"], "document_version": digest,
                 "effective_from": None, "effective_to": None, "effective_date_reference": None,
@@ -111,6 +114,7 @@ def build_policy_revision(source, document, previous, declaration, chunks):
 
 
 def attach_policy_revision(document, chunks, previous=None, declaration=None):
+    """Attach validated policy revision metadata to a PDF or Word document and its chunks."""
     source = document["source"]
     if not is_policy_source(source):
         return None

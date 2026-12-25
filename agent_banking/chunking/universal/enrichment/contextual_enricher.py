@@ -69,6 +69,7 @@ def strip_ui_noise_for_context(text: str) -> str:
 
 
 def _needs_contextual_enrichment(chunk: dict, target_domains: set) -> bool:
+    """Return whether a chunk in target_domains lacks clean, usable situated context."""
     if not isinstance(chunk, dict):
         return False
     bm = chunk.get("business_metadata")
@@ -93,6 +94,7 @@ def _needs_contextual_enrichment(chunk: dict, target_domains: set) -> bool:
 
 
 def _enrich_doc_batch(source: str, batch_chunks: list, doc_outline: str, cache_db_path=None, chat_client=None) -> dict:
+    """Generate and return cleaned situated context summaries for a batch of chunks."""
     payload_items = []
     for ch in batch_chunks:
         cid = str(ch.get("chunk_id") or "")

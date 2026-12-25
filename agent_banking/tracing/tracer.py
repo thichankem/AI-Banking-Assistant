@@ -84,18 +84,17 @@ logger = logging.getLogger(_LOGGER_NAME)
 
 
 def _lbl(key):
+    """Return a configured display label string for the given tracing key."""
     return str(_SPAN_LABELS.get(key) or "")
 
 
 def _span_name(key):
+    """Return the configured LangSmith span name for the given key."""
     return str(_SPAN_CFG.get(key) or key)
 
 
-def _fmt_str(key):
-    return str(_FMT_CFG.get(key) or "")
-
-
 def _ls_msg(key, **kwargs):
+    """Format a configured LangSmith status message template with kwargs."""
     tpl = str(_LS_MSGS.get(key) or "")
     if not tpl:
         return ""
@@ -153,23 +152,6 @@ def _to_langsmith_usage(usage):
     }
 
 
-def _to_float_score(value, default=0.0):
-    if value is None:
-        return float(default)
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return float(default)
-
-
-def _pick_float_score(doc, keys, default=0.0):
-    for key in keys:
-        val = doc.get(key)
-        if val is not None:
-            return _to_float_score(val, default=default)
-    return float(default)
-
-
 def _extract_chunk_trace_fields(raw_item, index=0):
     """Extract normalized universal chunk metadata for LangSmith spans."""
     if isinstance(raw_item, dict):
@@ -177,6 +159,7 @@ def _extract_chunk_trace_fields(raw_item, index=0):
         if not isinstance(c_obj, dict):
             c_obj = raw_item
         def _pick(key, default=None):
+            """Read a field from the normalized chunk dictionary with a default."""
             return c_obj.get(key, default)
         c_vec = _pick("vector")
         if c_vec is None:
@@ -185,6 +168,7 @@ def _extract_chunk_trace_fields(raw_item, index=0):
     else:
         c_obj = raw_item
         def _pick(key, default=None):
+            """Read a field attribute from the chunk object with a default."""
             return getattr(c_obj, key, default)
         c_vec = _pick("vector")
         raw_c_id = _pick("chunk_id")
@@ -259,6 +243,7 @@ def _extract_chunk_trace_fields(raw_item, index=0):
 
 
 def _summarize_vector(vec_seq, fallback_dim):
+    """Compute preview floats, sample floats, L2 norm, and length for a vector."""
     head_floats = int(_FMT_CFG.get("vector_preview_head_floats") or 0)
     sample_floats = int(_FMT_CFG.get("vector_sample_floats") or 0)
     preview_digits = int(_FMT_CFG.get("vector_preview_round_digits") or 0)
@@ -276,6 +261,7 @@ def _summarize_vector(vec_seq, fallback_dim):
 
 
 def _build_chunk_summary_list(raw_chunks):
+    """Aggregate token, character, type, and metadata summaries across chunks."""
     avg_digits = int(_FMT_CFG.get("avg_round_digits") or 0)
     extracted_chunks_list = []
     total_characters = 0
@@ -325,6 +311,7 @@ class OfflineLangSmithClient(Client):
     """In-memory LangSmith Client for offline execution and unit tests."""
 
     def __init__(self, api_url=None, web_url=None):
+        """Initialize an in-memory trace store without opening remote connections."""
         self._api_url = api_url or str(_TRACING_CFG["langsmith_endpoint"])
         self._web_url = web_url or str(_TRACING_CFG["langsmith_web_url"])
         self._api_key = None
@@ -338,6 +325,7 @@ class OfflineLangSmithClient(Client):
         self._lock = Lock()
 
     def create_run(self, **kwargs):
+        """Store a sanitized copy of a newly created run payload in memory."""
         run_id = str(kwargs.get("id") or "")
         if not run_id:
             return
@@ -345,6 +333,7 @@ class OfflineLangSmithClient(Client):
             self._runs[run_id] = _sanitize_value(dict(kwargs))
 
     def update_run(self, run_id, **kwargs):
+        """Merge sanitized non-null fields into an existing stored run record."""
         key = str(run_id)
         with self._lock:
             existing = self._runs.get(key, {"id": key})
@@ -354,9 +343,11 @@ class OfflineLangSmithClient(Client):
             self._runs[key] = existing
 
     def flush(self, timeout=None):
+        """No-op flush for the offline in-memory client."""
         return None
 
     def captured_runs(self, trace_id=None):
+        """Return stored runs, optionally filtered by trace_id."""
         with self._lock:
             items = list(self._runs.values())
         if trace_id is None:
@@ -366,6 +357,7 @@ class OfflineLangSmithClient(Client):
 
 
 def _safe_post(run_tree):
+    """Post a RunTree creation event to LangSmith while swallowing errors."""
     if run_tree is None:
         return
     try:
@@ -375,6 +367,7 @@ def _safe_post(run_tree):
 
 
 def _safe_patch(run_tree):
+    """Patch a RunTree update event to LangSmith while swallowing errors."""
     if run_tree is None:
         return
     try:
@@ -384,6 +377,7 @@ def _safe_patch(run_tree):
 
 
 def _apply_run_metadata(run_tree, attributes):
+    """Attach sanitized metadata, model tags, and usage counts to a RunTree."""
     if run_tree is None or not isinstance(attributes, dict):
         return
     safe_meta = _sanitize_value(attributes)
@@ -400,6 +394,7 @@ def _apply_run_metadata(run_tree, attributes):
 
 
 def _format_rag_documents(items):
+    """Convert retrieved items into LangSmith-style page_content/metadata dicts."""
     docs = []
     for i, item in enumerate(items):
         c_meta = _extract_chunk_trace_fields(item, index=i)
@@ -442,6 +437,7 @@ _STANDARD_SPAN_KEYS = frozenset({
 
 
 def _normalize_debug_spans(raw_spans: list, is_active: bool, now_ns: int) -> list:
+    """Compute hierarchy depth, parent links, offsets, and self durations for spans."""
     root_started_ns = next(
         (sp["started_ns"] for sp in raw_spans if isinstance(sp, dict) and isinstance(sp.get("started_ns"), int)),
         None,
@@ -552,6 +548,7 @@ def _normalize_debug_spans(raw_spans: list, is_active: bool, now_ns: int) -> lis
 
 
 def _collect_debug_span_groups(normalized_spans: list) -> dict:
+    """Group normalized spans into LLM, RAG, tool, graph node, and error buckets."""
     llm_calls, rag_parsers, rag_retrievals, rag_rerankers, rag_embeddings = [], [], [], [], []
     tool_calls, graph_nodes, error_spans, models_used = [], [], [], []
     models_seen = set()
@@ -774,6 +771,7 @@ class LangSmithTraceRun:
         tags=None,
         metadata=None,
     ):
+        """Initialize trace identity, locks, metadata, and client bindings for one run."""
         self.trace_dir = trace_dir
         self.entrypoint = entrypoint
         self.session_ref = fingerprint(session_id)
@@ -873,12 +871,14 @@ class LangSmithTraceRun:
         }
 
     def link_turn(self, state):
+        """Associate an agent_turn_id with the trace and update root run metadata."""
         if self.trace_id and isinstance(state, dict) and state.get("agent_turn_id"):
             self.turn_id = state["agent_turn_id"]
             if self.root_run_tree is not None:
                 self.root_run_tree.set(metadata={"turn_id": self.turn_id})
 
     def result(self, response):
+        """Record final outcome, audit status, and IDs on the response dictionary."""
         if self.trace_id and isinstance(response, dict):
             audit = response.get("audit_status")
             resp_status = response.get("status")
@@ -907,6 +907,7 @@ class LangSmithTraceRun:
         return response
 
     def _build_root_inputs(self):
+        """Build the root RunTree input payload with entrypoint, session, and query."""
         inputs = {"entrypoint": self.entrypoint}
         if self.session_ref:
             inputs["session_ref"] = self.session_ref
@@ -916,6 +917,7 @@ class LangSmithTraceRun:
 
     @contextmanager
     def capture(self):
+        """Context manager governing root RunTree lifecycle, spans, and export."""
         current = _current_run.get()
         if current is not None:
             parent_run = current[0]
@@ -1047,10 +1049,12 @@ class LangSmithTraceRun:
                 self._write_local_record(timestamp, duration_ms)
 
     def _append_span(self, record):
+        """Append a span record to the run's span list under the span lock."""
         with self._spans_lock:
             self.spans.append(record)
 
     def _write_local_record(self, timestamp, duration_ms):
+        """Serialize and append the completed trace record to the local JSONL file."""
         with self._spans_lock:
             spans_copy = _safe_snapshot_obj(self.spans)
         record = {
@@ -1079,6 +1083,7 @@ class LangSmithTraceRun:
 
     @contextmanager
     def span(self, name, /, run_type="chain", **attributes):
+        """Context manager creating and recording a child span under the active run."""
         if not self.enabled or not self._active:
             yield attributes
             return
@@ -1220,6 +1225,7 @@ class LangSmithTraceRun:
     # Unified LangSmith RAG Stage Helpers (query, chunking, embedding, retrieval, rerank, guardrails)
     # ------------------------------------------------------------------
     def _emit_child_run(self, name, run_type, inputs, outputs, metadata, duration_ms=0.0):
+        """Create, post, end, and patch a single-shot child RunTree event."""
         parent_rt = get_current_run_tree() or self.root_run_tree
         if parent_rt is None:
             return
@@ -1234,6 +1240,7 @@ class LangSmithTraceRun:
         _safe_patch(child)
 
     def record_chunking_info(self, total_chunks, max_size=None, strategy=None, duration_ms=None):
+        """Record index-wide chunking configuration metadata as a span and child run."""
         if max_size is None:
             max_size = int(_DEFAULTS_CFG.get("chunking_max_size") or 0)
         if strategy is None:
@@ -1259,6 +1266,7 @@ class LangSmithTraceRun:
         )
 
     def record_chunking(self, file_path, num_chunks, duration_ms, details=None, chunks=None, sample_chunks=None):
+        """Record document chunking statistics and extracted chunk summaries."""
         if details:
             dt_dict = details
         else:
@@ -1315,6 +1323,7 @@ class LangSmithTraceRun:
         query_vector=None,
         chunks=None,
     ):
+        """Record query or batch embedding metrics and optional vector preview."""
         default_embed_model = str(_DEFAULTS_CFG.get("default_embedding_model") or "embedding-1024")
         if model_name:
             chosen_model = model_name
@@ -1373,6 +1382,7 @@ class LangSmithTraceRun:
         )
 
     def record_query_parser(self, input_query, parsed, duration_ms):
+        """Record normalized query text, keywords, acronyms, and legal references."""
         norm_query = getattr(parsed, "normalized_query", getattr(parsed, "raw_query", str(parsed)))
         keywords = getattr(parsed, "keywords", [])
         acronyms = getattr(parsed, "detected_acronyms", getattr(parsed, "expanded_acronyms", []))
@@ -1402,6 +1412,7 @@ class LangSmithTraceRun:
         )
 
     def record_retrieval(self, query, candidates, duration_ms, params=None):
+        """Record hybrid retrieval candidate counts and formatted document previews."""
         doc_count = len(candidates)
         formatted_docs = _format_rag_documents(candidates)
         self._append_span({
@@ -1420,6 +1431,7 @@ class LangSmithTraceRun:
         )
 
     def record_rerank(self, query, candidates, reranked, duration_ms):
+        """Record cross-encoder reranking counts and top reranked documents."""
         formatted_docs = _format_rag_documents(reranked)
         self._append_span({
             "name": _lbl("rerank_display"),
@@ -1438,6 +1450,7 @@ class LangSmithTraceRun:
         )
 
     def record_guardrail_block(self, reason, details=None, duration_ms=0.0):
+        """Record a guardrail block event with reason and optional details."""
         if details:
             dt_str = str(details)
         else:
@@ -1460,6 +1473,7 @@ class LangSmithTraceRun:
         )
 
     def record_guardrail_check(self, layer, is_safe, details=None, duration_ms=0.0):
+        """Record the outcome of a single guardrail inspection layer."""
         if details:
             dt_list = details
         else:
@@ -1489,6 +1503,7 @@ class LangSmithTraceRun:
         is_blocked=False,
         guardrail_trigger=None,
     ):
+        """Finalize trace details, compute latency, and print the terminal summary."""
         if self.finished:
             return
         self.finished = True
@@ -1562,8 +1577,10 @@ def annotate_span(**attributes):
 def trace_stage(name, run_type="chain"):
     """Decorator wrapping a stage function in a child LangSmith span when inside a trace."""
     def decorate(operation):
+        """Wrap operation so it executes inside a child span when tracing is active."""
         @wraps(operation)
         def traced(*args, **kwargs):
+            """Run operation directly if untraced, otherwise inside trace_span."""
             if _current_run.get() is None:
                 return operation(*args, **kwargs)
             with trace_span(name, run_type=run_type):
@@ -1579,6 +1596,7 @@ class BankingTracer:
     """
 
     def __init__(self, config=None):
+        """Load tracing settings, initialize in-memory buffers, and connect LangSmith."""
         self.config = config
         default_enabled = settings.flag("ENABLE_TRACING", bool(_TRACING_CFG["enable_tracing"]))
         self.enabled = bool(getattr(self.config, "ENABLE_TRACING", default_enabled))
@@ -1900,6 +1918,7 @@ class BankingTracer:
         return len(deleted_mem_ids) + extra_persisted_cleared
 
     def _resolve_langsmith_flag(self):
+        """Resolve whether LangSmith tracing is enabled from env vars or config."""
         env_flag = settings.env("LANGSMITH_TRACING", None)
         if not env_flag or not env_flag.strip():
             env_flag = settings.env("LANGCHAIN_TRACING_V2", None)
@@ -1917,6 +1936,7 @@ class BankingTracer:
         return self.trace_dir.resolve() != _DEFAULT_TRACE_DIR.resolve()
 
     def _init_langsmith(self):
+        """Initialize the remote LangSmith client or fall back to OfflineLangSmithClient."""
         if not self._api_key:
             self.is_langsmith_active = False
             logger.debug(_ls_msg("missing_api_key"))
@@ -2032,6 +2052,7 @@ class BankingTracer:
             run.finished = True
 
     def flush(self):
+        """Flush pending trace batches on the active LangSmith client if supported."""
         if self.client is not None and hasattr(self.client, "flush"):
             try:
                 self.client.flush()

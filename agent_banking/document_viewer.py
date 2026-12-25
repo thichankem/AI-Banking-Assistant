@@ -41,7 +41,6 @@ from agent_banking.chunking.universal.extraction.xlsx import package as xlsx_pac
 _W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 _R_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 _A_NS = "http://schemas.openxmlformats.org/drawingml/2006/main"
-_REL_NS = "http://schemas.openxmlformats.org/package/2006/relationships"
 
 _DOC_EXTENSIONS = (".pdf", ".docx", ".xlsx")
 _DOC_INDEX_CACHE = {}
@@ -56,18 +55,22 @@ _CHUNK_CACHE_MAX_ENTRIES = int(_VIEWER_CFG.get("chunk_cache_max_entries", 256))
 
 
 def _w_tag(local: str) -> str:
+    """Build a qualified WordprocessingML XML tag name."""
     return "{" + _W_NS + "}" + local
 
 
 def _r_tag(local: str) -> str:
+    """Build a qualified Office relationship XML tag name."""
     return "{" + _R_NS + "}" + local
 
 
 def _a_tag(local: str) -> str:
+    """Build a qualified DrawingML XML tag name."""
     return "{" + _A_NS + "}" + local
 
 
 def _resolve_tesseract_cmd() -> str | None:
+    """Locate the Tesseract executable on PATH or in configured candidate paths."""
     found = shutil.which("tesseract")
     if found:
         return found
@@ -78,6 +81,7 @@ def _resolve_tesseract_cmd() -> str | None:
 
 
 def _configure_tesseract() -> str | None:
+    """Point pytesseract at a discovered Tesseract binary and return its path."""
     cmd = _resolve_tesseract_cmd()
     if cmd:
         pytesseract.pytesseract.tesseract_cmd = cmd
@@ -139,6 +143,7 @@ def normalize_doc_source(source: str, allowed_exts: tuple[str, ...] = _DOC_EXTEN
 
 
 def is_within_allowed_dirs(resolved: Path, allowed_dirs: list[Path]) -> bool:
+    """Return True if resolved lies under at least one allowed directory."""
     for allowed_dir in allowed_dirs:
         if resolved.is_relative_to(allowed_dir):
             return True
@@ -182,21 +187,11 @@ def find_document_path(
     return None
 
 
-def get_document_type(source: str) -> str:
-    lower = str(source or "").strip().lower()
-    if lower.endswith(".pdf"):
-        return "pdf"
-    if lower.endswith(".docx"):
-        return "docx"
-    if lower.endswith(".xlsx"):
-        return "xlsx"
-    return "unknown"
-
-
 # -----------------------------------------------------------------------------
 # Chunk Fallback Lookup (supports legacy saved sessions lacking provenance)
 # -----------------------------------------------------------------------------
 def _load_knowledge_chunk(chunk_id: str, knowledge_root: Path) -> dict | None:
+    """Look up a chunk record by chunk_id from a cached all_chunks.json index."""
     if not chunk_id or not knowledge_root.is_dir():
         return None
     doc_id = ""
@@ -292,6 +287,7 @@ def load_document_chunks_for_source(source: str, knowledge_root: Path) -> list[d
 # DOCX Structured HTML Preview (1:1 XPath Mapping + Embedded Media + Tables)
 # -----------------------------------------------------------------------------
 def _parse_docx_relationships(zf: ZipFile, part: str = "word/document.xml") -> dict[str, dict]:
+    """Parse OpenXML relationships for the specified DOCX archive part."""
     rels = {}
     part_path = Path(part)
     rels_name = (part_path.parent / "_rels" / (part_path.name + ".rels")).as_posix()
@@ -318,6 +314,7 @@ def _parse_docx_relationships(zf: ZipFile, part: str = "word/document.xml") -> d
 
 
 def _parse_docx_styles(zf: ZipFile) -> dict[str, dict]:
+    """Parse DOCX style definitions including names, inheritance, and outline levels."""
     styles = {}
     if "word/styles.xml" not in zf.namelist():
         return styles
@@ -354,6 +351,7 @@ def _parse_docx_styles(zf: ZipFile) -> dict[str, dict]:
 
 
 def _resolve_heading_level(style_id: str, styles_map: dict[str, dict]) -> int:
+    """Resolve heading level (1-6) from a paragraph style chain, or 0 if not a heading."""
     visited = set()
     curr = style_id
     while curr and curr not in visited:
@@ -385,6 +383,7 @@ def _resolve_heading_level(style_id: str, styles_map: dict[str, dict]) -> int:
 
 
 def _resolve_docx_media_part(target: str) -> str:
+    """Normalize a relative DOCX media relationship target to an archive path under word/."""
     clean = str(target or "").replace("\\", "/").strip()
     while clean.startswith("/"):
         clean = clean[1:]
@@ -403,6 +402,7 @@ def _resolve_docx_media_part(target: str) -> str:
 
 
 def _render_docx_run(run_el, rels: dict[str, dict], source: str) -> str:
+    """Render a DOCX w:r element to HTML with formatting, inline media, and textboxes."""
     rpr = run_el.find(_w_tag("rPr"))
     is_bold = False
     is_italic = False
@@ -457,7 +457,7 @@ def _render_docx_run(run_el, rels: dict[str, dict], source: str) -> str:
                     chunks.append(
                         '<img class="docx-inline-img" loading="lazy" data-xpath="'
                         + escape_html(blip_xpath)
-                        + '" alt="Hình minh họa trong tài liệu" src="'
+                        + '" alt="Document illustration" src="'
                         + escape_html(media_url)
                         + '">'
                     )
@@ -527,6 +527,7 @@ def _infer_visual_heading_level(p_el, plain_text: str) -> int:
 
 def _collect_docx_inline_nodes(container, rels: dict[str, dict], source: str, outline: list[dict], parts: list[str], plain_parts: list[str],
                                  hidden_run=None) -> None:
+    """Recursively render inline DOCX runs, hyperlinks, math, SDTs, and AlternateContent."""
     for child in content_children(container):
         if is_noncontent(child) or hidden_run is not None and hidden_run(child):
             continue
@@ -599,6 +600,7 @@ def _render_docx_paragraph(
     list_labels=None,
     hidden_run=None,
 ) -> str:
+    """Render a DOCX w:p paragraph element with XPath anchor, alignment, list marker, and heading outline entry."""
     xpath = p_el.getroottree().getpath(p_el)
     ppr = p_el.find(_w_tag("pPr"))
     style_id = ""
@@ -666,11 +668,13 @@ def _render_docx_paragraph(
 
 
 def _iter_docx_tr_cells(tr_el):
+    """Yield cell elements (w:tc) contained in a DOCX table row."""
     yield from table_items(tr_el, _w_tag("tc"))
 
 
 def _render_docx_table(tbl_el, rels: dict[str, dict], styles: dict[str, dict], source: str, outline: list[dict],
                        list_labels=None, hidden_run=None) -> str:
+    """Render a DOCX table element to HTML preserving spans, vertical merges, headers, and shading."""
     tbl_xpath = tbl_el.getroottree().getpath(tbl_el)
     tr_nodes = list(table_items(tbl_el, _w_tag("tr")))
     if not tr_nodes:
@@ -808,7 +812,7 @@ def _render_docx_table(tbl_el, rels: dict[str, dict], styles: dict[str, dict], s
     if body_rows:
         table_inner += "<tbody>" + "".join(body_rows) + "</tbody>"
     return (
-        '<div class="docx-table-wrap" tabindex="0" role="region" aria-label="Bảng dữ liệu trong tài liệu Word">'
+        '<div class="docx-table-wrap" tabindex="0" role="region" aria-label="Data table in Word document">'
         + '<table class="docx-table" data-xpath="' + escape_html(tbl_xpath) + '">'
         + table_inner
         + "</table></div>"
@@ -817,6 +821,7 @@ def _render_docx_table(tbl_el, rels: dict[str, dict], styles: dict[str, dict], s
 
 def _walk_docx_container(container, rels: dict[str, dict], styles: dict[str, dict], source: str, outline: list[dict],
                           list_labels=None, hidden_run=None, in_table=False) -> list[str]:
+    """Walk block-level DOCX children and render paragraphs, tables, and wrapper elements to HTML."""
     html_parts = []
     for child in content_children(container):
         if is_noncontent(child):
@@ -946,6 +951,7 @@ def read_docx_media(doc_path: Path, part_path: str) -> tuple[bytes, str]:
 # XLSX Multi-Sheet Preview + A1 Coordinate Parsing
 # -----------------------------------------------------------------------------
 def _col_index_to_letters(index: int) -> str:
+    """Convert a 1-based Excel column index to A1 column letters."""
     if index < 1:
         return ""
     chars = []
@@ -959,6 +965,7 @@ def _col_index_to_letters(index: int) -> str:
 
 
 def _split_a1_cell(token: str) -> tuple[int, int] | None:
+    """Parse an A1 cell coordinate into (row, col), returning None if invalid."""
     try:
         return xlsx_package.address(str(token or "").strip())
     except ValueError:
@@ -1018,6 +1025,7 @@ def parse_a1_range(range_text: str) -> dict | None:
 
 
 def _format_excel_cell_value(val) -> str:
+    """Format a raw openpyxl cell value as a display string."""
     if val is None:
         return ""
     if isinstance(val, bool):
@@ -1067,6 +1075,7 @@ def render_xlsx_preview(
 
 def _render_xlsx_workbook(package, doc_path, source, target_sheet, target_range,
                           chunk_id, knowledge_root, indexed_chunk):
+    """Build sheet grids, merged cell bounds, frozen headers, and target ranges for an XLSX workbook."""
     workbook = package.xml(package.workbook)
     relationships = package.relationships(package.workbook)
     related = {rel.kind: rel.target for rel in relationships.values() if not rel.external}
@@ -1191,6 +1200,7 @@ def _render_xlsx_workbook(package, doc_path, source, target_sheet, target_range,
                     shared, formats, date1904,
                 )
             def _build_sheet_row(r_idx: int, frozen: bool = False) -> dict:
+                """Build serialized cell metadata for a single worksheet row."""
                 cells_row = []
                 for c_idx in range(col_start, col_end + 1):
                     cell = ws.cell(row=r_idx, column=c_idx)
@@ -1254,6 +1264,7 @@ def _render_xlsx_workbook(package, doc_path, source, target_sheet, target_range,
 # PDF Full Reader Manifest, Page Rendering & Level-2 OCR Passage Locator
 # -----------------------------------------------------------------------------
 def _ocr_cache_connection(cache_db_path: Path) -> sqlite3.Connection:
+    """Open the SQLite WAL cache storing extracted PDF page OCR lines."""
     cache_db_path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(cache_db_path), timeout=30.0, check_same_thread=False)
     conn.execute("PRAGMA journal_mode=WAL")
@@ -1332,6 +1343,7 @@ def render_pdf_region_png(doc_path: Path, page_number: int, bbox: tuple[float, .
 
 
 def _extract_native_pdf_lines(page) -> list[dict]:
+    """Group native PDF word spans into normalized, sorted line bounding boxes."""
     words = page.get_text("words")
     if not words or len(words) < 4:
         return []
@@ -1375,6 +1387,7 @@ def _extract_native_pdf_lines(page) -> list[dict]:
 
 
 def _extract_ocr_pdf_lines(page) -> list[dict]:
+    """Run Vietnamese Tesseract OCR on a PDF page and return normalized line boxes."""
     cmd = _configure_tesseract()
     if not cmd:
         return []
@@ -1499,6 +1512,7 @@ def _build_target_text_for_chunk(
     section_title: str,
     chunk_rec: dict | None,
 ) -> str:
+    """Assemble searchable text from citation metadata, excerpt, and table data."""
     parts = []
     if section_title:
         parts.append(section_title)
@@ -1899,7 +1913,7 @@ def search_pdf_document(
                 "ocr_source": ocr_source,
                 "boxes": [],
                 "focus_box": None,
-                "snippet": "Tìm thấy trong nội dung trang " + str(p_num),
+                "snippet": "Found on page " + str(p_num),
             })
 
     return {"query": query, "matches": matches}

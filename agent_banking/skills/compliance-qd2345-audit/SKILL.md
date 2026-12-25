@@ -1,15 +1,15 @@
 ---
 name: compliance-qd2345-audit
-description: Cross-check parameters of biometric scenarios related to Decision 2345 (QĐ 2345)
+description: Cross-check parameters of biometric scenarios related to Decision 2345 (QD 2345)
   or Circular 50 (TT 50). Use when customers ask about authentication requirements for transactions or new devices.
 compatibility: Operational procedures use authorized tools within A-Bank.
 metadata:
   version: 2.0.0
   a-bank-category: COMPLIANCE
-  a-bank-display-name: Biometric Compliance Audit QĐ 2345 & TT 50
+  a-bank-display-name: Biometric Compliance Audit QD 2345 & TT 50
 ---
 
-# Biometric Compliance Audit QĐ 2345 & TT 50
+# Biometric Compliance Audit QD 2345 & TT 50
 
 ## Instructions
 

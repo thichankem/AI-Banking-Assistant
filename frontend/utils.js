@@ -142,7 +142,16 @@
         const out = [];
         let cursor = 0;
         while (cursor < safeHtml.length) {
-            const openIdx = safeHtml.indexOf("[Nguồn", cursor);
+            const nextSource = safeHtml.indexOf("[Source", cursor);
+            const nextNguon = safeHtml.indexOf("[Nguồn", cursor);
+            let openIdx = -1;
+            if (nextSource >= 0 && nextNguon >= 0) {
+                openIdx = Math.min(nextSource, nextNguon);
+            } else if (nextSource >= 0) {
+                openIdx = nextSource;
+            } else {
+                openIdx = nextNguon;
+            }
             if (openIdx < 0) {
                 out.push(safeHtml.slice(cursor));
                 break;
@@ -169,7 +178,11 @@
                 if (!token) {
                     continue;
                 }
-                if (token.startsWith("Nguồn ")) {
+                if (token.startsWith("Source ")) {
+                    token = token.slice(7).trim();
+                } else if (token.startsWith("Source")) {
+                    token = token.slice(6).trim();
+                } else if (token.startsWith("Nguồn ")) {
                     token = token.slice(6).trim();
                 } else if (token.startsWith("Nguồn")) {
                     token = token.slice(5).trim();
@@ -192,9 +205,9 @@
                 buttons.push(
                     '<button type="button" class="inline-citation-btn" data-cite-idx="'
                     + num
-                    + '" title="Xem đoạn gốc Nguồn '
+                    + '" title="View excerpt Source '
                     + num
-                    + '">[Nguồn '
+                    + '">[Source '
                     + num
                     + ']</button>'
                 );
@@ -467,9 +480,9 @@
                 if (typeof onSuccess === "function") {
                     onSuccess();
                 } else if (btn) {
-                    btn.textContent = "Đã sao chép";
+                    btn.textContent = "Copied";
                     window.setTimeout(() => {
-                        btn.textContent = defaultLabel || "Sao chép";
+                        btn.textContent = defaultLabel || "Copy";
                     }, 1500);
                 }
             }
@@ -488,9 +501,9 @@
                 if (typeof onSuccess === "function") {
                     onSuccess();
                 } else if (btn) {
-                    btn.textContent = "Đã sao chép";
+                    btn.textContent = "Copied";
                     window.setTimeout(() => {
-                        btn.textContent = defaultLabel || "Sao chép";
+                        btn.textContent = defaultLabel || "Copy";
                     }, 1500);
                 }
             }).catch(() => {

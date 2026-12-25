@@ -11,6 +11,7 @@ _MAX_CHARS_MULTIPLIER = settings.get("chunking.planning.parent_context.max_chars
 
 
 def materialize_parents(planner):
+    """Populate parent section children, full projected text, offsets, and table row caches."""
     children_by_parent = defaultdict(list)
     chunks_by_parent = defaultdict(list)
     for identifier, parent in planner.parents.items():
@@ -64,10 +65,12 @@ def windowed_parent_content(planner, chunk, parent):
 
 
 def _same_text(left, right):
+    """Return whether two strings match after collapsing whitespace."""
     return " ".join(left.split()) == " ".join(right.split())
 
 
 def _window(full_content, word_starts, start, end, limit, max_chars):
+    """Slice a word-aligned context window centered around [start, end] within word/char caps."""
     if (not limit or len(word_starts) <= limit) and len(full_content) <= max_chars:
         return full_content
     first_word = max(0, bisect_right(word_starts, start) - 1)
@@ -96,6 +99,7 @@ def _window(full_content, word_starts, start, end, limit, max_chars):
 
 
 def _section_window(planner, chunk, parent):
+    """Extract a bounded context window around chunk within its owning section."""
     full_content = parent["content"]
     child_content = chunk["content"]
     offsets, word_starts, table_rows = planner.parent_text_index[chunk["parent_id"]]
@@ -149,6 +153,7 @@ def _section_window(planner, chunk, parent):
 
 
 def _table_window(table, header, rows, limit, max_chars):
+    """Expand symmetrically to neighboring table rows while staying within word/char limits."""
     left = table["row_start"] - table["header_row_count"]
     right = table["row_end"] - table["header_row_count"]
     wanted = "\n".join([header, *rows[left:right]])
@@ -158,6 +163,7 @@ def _table_window(table, header, rows, limit, max_chars):
         return None
 
     def cost(row):
+        """Return (word_count, char_count_with_newline) for a rendered row."""
         return len(row.split()), len(row) + 1
 
     while True:
@@ -179,12 +185,14 @@ def _table_window(table, header, rows, limit, max_chars):
 
 
 def _subtree_content(planner, parent_id):
+    """Concatenate and cache projected content and word starts for a section subtree."""
     cache = planner._subtree_cache
     if parent_id in cache:
         return cache[parent_id]
     ordered = []
 
     def first_order(identifier):
+        """Return the earliest block reading-order index inside the section subtree."""
         node = planner.parents[identifier]
         orders = [planner.block_order[block_id] for block_id in node["block_ids"] if block_id in planner.block_order]
         if orders:
@@ -196,6 +204,7 @@ def _subtree_content(planner, parent_id):
         return None
 
     def walk(identifier):
+        """Traverse a section and its children in document order, collecting content."""
         node = planner.parents[identifier]
         if node["content"]:
             ordered.append(node["content"])
@@ -215,6 +224,7 @@ def _subtree_content(planner, parent_id):
 
 
 def _ancestor_window(planner, chunk, parent):
+    """Widen context to the nearest enclosing subtree adding text beyond the child chunk."""
     child_content = chunk["content"]
     section_content = parent["content"]
     limit = planner.max_parent_words

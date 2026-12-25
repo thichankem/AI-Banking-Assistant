@@ -23,16 +23,19 @@ _MEM_MESSAGES = settings.prompt_data("agent.messages.memory", {})
 
 
 def memory_view(state: dict) -> dict:
+    """Return session_memory from state or an empty default structure."""
     return state.get("session_memory") or {"summary": "", "notes": {}, "compact_count": 0}
 
 
 def should_compact(history: list[dict]) -> bool:
+    """Return True when chat history exceeds message or character thresholds."""
     if len(history) > MAX_HISTORY_MESSAGES:
         return True
     return len(history) > RECENT_MESSAGES and sum(len(item["content"]) for item in history) > MAX_HISTORY_CHARS
 
 
 def public_memory(state: dict) -> dict:
+    """Return non-sensitive counters summarizing current session memory state."""
     memory = memory_view(state)
     return {
         "note_count": len(memory["notes"]),
@@ -42,12 +45,14 @@ def public_memory(state: dict) -> dict:
 
 
 def valid_key(key: str) -> bool:
+    """Check that a memory note key is non-empty, bounded, and uses allowed chars."""
     return bool(key) and len(key) <= _KEY_MAX_LENGTH and all(
         c in _KEY_ALLOWED_CHARS for c in key
     )
 
 
 def change_note(memory: dict, decision: dict, user_messages: list[str], guard) -> tuple[dict, str]:
+    """Validate and apply a remember or forget mutation to session memory notes."""
     key = decision["key"].strip(" \t\r\n`'\"").lower()
     if not valid_key(key):
         return memory, _MEM_MESSAGES.get("invalid_key", "")
@@ -74,6 +79,7 @@ def change_note(memory: dict, decision: dict, user_messages: list[str], guard) -
 
 
 def compact_memory(state: dict, model, guard) -> tuple[dict, bool]:
+    """Summarize older chat history into session memory, keeping recent messages."""
     history = state.get("chat_history", [])
     memory = memory_view(state)
     if len(history) <= RECENT_MESSAGES:

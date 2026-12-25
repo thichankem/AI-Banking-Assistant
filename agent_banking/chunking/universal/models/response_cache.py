@@ -34,6 +34,7 @@ VALUES (?, ?, ?, ?, ?)
 
 
 def _enable_wal(connection):
+    """Enable SQLite WAL journal mode, retrying transient busy/locked errors until deadline."""
     deadline = time.monotonic() + _WAL_DEADLINE
     while True:
         try:
@@ -47,6 +48,7 @@ def _enable_wal(connection):
 
 
 def _key_is_valid(key):
+    """Return whether key is a non-empty string encodable as UTF-8."""
     if not isinstance(key, str) or not key:
         return False
     try:
@@ -57,6 +59,7 @@ def _key_is_valid(key):
 
 
 def _encode_entry(key, value, width=0, height=0):
+    """Validate and JSON-encode a cache row tuple, returning None if invalid."""
     if not _key_is_valid(key) or value is None:
         return None
     try:
@@ -75,6 +78,7 @@ class PageVisionCache:
     """Store JSON results under their content and configuration fingerprints."""
 
     def __init__(self, db_path=_DEFAULT_DB_PATH, max_l1_entries=_DEFAULT_MAX_L1_ENTRIES):
+        """Initialize the L1 LRU cache and open the backing SQLite database."""
         self.db_path = str(db_path)
         self.max_l1_entries = max_l1_entries
         self._l1_cache = OrderedDict()
@@ -90,6 +94,7 @@ class PageVisionCache:
         self._connection()
 
     def _connection(self):
+        """Return the initialized SQLite connection, invalidating L1 if data_version changed."""
         if self._conn is None:
             connection = sqlite3.connect(self.db_path, timeout=_SQLITE_TIMEOUT, check_same_thread=False)
             try:
@@ -117,6 +122,7 @@ class PageVisionCache:
         return self._conn
 
     def _remember(self, key, encoded):
+        """Insert or promote an encoded entry in the bounded L1 LRU cache."""
         if self.max_l1_entries > 0:
             self._l1_cache[key] = encoded
             self._l1_cache.move_to_end(key)
@@ -124,6 +130,7 @@ class PageVisionCache:
                 self._l1_cache.popitem(last=False)
 
     def get(self, page_sha256):
+        """Return the cached decoded JSON object for page_sha256, or None on miss."""
         if not _key_is_valid(page_sha256):
             return None
         with self._lock:
@@ -167,6 +174,7 @@ class PageVisionCache:
         return self._put_rows(rows)
 
     def _put_rows(self, rows):
+        """Upsert validated rows into SQLite in one transaction and update the L1 cache."""
         if not rows:
             return 0
         created_at = time.time()
@@ -180,6 +188,7 @@ class PageVisionCache:
         return len(rows)
 
     def contains(self, page_sha256):
+        """Return whether page_sha256 is present in either the L1 or SQLite cache."""
         if not _key_is_valid(page_sha256):
             return False
         with self._lock:
@@ -189,6 +198,7 @@ class PageVisionCache:
             ).fetchone() is not None
 
     def delete(self, page_sha256):
+        """Remove page_sha256 from both SQLite and L1 cache, returning False for invalid keys."""
         if not _key_is_valid(page_sha256):
             return False
         with self._lock:
@@ -199,6 +209,7 @@ class PageVisionCache:
         return True
 
     def clear(self):
+        """Delete all entries from both SQLite and the in-memory L1 cache."""
         with self._lock:
             connection = self._connection()
             with connection:
@@ -233,6 +244,7 @@ class PageVisionCache:
         return removed
 
     def stats(self):
+        """Return cache size, hit/miss counters, query count, and hit ratio."""
         with self._lock:
             connection = self._connection()
             hits = self._l1_hits + self._l2_hits
@@ -253,6 +265,7 @@ class PageVisionCache:
             }
 
     def close(self):
+        """Close the SQLite connection and clear in-memory cache state."""
         with self._lock:
             if self._conn is not None:
                 self._conn.close()
@@ -261,7 +274,9 @@ class PageVisionCache:
             self._data_version = None
 
     def __enter__(self):
+        """Return this cache when entering a context manager."""
         return self
 
     def __exit__(self, exc_type, exc_val, exc_tb):
+        """Close the SQLite connection when exiting a context manager."""
         self.close()

@@ -29,7 +29,7 @@ const operations = new Map([
     ['pmt', { calculate: payment, name: 'PMT' }],
     ['declining_interest', {
         calculate: (principal, rate, periods) => principal * rate * (loanPeriods(principal, rate, periods) + 1) / 2,
-        name: 'LÃI_GỐC_ĐỀU',
+        name: 'DECLINING_INTEREST',
     }],
 ]);
 
@@ -66,7 +66,7 @@ function formulaDetails(visual, names) {
     const details = node('details', 'simulator-formulas');
     const table = node('table');
     const heading = table.createTHead().insertRow();
-    for (const label of ['Biến kết quả', 'Công thức']) {
+    for (const label of ['Result variable', 'Formula']) {
         const cell = node('th', null, label);
         cell.scope = 'col';
         heading.append(cell);
@@ -81,14 +81,14 @@ function formulaDetails(visual, names) {
     }
     const scroll = node('div', 'simulator-formula-table');
     scroll.append(table);
-    details.append(node('summary', null, 'Công thức tính'), scroll);
+    details.append(node('summary', null, 'Calculation formulas'), scroll);
     if (visual.calculations.some(item => item.op === 'pmt')) {
         details.append(node('p', 'simulator-note',
-            'PMT = P × r ÷ (1 − (1 + r)⁻ⁿ). P là vốn vay, r là lãi suất mỗi kỳ dưới dạng thập phân và n là số kỳ. Khi r = 0, PMT = P ÷ n.'));
+            'PMT = P x r / (1 - (1 + r)^-n). P is loan principal, r is the decimal rate per period, and n is the number of periods. When r = 0, PMT = P / n.'));
     }
     if (visual.calculations.some(item => item.op === 'declining_interest')) {
         details.append(node('p', 'simulator-note',
-            'LÃI_GỐC_ĐỀU = P × r × (n + 1) ÷ 2. P là vốn vay, r là lãi suất mỗi kỳ dưới dạng thập phân và n là số kỳ.'));
+            'DECLINING_INTEREST = P x r x (n + 1) / 2. P is loan principal, r is the decimal rate per period, and n is the number of periods.'));
     }
     return details;
 }
@@ -151,7 +151,7 @@ function inputControl(item, refresh) {
     slider.max = item.max;
     slider.step = item.step;
     slider.value = item.value;
-    slider.setAttribute('aria-label', `${item.label}, thanh kéo`);
+    slider.setAttribute('aria-label', `${item.label}, slider`);
     const limits = node('div', 'simulator-limits');
     limits.setAttribute('aria-hidden', 'true');
     limits.append(node('span', null, display(item.min, item.unit)), node('span', null, display(item.max, item.unit)));
@@ -173,8 +173,8 @@ function inputControl(item, refresh) {
             slider.setAttribute('aria-valuetext', display(slider.valueAsNumber, item.unit));
             sliderValue.textContent = display(value, '');
         } else {
-            const rule = item.whole ? 'số nguyên' : 'số';
-            error.textContent = `Nhập ${rule} từ ${display(item.min, item.unit)} đến ${display(item.max, item.unit)}.`;
+            const rule = item.whole ? 'an integer' : 'a number';
+            error.textContent = `Enter ${rule} between ${display(item.min, item.unit)} and ${display(item.max, item.unit)}.`;
         }
     }
     update();
@@ -216,14 +216,14 @@ export function renderSimulator(surface, visual) {
             unavailable ||= !Number.isFinite(value);
         }
         status.hidden = !unavailable;
-        status.textContent = unavailable ? 'Một số kết quả chưa tính được với các giá trị hiện tại.' : '';
+        status.textContent = unavailable ? 'Some results cannot be computed for the current values.' : '';
     }
 
-    summary.append(node('p', null, 'Giả định mô phỏng'));
+    summary.append(node('p', null, 'Simulation assumptions'));
     const assumptions = node('ul');
     assumptions.append(...visual.assumptions.map(text => node('li', null, text)));
     summary.append(assumptions);
-    const reset = node('button', 'simulator-reset', 'Khôi phục giá trị ban đầu');
+    const reset = node('button', 'simulator-reset', 'Reset defaults');
     reset.type = 'button';
     reset.addEventListener('click', () => { controls.forEach(control => control.reset()); refresh(); });
     if (visual.layout) {

@@ -27,10 +27,13 @@ class PartialOCRNotImproved(Exception):
 
 
 class PdfExtractor:
+    """Extract PDF documents into IR blocks using native text and/or cloud OCR."""
+
     def __init__(self, asset_dir, cache, vision_client=None, review_client=None,
                  dpi=_PIPELINE["dpi"], max_pages=_PIPELINE["max_pdf_pages"],
                  max_page_pixels=_PIPELINE["max_page_pixels"], use_decision=True, *, search_language="vi", workers=1,
                  review_incomplete=False, previous_partial_pages=0, review_page_indexes=None, native_text_first=None):
+        """Validate PDF extraction limits and configure native-text and OCR options."""
         if isinstance(dpi, bool) or not isinstance(dpi, int) or not _MIN_DPI <= dpi <= _MAX_DPI or isinstance(max_pages, bool) or not isinstance(max_pages, int) or max_pages < 1:
             raise ValueError("PDF limits require " + str(_MIN_DPI) + ".." + str(_MAX_DPI) + " DPI and positive max_pages")
         if isinstance(workers, bool) or not isinstance(workers, int) or workers < 1:
@@ -61,6 +64,7 @@ class PdfExtractor:
         self.native_text_first = bool(native_text_first)
 
     def extract(self, source, source_name):
+        """Extract a PDF byte payload or file path into a structured document IR."""
         import pymupdf
 
         data = source
@@ -166,9 +170,11 @@ class PdfExtractor:
         return ir
 
     def _page_outcomes(self, ir, document, page_indices=None):
+        """Render PDF pages in worker-sized batches and run cloud OCR in parallel."""
         from ...models.text_client import ordered_parallel
 
         def process_rendered(item):
+            """Run cloud OCR for a single rendered page tuple."""
             page_index, pixels, width, height, sha, rotation = item
             return self._read_rendered_page(pixels, width, height, sha, page_index, rotation)
 
@@ -185,6 +191,7 @@ class PdfExtractor:
             del rendered
 
     def _render_page(self, ir, page, page_index):
+        """Render one PDF page to PNG, persist its asset and visual crops, and return metadata."""
         import pymupdf
 
         expected_pixels = math.ceil(page.rect.width * self.dpi / 72) * math.ceil(page.rect.height * self.dpi / 72)
@@ -211,6 +218,7 @@ class PdfExtractor:
         return page_index, pixels, pixmap.width, pixmap.height, sha, page.rotation
 
     def _read_rendered_page(self, pixels, width, height, sha, page_index, rotation):
+        """Invoke cloud visual review for a rendered page and attach error context on failure."""
         try:
             reader = PdfVisualReviewer(self.asset_dir, self.cache, self.vision_client, self.review_client, self.use_decision)
             review_page = self.review_incomplete and (self.review_page_indexes is None or page_index in self.review_page_indexes)
@@ -225,6 +233,7 @@ class PdfExtractor:
             raise
 
     def _append_native(self, ir, element, page, rotation):
+        """Append a natively extracted text or table element and its units to the IR."""
         identifier = ir["document_id"] + ":v" + ir["document_version"][:_PREFIX_HEX_LEN] + ":b" + str(len(ir["blocks"]))
         kind = element["type"]
         if kind == "table":
@@ -256,6 +265,7 @@ class PdfExtractor:
         ir["blocks"].append(block)
 
     def _append(self, ir, element, page, sha, rotation):
+        """Append a cloud-OCR element, provenance metadata, and units to the IR."""
         identifier = ir["document_id"] + ":v" + ir["document_version"][:_PREFIX_HEX_LEN] + ":b" + str(len(ir["blocks"]))
         kind = element["type"]
         block = {"id": identifier, "type": kind, "text": element.get("text", ""), "order": len(ir["blocks"]),
@@ -289,12 +299,14 @@ class PdfExtractor:
         ir["blocks"].append(block)
 
     def _unit(self, ir, block, text, location):
+        """Append a non-empty text unit linked to a block at the given location."""
         if text.strip():
             ir["units"].append({"id": block["id"] + ":u" + str(len(ir["units"])),
                                 "block_id": block["id"], "text": text, **location})
 
 
 def _is_explicit_page_label(text, page_index, page_count, *, allow_bare=True):
+    """Return whether text matches an explicit page-number label for the given page."""
     clean = " ".join(str(text).split()).casefold().strip("-–—|()[] ")
     if not clean or len(clean) > _FURN_CFG["max_page_label_len"]:
         return False

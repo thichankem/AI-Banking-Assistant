@@ -13,6 +13,7 @@ _PIPELINE = settings.get("chunking.pipeline")
 
 
 def chunker_fingerprint(chunker, pipeline_version):
+    """Compute a SHA-256 fingerprint over prompts, settings, models, and source files."""
     from .extraction.pdf import page_review
 
     configuration = {"pipeline": pipeline_version,

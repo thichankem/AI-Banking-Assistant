@@ -25,15 +25,10 @@ from .image_context import (
 from ..models.text_client import (
     CloudAttempts,
     MAX_CLOUD_ATTEMPTS,
-    IncompleteModelResponse,
-    _cloud_json,
     cloud_json,
     ordered_parallel,
-    read_response,
-    strict_json,
     validate_decisions,
 )
-from .annotations import OptionalContextReferenceError as OptionalContextReferenceError
 from .structure import enrich_structure, structure_request_options
 
 
@@ -55,7 +50,10 @@ _DECISION_ROLES = tuple(_ENRICH_CFG["decision_roles"])
 
 
 class ModelEnricher:
+    """Coordinate cached LLM and decision-model annotations on document IRs."""
+
     def __init__(self, cache, vision_client=None, workers=_DEFAULT_WORKERS, use_llm=True, use_decision=True, coverage_validator=None, review_vision_client=None):
+        """Configure enrichment cache, worker concurrency, and enabled model stages."""
         self.cache = cache
         self.workers = max(1, int(workers))
         self.use_llm = use_llm
@@ -64,6 +62,7 @@ class ModelEnricher:
         self.events = []
 
     def _cached(self, role, model, input_data, operation, validator=None):
+        """Run or retrieve a validated, fingerprinted cloud model result from cache."""
         use_decision = role in _DECISION_ROLES
         if use_decision:
             chain = "chunking.decision"
@@ -113,9 +112,11 @@ class ModelEnricher:
         return deepcopy(result)
 
     def _optional_cached(self, ir, role, model, input_data, operation, validator=None):
+        """Invoke _cached while degrading optional stage failures to recorded warnings."""
         return optional_model_call(ir, role, lambda: self._cached(role, model, input_data, operation, validator))
 
     def enrich(self, ir, pages=None):
+        """Run image context, table header, structure, heading review, and decision stages."""
         self.events = []
         ir["image_policy"] = "ignore_standalone_images"
         reviewed_visual = bool(ir.get("page_reviews"))
@@ -141,9 +142,11 @@ class ModelEnricher:
         return ir
 
     def review(self, ir):
+        """Run document-level extraction route review on the IR."""
         self._decision(ir)
 
     def _image_context(self, ir, index, block):
+        """Select verbatim surrounding text supporting an image occurrence via the text LLM."""
         candidates = surrounding_sources(ir, index)
         if not candidates:
             apply_context_selection(block, [], {"include": False, "evidence": [],
@@ -160,8 +163,10 @@ class ModelEnricher:
                  "sources": previews,
                  "task": IMAGE_CONTEXT_TASK_PROMPT}
         def validate(value):
+            """Validate the image context response against candidate previews."""
             validate_context_selection(value, previews)
         def operation():
+            """Call the text LLM with bounded schema-repair retries for image context."""
             messages = [{"role": "system", "content": STRUCTURE_SYSTEM_PROMPT},
                         {"role": "user", "content": json.dumps(state, ensure_ascii=False)}]
             attempt_budget = CloudAttempts()
@@ -186,6 +191,7 @@ class ModelEnricher:
 
     @staticmethod
     def _skip_unassessed_image(block):
+        """Mark an image block as unassessed when context evaluation cannot run."""
         apply_context_selection(block, [], {"include": False, "evidence": [],
                                 "reason": _IMAGE_CFG["unavailable_reason"]}, "")
         block["image"].update(status=CONTEXT_UNAVAILABLE, text_context_assessed=False)
@@ -221,10 +227,12 @@ class ModelEnricher:
                      "allowed_header_row_counts": allowed,
                      "task": TABLE_HEADER_TASK_PROMPT}
             def validate(result):
+                """Ensure the proposed table header row count is an allowed integer."""
                 count = result.get("header_row_count")
                 if type(count) is not int or count not in allowed:
                     raise ValueError("Table header count must be a supplied row count")
             def operation():
+                """Query the text LLM for a table header row count with schema repair."""
                 messages = [{"role": "system", "content": STRUCTURE_SYSTEM_PROMPT},
                             {"role": "user", "content": json.dumps(state, ensure_ascii=False)}]
                 attempt_budget = CloudAttempts()
@@ -253,6 +261,7 @@ class ModelEnricher:
                     continue
                 decision_model = decision_endpoint.model
                 def decision():
+                    """Request decision-model confirmation for the proposed table header count."""
                     return cloud_json(decision_endpoint.url.rstrip("/") + "/systemone", decision_endpoint.api_key,
                                       {"model": decision_model, "state": evidence, "questions": questions},
                                       timeout=_HEADER_CFG["decision_timeout"])
@@ -275,13 +284,17 @@ class ModelEnricher:
                 table["header_detection"] = "model_selected_native_rows"
 
     def _structure(self, ir):
+        """Run windowed structural annotation enrichment on the IR."""
         enrich_structure(self, ir, cloud_json)
 
     def _review_headings(self, ir):
+        """Review proposed heading level changes with the decision model."""
         review_headings(self, ir, cloud_json)
 
     def _decision(self, ir):
+        """Execute document-level extraction route review."""
         review_extraction(self, ir, cloud_json)
 
     def _adjudicate_repair(self, ir, initial, state, observations):
+        """Adjudicate a repair route disagreement between models and deterministic checks."""
         return adjudicate_repair(self, ir, initial, state, observations, cloud_json)

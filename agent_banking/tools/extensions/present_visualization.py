@@ -9,12 +9,14 @@ MAX_ARTIFACT_BYTES = 64 * 1024
 
 
 def _module(artifact):
+    """Return the simulator or visualization module matching the artifact engine."""
     if artifact.get("engine") == "simulator":
         return simulator
     return visualization
 
 
 def present_visualization(artifact: dict) -> dict:
+    """Validate artifact byte size, layout fields, and selection before submission."""
     if (
         len(json.dumps(artifact, ensure_ascii=False, allow_nan=False).encode("utf-8"))
         > MAX_ARTIFACT_BYTES
@@ -29,6 +31,7 @@ def present_visualization(artifact: dict) -> dict:
 
 
 def prepare_presentation(artifact, recent, guard):
+    """Dispatch preparation of an approved visualization or simulator artifact."""
     module = _module(artifact)
     if module is simulator:
         prepare = module.prepare_simulator

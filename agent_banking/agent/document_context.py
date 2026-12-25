@@ -35,6 +35,7 @@ def _unwrap_doc_dict(doc) -> dict:
 
 
 def _clean_md_cell(value) -> str:
+    """Normalize whitespace and escape pipe characters for a Markdown table cell."""
     text = str(value).replace("\r\n", " ").replace("\r", " ").replace("\n", " ")
     text = " ".join(text.split())
     return text.replace("|", "\\|")
@@ -184,6 +185,7 @@ def _render_images_text(images) -> str:
 
 
 def _label_guide_screen(content, source, section, query):
+    """Separate instructions from mock phone screen blocks in HDSD guide chunks."""
     name = source.replace("\\", "/").rsplit("/", 1)[-1]
     if not search_key(name).startswith("hdsd "):
         return content
@@ -304,9 +306,9 @@ def _format_retrieved_doc_context(doc, max_chars=None, query="") -> str:
                         pages.append(p_num)
     if pages:
         pages.sort()
-        header_parts.append("Trang " + ", ".join(str(p) for p in pages))
+        header_parts.append("Page " + ", ".join(str(p) for p in pages))
     elif source_name.lower().endswith(".docx"):
-        header_parts.append("Tài liệu DOCX (không đánh số trang vật lý)")
+        header_parts.append("DOCX document (no physical page numbering)")
     temporal = meta.get("temporal") or {}
     if not isinstance(temporal, dict):
         temporal = {}
@@ -314,37 +316,37 @@ def _format_retrieved_doc_context(doc, max_chars=None, query="") -> str:
     as_of = temporal.get("as_of")
     requested_date = bool(temporal.get("requested_date"))
     if status == "effective":
-        header_parts.append(f"Có hiệu lực ngày {as_of}")
+        header_parts.append(f"Effective on {as_of}")
     elif status == "reference_only":
-        header_parts.append(f"Chỉ tham khảo. Chưa xác minh được bản áp dụng ngày {as_of}")
+        header_parts.append(f"Reference only. Could not verify version effective on {as_of}")
         if not meta.get("legal_evidence_kind"):
             revision = meta.get("policy_revision") or {}
             if revision.get("uploaded_at"):
-                header_parts.append(f"Mốc tải lên {revision['uploaded_at']}")
+                header_parts.append(f"Uploaded at {revision['uploaded_at']}")
             elif revision.get("first_ingested_at"):
-                header_parts.append(f"Mốc nhập kho {revision['first_ingested_at']}")
+                header_parts.append(f"Ingested at {revision['first_ingested_at']}")
             else:
-                header_parts.append("Chưa xác định được bản mới nhất theo mốc tải lên hoặc nhập kho")
+                header_parts.append("Could not determine latest version from upload or ingestion timestamp")
     elif status == "conflict":
-        header_parts.append(f"Chỉ tham khảo. Mốc hiệu lực mâu thuẫn khi tra ngày {as_of}")
+        header_parts.append(f"Reference only. Conflicting effective dates for {as_of}")
     elif status == "latest_available" and requested_date:
         revision = meta.get("policy_revision") or {}
         if revision.get("uploaded_at"):
-            header_parts.append(f"Bản mới nhất trong kho theo mốc tải lên {revision['uploaded_at']}. Chưa rõ ngày hiệu lực")
+            header_parts.append(f"Latest version in store by upload timestamp {revision['uploaded_at']}. Effective date unknown")
         else:
-            header_parts.append(f"Bản mới nhất trong kho theo mốc nhập {revision.get('first_ingested_at')}. Chưa rõ ngày hiệu lực")
+            header_parts.append(f"Latest version in store by ingestion timestamp {revision.get('first_ingested_at')}. Effective date unknown")
     elif status == "order_unknown" and requested_date:
-        header_parts.append("Chưa xác định được thứ tự bản trong kho và ngày hiệu lực")
+        header_parts.append("Version ordering and effective date are unknown")
     if meta.get("legal_evidence_kind") == "search_excerpt":
-        header_parts.append("Đoạn trích tìm kiếm web. Cần đối chiếu điều khoản và tình trạng hiệu lực khi kết luận.")
+        header_parts.append("Web search excerpt. Verify clauses and effective status before concluding.")
     if meta.get("legal_version") == "as_published":
-        header_parts.append("Bản gốc đăng Công báo. Cần đối chiếu sửa đổi và tình trạng hiệu lực trước khi áp dụng.")
+        header_parts.append("Original Official Gazette publication. Verify amendments and effective status before applying.")
     graph = meta.get("graph_link") or {}
     if not isinstance(graph, dict):
         graph = {}
-    relation = {"amends": "sửa đổi", "replaces": "thay thế", "references": "dẫn chiếu"}.get(graph.get("relation"))
+    relation = {"amends": "amends", "replaces": "replaces", "references": "references"}.get(graph.get("relation"))
     if relation and graph.get("from_source") and graph.get("to_source"):
-        header_parts.append(f"Liên kết đã kiểm chứng {graph['from_source']} {relation} {graph['to_source']}")
+        header_parts.append(f"Verified link: {graph['from_source']} {relation} {graph['to_source']}")
 
     meta_tags = []
     if chunk_type and chunk_type != "text":
@@ -387,12 +389,12 @@ def _format_retrieved_doc_context(doc, max_chars=None, query="") -> str:
             body_parts.append(table_intro)
         table_group_path = str(meta.get("table_group_path") or d.get("_inherited_table_path") or "").strip()
         if table_group_path and table_group_path.casefold() not in table_intro.casefold() and table_group_path.casefold() not in table_text.casefold():
-            body_parts.append("[Nhóm mục bảng]: " + table_group_path)
+            body_parts.append("[Table section]: " + table_group_path)
         body_parts.append(_DOC_MESSAGES.get("table_data_header", "") + table_text)
         table_notes = str(meta.get("table_notes") or "").strip()
         if table_notes and table_notes.casefold() not in table_text.casefold() and table_notes.casefold() not in table_intro.casefold():
             if max_chars is None or sum(len(bp) + 1 for bp in body_parts) + len(table_notes) + 20 <= max_chars - 32:
-                body_parts.append("[Lưu ý bảng]: " + table_notes)
+                body_parts.append("[Table notes]: " + table_notes)
         if parent_raw and "|" in parent_raw:
             parent_table_lines = []
             for p_line in parent_raw.splitlines():
@@ -403,7 +405,7 @@ def _format_retrieved_doc_context(doc, max_chars=None, query="") -> str:
                 current_len = sum(len(bp) + 1 for bp in body_parts)
                 extra_parent_table = "\n".join(parent_table_lines)
                 if max_chars is None or current_len + len(extra_parent_table) <= max_chars - 64:
-                    body_parts.append("[Ngữ cảnh bảng đầy đủ]:\n" + extra_parent_table)
+                    body_parts.append("[Full table context]:\n" + extra_parent_table)
                 elif max_chars is not None and max_chars - current_len > 240:
                     rem_budget = max_chars - current_len - 40
                     q_terms = {term for term in search_key(query).split() if len(term) >= 3 or term.isdigit()}
@@ -421,7 +423,7 @@ def _format_retrieved_doc_context(doc, max_chars=None, query="") -> str:
                     if chosen_p_indices:
                         chosen_p_indices.sort()
                         selected_parent_lines = "\n".join(parent_table_lines[i_ln] for i_ln in chosen_p_indices)
-                        body_parts.append("[Ngữ cảnh bảng đầy đủ]:\n" + selected_parent_lines)
+                        body_parts.append("[Full table context]:\n" + selected_parent_lines)
     if situated:
         body_parts.append(_DOC_MESSAGES.get("situated_context_prefix", "") + situated)
 
@@ -431,7 +433,7 @@ def _format_retrieved_doc_context(doc, max_chars=None, query="") -> str:
             if max_chars is None or len(parent_raw) <= max_chars - 100:
                 text_source = parent_raw
             else:
-                text_source = original + "\n[Ngữ cảnh mục cha]:\n" + parent
+                text_source = original + "\n[Parent section context]:\n" + parent
         body_parts.append(_label_guide_screen(text_source, source_name, section_title, query))
 
     image_text = _render_images_text(d.get("images"))
@@ -464,11 +466,11 @@ def _format_retrieved_doc_context(doc, max_chars=None, query="") -> str:
         header_line = header_line + "\n" + warning
     failed_pages = quality.get("ocr_failed_page_numbers", [])
     if failed_pages:
-        header_line += "\nBản này còn trang chưa OCR được: " + ", ".join(str(page) for page in failed_pages)
+        header_line += "\nThis revision still has pages without OCR output: " + ", ".join(str(page) for page in failed_pages)
     if quality.get("ocr_uncertain_images") is True:
         header_line += _DOC_MESSAGES.get("ocr_uncertain_images_warning", "")
     if quality.get("excel_formula_cells_skipped"):
-        header_line += "\nMột số ô công thức trong tệp Excel chưa có giá trị đã xác minh."
+        header_line += "\nSome Excel formula cells do not have verified cached values."
     if d.get("document_contact") is True:
         header_line += _DOC_MESSAGES.get("document_contact_flag", "")
 
@@ -492,18 +494,21 @@ _APP_VISUAL_REGION_TYPES = ("app_step", "slide_visual")
 
 
 def _as_dict(val) -> dict:
+    """Return val if it is a dict, otherwise return an empty dict."""
     if isinstance(val, dict):
         return val
     return {}
 
 
 def is_hex64(value: str) -> bool:
+    """Return True when value is a 64-character lowercase hexadecimal string."""
     if not isinstance(value, str) or len(value) != 64:
         return False
     return all(ch in "0123456789abcdef" for ch in value)
 
 
 def _parse_frame_index_from_caption(text: str) -> int:
+    """Extract a 0-based frame index from a 'khung N/M' caption, or a sentinel."""
     if not text:
         return 999999
     lower_text = str(text).lower()
@@ -521,6 +526,7 @@ def _parse_frame_index_from_caption(text: str) -> int:
 
 
 def _image_order_key(img: dict) -> tuple:
+    """Build a reading-order sort key from page, region index, and bounding box."""
     page_num = 999999
     raw_page, raw_page_idx = img.get("page_number"), img.get("page_index")
     if type(raw_page) is int and raw_page > 0:
@@ -546,6 +552,7 @@ def _image_order_key(img: dict) -> tuple:
 
 
 def _normalize_image_entry(img: dict, citation: dict, doc_name: str):
+    """Convert raw chunk image metadata into a frontend-safe asset entry dict."""
     if not isinstance(img, dict):
         return None
     asset_id = str(img.get("asset_id") or img.get("sha256") or "").strip().lower()
@@ -597,6 +604,7 @@ def _normalize_image_entry(img: dict, citation: dict, doc_name: str):
 
 
 def _extract_chunk_images(citation: dict, chunk: dict) -> list:
+    """Deduplicate and sort normalized image entries linked to a cited chunk."""
     if not isinstance(chunk, dict) or not isinstance(chunk.get("images"), list) or not chunk["images"]:
         return []
     meta = _as_dict(chunk.get("business_metadata"))
@@ -620,6 +628,7 @@ def _extract_chunk_images(citation: dict, chunk: dict) -> list:
 
 
 def _line_citation_position(line: str, label: str, cit_index) -> int | None:
+    """Find the character offset where a citation label or index appears in a line."""
     if type(cit_index) is not int or cit_index <= 0:
         if label and (offset := line.find(label)) >= 0:
             return offset
@@ -648,6 +657,7 @@ def _line_citation_position(line: str, label: str, cit_index) -> int | None:
 
 
 def _citation_answer_context(citation: dict, answer_text: str) -> tuple:
+    """Locate a citation's first mention and classify support vs. action context."""
     if not answer_text:
         return ((0, 0), False, False)
     label, cit_index = str(citation.get("label") or ""), citation.get("index")
@@ -668,10 +678,12 @@ def _citation_answer_context(citation: dict, answer_text: str) -> tuple:
 
 
 def _image_source_key(source) -> str:
+    """Normalize a source path into a case-folded slash-delimited lookup key."""
     return str(source or "").replace("\\", "/").strip().casefold()
 
 
 def _image_workflow(chunk: dict) -> tuple:
+    """Extract breadcrumb segments preceding the first numbered step heading."""
     parts = str(chunk.get("breadcrumb") or "").split(" > ")
     for index, part in enumerate(parts):
         if leading_step_number(part) is not None:

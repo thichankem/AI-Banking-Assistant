@@ -10,19 +10,19 @@
     let lastRequest;
     let permissions = {};
     const ticketLabels = {
-        pending_delivery: "Chờ hệ thống tiếp nhận xác nhận",
-        received: "Đã tiếp nhận",
-        in_progress: "Đang xử lý",
-        resolved: "Đã giải quyết",
-        closed: "Đã đóng"
+            pending_delivery: "Awaiting intake system confirmation",
+            received: "Received",
+            in_progress: "In progress",
+            resolved: "Resolved",
+            closed: "Closed"
     };
     const feedbackLabels = {
-        wrong_amount: "Sai số tiền hoặc mức phí",
-        wrong_date: "Sai ngày hiệu lực",
-        wrong_citation: "Sai nguồn trích dẫn",
-        other: "Lý do khác"
+        wrong_amount: "Wrong amount or fee",
+        wrong_date: "Wrong effective date",
+        wrong_citation: "Wrong citation source",
+        other: "Other reason"
     };
-    const reviewLabels = { new: "Chờ duyệt", confirmed: "Đã xác minh", dismissed: "Đã bỏ qua" };
+    const reviewLabels = { new: "Pending review", confirmed: "Verified", dismissed: "Dismissed" };
 
     async function api(path, method = "GET", body) {
         const options = { method, cache: "no-store" };
@@ -33,7 +33,7 @@
         const response = await fetch(path, options);
         const data = await response.json().catch(() => ({}));
         if (!response.ok) {
-            let detail = "Yêu cầu chưa hoàn tất. Vui lòng thử lại.";
+            let detail = "Request could not be completed. Please try again.";
             if (typeof data.detail === "string") detail = data.detail;
             throw new Error(detail);
         }
@@ -64,7 +64,7 @@
     }
 
     function attachFeedback(message, sessionId, turnId) {
-        const button = action("Báo sai", () => {
+        const button = action("Report issue", () => {
             feedbackTarget = { session_id: sessionId, turn_id: turnId };
             get("answerFeedbackForm").reset();
             feedbackStatus.textContent = "";
@@ -75,7 +75,7 @@
     }
 
     function attachSupportDraft(message, draft) {
-        const button = action("Mở phiếu hỗ trợ", () => {
+        const button = action("Open support ticket", () => {
             get("workspaceIssueType").value = draft.issue_type;
             get("workspaceIssueDescription").value = draft.description;
             supportStatus.textContent = "";
@@ -96,7 +96,7 @@
                 ...feedbackTarget,
                 reason: get("answerFeedbackReason").value
             });
-            feedbackStatus.textContent = "Đã lưu phản hồi.";
+            feedbackStatus.textContent = "Feedback saved.";
         } catch (error) {
             feedbackStatus.textContent = error.message;
         } finally {
@@ -108,15 +108,15 @@
         const list = get("workspaceTicketList");
         list.replaceChildren();
         if (!tickets.length) {
-            list.append(textRow("Bạn chưa có phiếu hỗ trợ."));
+            list.append(textRow("You have no support tickets yet."));
         }
         for (const ticket of tickets) {
             const label = ticket.external_id || ticket.id;
             let destination = "";
-            if (ticket.destination === "workspace") destination = " · Hàng đợi nội bộ";
+            if (ticket.destination === "workspace") destination = " · Internal queue";
             const item = textRow(label + " · " + ticketLabels[ticket.status] + destination);
             if (ticket.status === "pending_delivery") {
-                item.append(action("Thử gửi lại", async () => {
+                item.append(action("Retry delivery", async () => {
                     try {
                         const result = await api("/api/support/tickets/" + encodeURIComponent(ticket.id) + "/retry", "POST");
                         supportStatus.textContent = ticketLabels[result.status];
@@ -183,11 +183,11 @@
     }
 
     function reviewRow(item, path, labels, status) {
-        const select = statusSelect(labels, status, "Trạng thái duyệt");
-        item.append(select, action("Lưu", async () => {
+        const select = statusSelect(labels, status, "Review status");
+        item.append(select, action("Save", async () => {
             try {
                 await api(path, "PATCH", { status: select.value });
-                reviewStatus.textContent = "Đã cập nhật trạng thái.";
+                reviewStatus.textContent = "Status updated.";
             } catch (error) {
                 reviewStatus.textContent = error.message;
             }
@@ -218,7 +218,7 @@
                 const item = textRow([feedbackLabels[report.reason], report.turn_id, ...locations].join(" · "));
                 feedbackList.append(reviewRow(item, "/api/operator/feedback/" + report.id, reviewLabels, report.status));
             }
-            if (!reports.feedback.length) feedbackList.append(textRow("Chưa có phản hồi."));
+            if (!reports.feedback.length) feedbackList.append(textRow("No feedback reports yet."));
             const ticketList = get("workspaceInternalQueue");
             ticketList.replaceChildren();
             const { pending_delivery, ...localLabels } = ticketLabels;
@@ -226,7 +226,7 @@
                 const item = textRow([ticket.id, ticket.owner, ticket.description].join(" · "));
                 ticketList.append(reviewRow(item, "/api/operator/tickets/" + ticket.id, localLabels, ticket.status));
             }
-            if (!tickets.tickets.length) ticketList.append(textRow("Chưa có phiếu nội bộ."));
+            if (!tickets.tickets.length) ticketList.append(textRow("No internal tickets yet."));
         } catch (error) {
             reviewStatus.textContent = error.message;
         }

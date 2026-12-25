@@ -17,11 +17,13 @@ _INITIALIZED_PATHS = set()
 
 
 def _resolve_cache_path(cache_db_path=None) -> Path:
+    """Resolve the SQLite LLM RAG cache path from argument or default setting."""
     raw = str(cache_db_path or DEFAULT_LLM_RAG_CACHE_DB).strip()
     return settings.path(raw).resolve()
 
 
 def _ensure_table(db_path: Path):
+    """Ensure the WAL-mode llm_rag_cache table exists at db_path."""
     key = str(db_path)
     if key in _INITIALIZED_PATHS and db_path.is_file():
         return
@@ -116,6 +118,7 @@ def rag_llm_available(module: str = "chunking.text") -> bool:
 
 
 def get_cached_json(cache_key: str, cache_db_path=None):
+    """Fetch and decode a cached JSON dictionary by key, returning None on miss or error."""
     db_path = _resolve_cache_path(cache_db_path)
     if not db_path.is_file():
         return None
@@ -140,6 +143,7 @@ def get_cached_json(cache_key: str, cache_db_path=None):
 
 
 def put_cached_json(cache_key: str, payload: dict, cache_db_path=None):
+    """Persist a JSON dictionary payload in the SQLite cache, suppressing write errors."""
     if not isinstance(payload, dict):
         return
     db_path = _resolve_cache_path(cache_db_path)
@@ -161,6 +165,7 @@ def put_cached_json(cache_key: str, payload: dict, cache_db_path=None):
 
 
 def build_cache_key(namespace: str, model_id: str, seed_text: str) -> str:
+    """Compute a SHA-256 cache key from namespace, model identifier, and seed text."""
     material = f"{namespace}:{model_id}:{seed_text}"
     return hashlib.sha256(material.encode("utf-8")).hexdigest()
 

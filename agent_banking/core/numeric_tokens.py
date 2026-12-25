@@ -39,7 +39,7 @@ _VI_NUMBER_WORDS = frozenset((
 
 
 def _strip_parenthetical_number_words(text: str) -> str:
-    """Remove spell-out parenthetical number glosses like '2,5 (hai phẩy năm) tỷ đồng' without regex."""
+    """Remove spelled-out parenthetical number glosses (e.g. '2.5 (two point five) billion') without regex."""
     if "(" not in text or ")" not in text:
         return text
     out = []
@@ -72,6 +72,7 @@ def _strip_parenthetical_number_words(text: str) -> str:
 
 
 def _clean_token(tok: str) -> str:
+    """Trim surrounding punctuation while keeping leading decimal/sign characters."""
     return strip_numeric_punctuation(tok, _TRIM_PUNCT)
 
 
@@ -82,6 +83,7 @@ def strip_numeric_punctuation(token: str, punctuation: str) -> str:
 
 
 def _is_digits_only(text: str) -> bool:
+    """Return True when text is non-empty and contains only ASCII digits."""
     if not text:
         return False
     for ch in text:
@@ -170,10 +172,12 @@ def split_numeric_unit(token: str) -> tuple[str, str]:
 
 
 def _group_start(text):
+    """Return True for a valid 1-to-3-digit leading group not starting with zero."""
     return 1 <= len(text) <= 3 and text[0] != "0" and _is_digits_only(text)
 
 
 def _space_group(text):
+    """Return True for a 3-digit continuation group with optional decimal tail."""
     if len(text) < 3 or not _is_digits_only(text[:3]):
         return False
     return len(text) == 3 or text[3] in ".," and _is_digits_only(text[4:])
@@ -247,7 +251,7 @@ def numeric_words(text, punctuation=_TRIM_PUNCT, *, keep_slash=False):
 
 
 def _is_range_left_token(words: list[str], dash_idx: int) -> bool:
-    """Return True when a space-separated hyphen acts as a range separator (e.g. '10 - 50 triệu')."""
+    """Return True when a space-separated hyphen acts as a range separator (e.g. '10 - 50 million')."""
     if dash_idx <= 0:
         return False
     prev_tok = words[dash_idx - 1]
@@ -278,6 +282,7 @@ def _is_range_left_token(words: list[str], dash_idx: int) -> bool:
 
 
 def is_negative_number(words: list[str], index: int) -> bool:
+    """Return True when the token at index is negated by a sign or Vietnamese negative cue."""
     if words[index].startswith(_NEGATIVE_SIGNS):
         return True
     if index > 0 and (vnd_multiplier(words[index - 1]) == 1 or words[index - 1] in FOREIGN_CURRENCY_CODES):
@@ -292,6 +297,7 @@ def is_negative_number(words: list[str], index: int) -> bool:
 
 
 def has_foreign_currency(words: list[str], index: int, attached_unit: str = "") -> bool:
+    """Return True when the numeric token at index is qualified by a foreign currency marker."""
     if attached_unit in FOREIGN_CURRENCY_CODES:
         return True
     if index > 0 and words[index - 1] in FOREIGN_CURRENCY_CODES:
@@ -334,6 +340,7 @@ def _is_standalone_grouped_int(raw_num: str) -> bool:
 
 
 def vnd_multiplier(unit_str: str) -> int:
+    """Map a Vietnamese or abbreviated VND unit token to its numeric multiplier, or 0."""
     for tokens, mult in _MULT_UNITS:
         if unit_str in tokens:
             return mult
@@ -341,6 +348,7 @@ def vnd_multiplier(unit_str: str) -> int:
 
 
 def _format_pct_token(raw_num: str):
+    """Format a raw numeric string as a canonical ~pct_* token, or None if invalid."""
     if not raw_num or len(raw_num) > 64:
         return None
     norm = raw_num.removeprefix("+").replace(",", ".")
@@ -372,6 +380,7 @@ def extract_canonical_numeric_tokens(text: str, max_tokens: int = 32) -> list:
     seen = set()
 
     def _add(tok: str):
+        """Append tok to out if non-empty and not already recorded."""
         if tok and tok not in seen:
             seen.add(tok)
             out.append(tok)
@@ -391,7 +400,7 @@ def extract_canonical_numeric_tokens(text: str, max_tokens: int = 32) -> list:
                 _add(pct_tok)
                 continue
 
-        # 2. Spaced percentage (e.g., 0,03 % or 0,03 phần trăm)
+        # 2. Spaced percentage (e.g., 0,03 % or 0,03 percent in Vietnamese)
         if idx + 1 < n_words:
             nxt = _clean_token(raw_words[idx + 1])
             if nxt == "%":
@@ -408,7 +417,7 @@ def extract_canonical_numeric_tokens(text: str, max_tokens: int = 32) -> list:
                         continue
 
         # A foreign currency marker applies to the whole monetary expression,
-        # including multiplier phrases such as "100 triệu USD".
+        # including multiplier phrases such as "100 million USD" in Vietnamese.
         raw_number, unit_part = split_numeric_unit(tok)
         if has_foreign_currency(raw_words, idx, unit_part):
             continue
@@ -481,6 +490,7 @@ def strip_thousands_separators(text: str) -> str:
 
 
 def _normalize_fx_num_str(raw_amt: str) -> str | None:
+    """Normalize a foreign-currency amount string by removing thousands dots and trailing zeros."""
     if not raw_amt or not raw_amt[0].isdigit():
         return None
     clean_num = raw_amt.replace(",", ".")
@@ -627,6 +637,7 @@ def detect_table_unit_mult(cell_text: str) -> int | None:
 
 
 def _is_table_sep_row(cells: list[str]) -> bool:
+    """Return True when every cell consists solely of Markdown separator dashes, colons, and spaces."""
     for cell in cells:
         if cell.strip().replace("-", "").replace(":", ""):
             return False
@@ -634,10 +645,12 @@ def _is_table_sep_row(cells: list[str]) -> bool:
 
 
 def is_unit_table_header(cells: list[str]) -> bool:
+    """Return True when any table header cell matches a known financial unit header cue."""
     return any(kw in c.casefold() for c in cells for kw in _TABLE_UNIT_HEADER_KWS)
 
 
 def _scale_cell_numbers(cell: str, eff_mult: int, out_tokens: set[str]) -> None:
+    """Parse numeric values in cell, multiply by eff_mult, and add in-range ~vnd_* tokens."""
     cell_work = cell.replace("–", " - ").replace("—", " - ")
     for part in cell_work.split():
         tok = part.strip(",.;:!?()[]{}\"'*+-")

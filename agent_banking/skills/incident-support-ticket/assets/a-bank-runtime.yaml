@@ -20,7 +20,7 @@ parameters_schema:
       description: Card number or account number involved in the incident
     details:
       type: string
-      default: Tiếp nhận từ trợ lý AI.
+      default: Received from AI assistant.
       description: Detailed description of the incident, location, and time
     urgency:
       type: string

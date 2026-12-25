@@ -27,6 +27,7 @@ _TICKET_BOUNDS = dict(_bounds.get("ticket") or {})
 
 
 def _int_override(env_name: str, cfg_key: str) -> int:
+    """Return an integer guardrail limit from env override or config."""
     raw = settings.env(env_name, "").strip()
     if raw:
         return int(raw)
@@ -34,6 +35,7 @@ def _int_override(env_name: str, cfg_key: str) -> int:
 
 
 def _tool_err(key, **kwargs):
+    """Format a configured tool guardrail error message, falling back to key."""
     template = str(_tool_errors.get(key) or "")
     if not template:
         return key
@@ -41,6 +43,7 @@ def _tool_err(key, **kwargs):
 
 
 def _matches_family(name_lower, family_key):
+    """Check whether a lowercased tool name contains any keyword for the given family."""
     keywords = _family_keywords.get(family_key) or []
     for kw in keywords:
         if kw in name_lower:
@@ -54,6 +57,7 @@ class BankingToolGuardrail:
     """
 
     def __init__(self):
+        """Load loan and savings parameter limits from environment or config."""
         self.max_loan_vnd = _int_override("MAX_LOAN_AMOUNT_VND", "max_loan_amount_vnd")
         self.max_loan_tenure = _int_override("MAX_LOAN_TENURE_MONTHS", "max_loan_tenure_months")
         self.min_savings_vnd = _int_override("MIN_SAVINGS_AMOUNT_VND", "min_savings_amount_vnd")
@@ -391,7 +395,9 @@ class BankingToolGuardrail:
         }
 
     def _guard_readonly(self, params):
+        """Validate a read-only tool argument dict and sanitize all nested strings and numbers."""
         def scrub(value):
+            """Recursively sanitize strings and reject non-finite floats."""
             if isinstance(value, str):
                 return self._sanitize_string(value)
             if isinstance(value, list):

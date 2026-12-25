@@ -10,8 +10,12 @@ from agent_banking.core.numeric_tokens import extract_canonical_numeric_tokens
 from agent_banking.core.search_text import search_key
 from agent_banking.tracing.tracer import annotate_span, trace_stage
 from .layout import (
-    has_meaningful_layout, layout_text, merge_region_observation, normalize_visual_layout, reading_order,
-    validate_page, validate_scan_pixels,
+    layout_text,
+    merge_region_observation,
+    normalize_visual_layout,
+    reading_order,
+    validate_page,
+    validate_scan_pixels,
 )
 from .tables import table_from_html, validate_table
 
@@ -38,6 +42,7 @@ class CloudOCRUnavailable(ValueError):
 
 
 def _retains_partial_evidence(previous, candidate):
+    """Verify a complete candidate preserves terms, tables, and numbers from a partial read."""
     if candidate["visual_review"]["incomplete"]:
         return False
     old_text, new_text = layout_text(previous), layout_text(candidate)
@@ -51,17 +56,22 @@ def _retains_partial_evidence(previous, candidate):
 
 
 class _HTMLTextExtractor(HTMLParser):
+    """HTMLParser helper that extracts plain text separated by line and cell delimiters."""
+
     def __init__(self):
+        """Initialize the parser with character reference conversion and an empty buffer."""
         super().__init__(convert_charrefs=True)
         self.parts = []
 
     def handle_starttag(self, tag, attrs):
+        """Insert newlines or column pipes for block and table HTML start tags."""
         if tag in ("tr", "p", "div", "li", "br"):
             self.parts.append("\n")
         elif tag in ("td", "th") and self.parts and not self.parts[-1].endswith(("\n", " | ")):
             self.parts.append(" | ")
 
     def handle_data(self, data):
+        """Append whitespace-collapsed HTML text data with appropriate spacing."""
         text = " ".join(data.split())
         if text:
             if self.parts and not self.parts[-1].endswith(("\n", " | ")):
@@ -70,6 +80,7 @@ class _HTMLTextExtractor(HTMLParser):
 
 
 def _strip_html_text(markup):
+    """Convert an HTML fragment into cleaned plain-text lines, or empty string on error."""
     if not isinstance(markup, str) or not markup.strip():
         return ""
     parser = _HTMLTextExtractor()
@@ -83,6 +94,7 @@ def _strip_html_text(markup):
 
 
 def _needs_table_repair(raw):
+    """Return whether any table element in raw layout fails strict table validation."""
     if not isinstance(raw, dict):
         return False
     for element in raw.get("elements") or ():
@@ -100,7 +112,10 @@ def _needs_table_repair(raw):
 
 
 class PdfVisualReviewer:
+    """Orchestrate cached cloud vision OCR, repair, and region-cropping fallback for PDF pages."""
+
     def __init__(self, asset_dir, cache, client, reviewer, use_decision):
+        """Store asset directory, cache, cloud vision clients, and decision flag."""
         self.asset_dir = asset_dir
         self.cache = cache
         self.vision_client = client
@@ -110,6 +125,7 @@ class PdfVisualReviewer:
     @trace_stage("document.vision")
     def read(self, pixels, native, width, height, region_depth=0, *, allow_ocr_additions=False, attempt_budget=None,
              review_incomplete=False, prefer_halves=False):
+        """Transcribe a page image via cache, primary/review cloud models, or cropped regions."""
         from ...models.text_client import CloudAttempts
         from ...models.vision_client import CloudVisionClient, DocumentVisionClient, VisionPageOverflow
         from agent_banking.core.fallback import ModelFallbackError
@@ -260,6 +276,7 @@ class PdfVisualReviewer:
         raise CloudOCRUnavailable("Cloud OCR returned no usable page content (" + ", ".join(failures) + ")")
 
     def _finish(self, key, layout, width, height, failures, attempts):
+        """Attach review metadata and layout hash, cache complete results, and return a copy."""
         evidence = layout["visual_review"]
         evidence.update(failed_candidates=failures, cloud_attempts=attempts, layout_sha256=_layout_hash(layout))
         if not evidence["incomplete"]:
@@ -268,6 +285,7 @@ class PdfVisualReviewer:
 
     def _overflow_regions(self, pixels, width, height, depth, failures, attempt_budget, *, review_incomplete=False,
                           halves=False):
+        """Crop a page into overlapping halves or quadrants, OCR each, and merge observations."""
         from PIL import Image
         from ...models.text_client import CloudAttempts
 
@@ -342,6 +360,7 @@ class PdfVisualReviewer:
 
 
 def _client_identity(client):
+    """Return a client's stable identity value, model name, or class name."""
     identity = getattr(client, "identity", None)
     if callable(identity):
         return identity()
@@ -349,6 +368,7 @@ def _client_identity(client):
 
 
 def _prepare_layout(result):
+    """Normalize raw vision output, validate or downgrade tables, and compute review status."""
     layout = deepcopy(result)
     normalize_visual_layout(layout)
     elements = []
@@ -426,6 +446,7 @@ def _prepare_layout(result):
 
 
 def _validate_layout(layout, pixels):
+    """Validate normalized layout structure and nonblank pixel coverage."""
     # Validate the shape used by the chunker; the provider's actual verdict is
     # retained in the output and does not act as a second OCR gate.
     validated = {**layout, "uncertainties": [], "review": {**layout["review"], "verdict": "accepted"}}
@@ -434,5 +455,6 @@ def _validate_layout(layout, pixels):
 
 
 def _layout_hash(layout):
+    """Compute a SHA-256 hash over layout elements, review, uncertainties, and region audit."""
     data = [layout["elements"], layout["review"], layout.get("uncertainties"), layout.get("region_audit", [])]
     return hashlib.sha256(json.dumps(data, ensure_ascii=False, sort_keys=True).encode()).hexdigest()

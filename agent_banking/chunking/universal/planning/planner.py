@@ -10,24 +10,10 @@ from ..extraction.sources import document_source_name
 from ..text.language import classify_text_blocks, project_search_text, vietnamese_projection
 from .coverage import validate_coverage
 from .parent_context import materialize_parents, windowed_parent_content
-from .source_spans import (
-    build_lead_in,
-    find_sentence_gap_ends as find_sentence_gap_ends,
-    find_word_starts as find_word_starts,
-    has_visible_text,
-    is_furniture_block,
-    normalize as normalize,
-    section_region,
-)
+from .source_spans import build_lead_in, has_visible_text, is_furniture_block, section_region
 from .table_chunks import plan_table
 from .text_chunks import emit_excel_answer, flush_text
 from .schema import build_universal_chunk, infer_business_metadata, link_chunk_sequence
-from .table_rendering import (
-    escape_html as escape_html,
-    markdown_row as markdown_row,
-    render_structured_html_table as render_structured_html_table,
-    table_markdown as table_markdown,
-)
 from ..text.token_budget import TokenBudget, format_passage_fields
 
 _PIPELINE = settings.get("chunking.pipeline")
@@ -43,6 +29,7 @@ _PREFIX_HEX_LEN = _PUB_RULES["prefix_hash_length"]
 
 
 def _drop_visual_coordinates(blocks):
+    """Remove transient visual layout coordinate keys from block and table row provenance."""
     for block in blocks:
         locations = [block["provenance"]]
         table = block.get("table_data")
@@ -55,6 +42,7 @@ def _drop_visual_coordinates(blocks):
 
 
 def _page_citation(chunk):
+    """Populate business_metadata.citation with filename and page or Excel sheet references."""
     metadata = chunk["business_metadata"]
     locations = [*metadata["provenance"]["locations"],
                  *(element["location"] for element in metadata.get("elements", ()))]
@@ -80,6 +68,8 @@ def _page_citation(chunk):
 
 
 class ChunkPlanner:
+    """Plan hierarchical sections, exact-token child chunks, and verified source coverage."""
+
     def __init__(self, target_tokens=_PIPELINE["target_chunk_tokens"],
                  max_tokens=_PIPELINE["max_chunk_tokens"], max_words=None,
                  table_rows=_PIPELINE["table_rows_per_chunk"], tokenizer=None,
@@ -88,6 +78,7 @@ class ChunkPlanner:
                  max_parent_words=_PIPELINE["max_parent_words"], *,
                  use_decision=_PIPELINE["use_decision"], decision_cache=None,
                  min_tokens=_PIPELINE["min_chunk_tokens"], search_language="vi"):
+        """Validate token, word, char, and table-row limits and initialize the token budget."""
         positive = {"table_rows": table_rows}
         positive.update((name, value) for name, value in (("max_words", max_words), ("max_chars", max_chars))
                         if value is not None)
@@ -115,6 +106,7 @@ class ChunkPlanner:
         self.search_language = search_language
 
     def plan(self, ir):
+        """Partition a document IR into linked, verified chunks and parent section metadata."""
         _drop_visual_coordinates(ir["blocks"])
         self.ir = ir
         self.chunks = []
@@ -287,10 +279,12 @@ class ChunkPlanner:
         return self.chunks, {"parents": self.parents, "document": ir, "quality": quality}
 
     def _caption_conflicts(self, block, target):
+        """Return whether block is explicitly attached as a caption of a different target."""
         targets = self.caption_targets.get(block["id"])
         return bool(targets and target not in targets)
 
     def _flush_conflicting_captions(self, pending, parent_id, target):
+        """Flush pending text up through the last caption belonging to a different target."""
         for index in range(len(pending) - 1, -1, -1):
             if self._caption_conflicts(pending[index], target):
                 flush_text(self, pending[:index + 1], parent_id)
@@ -298,6 +292,7 @@ class ChunkPlanner:
                 break
 
     def _following_captions(self, index, target, parent_id, region, *, allow_unlinked=False):
+        """Collect contiguous trailing caption blocks belonging to target in the same region."""
         captions = []
         blocks = self.ir["blocks"]
         while index < len(blocks):
@@ -320,6 +315,7 @@ class ChunkPlanner:
         return captions
 
     def _keep_foreign(self, block, start, end, language):
+        """Record an excluded foreign-language or invisible-spacing span for attachment."""
         if language is None:
             kind = "source_spacing"
         else:
@@ -331,6 +327,7 @@ class ChunkPlanner:
         })
 
     def _mixed_language_parts(self, block):
+        """Yield visible searchable slices of a block while recording its foreign spans."""
         start = 0
         for left, right, language in [*block["foreign_spans"], (len(block["text"]), len(block["text"]), None)]:
             if start < left:
@@ -344,6 +341,7 @@ class ChunkPlanner:
             start = right
 
     def _attach_foreign(self, root_id):
+        """Attach recorded foreign and spacing elements to the nearest searchable chunk."""
         if not self.foreign_elements:
             return
         if not self.chunks:
@@ -379,6 +377,7 @@ class ChunkPlanner:
             index = 0
             if adjacent:
                 def anchor_sort_key(item):
+                    """Sort anchor candidates by block distance, span offset delta, and chunk index."""
                     if item[0] == order:
                         span_delta = abs(item[1] - offset)
                     else:
@@ -388,6 +387,7 @@ class ChunkPlanner:
             self.chunks[index]["business_metadata"].setdefault("elements", []).append(element)
 
     def _finish_section(self, pending, parent_id):
+        """Merge short trailing prose or headings into the prior chunk when valid, then flush."""
         if (pending and self.chunks and self.chunks[-1]["parent_id"] == parent_id
                 and sum(len(item["text"].split()) for item in pending) < self.min_words):
             self._try_append_tail_to_last_chunk(pending)
@@ -416,6 +416,7 @@ class ChunkPlanner:
         flush_text(self, pending, parent_id)
 
     def _try_append_tail_to_last_chunk(self, pending):
+        """Append short pending text to the previous chunk if region, caption, and budget allow."""
         lead_text, lead_spans, lead_ids = build_lead_in(pending)
         if not lead_text:
             pending.clear()
@@ -457,6 +458,7 @@ class ChunkPlanner:
         pending.clear()
 
     def _retrieval(self, parent_id, evidence, kind="text"):
+        """Build budgeted retrieval context and situated evidence metadata for a chunk."""
         parent = self.parents[parent_id]
         context = parent.get("retrieval_context")
         if context is None:
@@ -503,6 +505,7 @@ class ChunkPlanner:
         return retrieval
 
     def _prototype(self, kind, content, parent_id, block_ids, table_data=None, images=None, retrieval=None):
+        """Create a canonical chunk dict populated with provenance, quality, and deep-copied data."""
         metadata = deepcopy(self.base_metadata)
         parent = self.parents[parent_id]
         if retrieval is None:
@@ -522,6 +525,7 @@ class ChunkPlanner:
                                      business_metadata=metadata, table_data=deepcopy(table_data), images=images)
 
     def _measure(self, content, retrieval, target=False):
+        """Return token count if content fits char, word, and token limits, otherwise None."""
         limit = self.budget.maximum
         if target:
             limit = self.budget.target
@@ -535,14 +539,17 @@ class ChunkPlanner:
         return None
 
     def _emit(self, chunk):
+        """Assign a deterministic chunk_id and append chunk to the planned output list."""
         seed = self.ir["document_id"] + self.ir["document_version"] + str(len(self.chunks)) + chunk["content"]
         chunk["chunk_id"] = self.ir["document_id"] + ":c:" + hashlib.sha256(seed.encode("utf-8")).hexdigest()[:_DOC_ID_HEX_LEN]
         self.chunks.append(chunk)
 
     def _bound_passage(self, chunk, preferred=None):
+        """Create a budgeted embedding excerpt while keeping canonical chunk content intact."""
         self.budget.embedding_excerpt(chunk["content"], chunk["business_metadata"]["retrieval"], preferred)
 
     def _image(self, block, parent_id, lead_in_blocks=None, trailing_blocks=None):
+        """Emit grounded multimodal chunk(s) for an image block and compatible neighbor text."""
         if excluded_image(block):
             return
         image = deepcopy(block["image"])
@@ -563,9 +570,11 @@ class ChunkPlanner:
                 )
 
         def fits(fragment):
+            """Return whether fragment fits within the image chunk's retrieval budget."""
             return self._measure(fragment, retrieval) is not None
 
         def emit(content, source_spans, block_ids):
+            """Build, bound, and emit a multimodal chunk for one image text fragment."""
             image_span = next(span for span in source_spans if span["block_id"] == block["id"])
             chunk = self._prototype("multimodal", content, parent_id, block_ids, images=[image], retrieval=retrieval)
             if status == "ocr_transcribed":

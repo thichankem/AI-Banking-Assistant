@@ -25,12 +25,14 @@ _SURROGATE_MAX = _TYPO_CFG["surrogate_max"]
 
 
 def local_name(node):
+    """Return an XML element's local tag name without its namespace URI."""
     if not isinstance(node.tag, str):
         return ""
     return node.tag.rsplit("}", 1)[-1]
 
 
 def is_noncontent(node):
+    """Return whether a node is non-content markup or a tracked-deleted table row."""
     return (local_name(node) in NONCONTENT
             or (node.tag == qn("w:tr") and node.find(DELETED_ROW) is not None))
 
@@ -56,6 +58,7 @@ def content_children(node):
 
 
 def content_nodes(node, stop_at=(), hidden_run=None):
+    """Yield visible descendant nodes, honoring stop tags and hidden-run checks."""
     name = local_name(node)
     if not name or is_noncontent(node) or (hidden_run is not None and hidden_run(node)):
         return
@@ -98,6 +101,7 @@ def native_math(node):
 
 
 def _math_latex(node):
+    """Convert an OMML element tree into a LaTeX expression string."""
     name = local_name(node)
     if name == "t":
         return (node.text or "").translate(TEX_CHARACTERS)
@@ -109,12 +113,14 @@ def _math_latex(node):
     arguments = {local_name(child): child for child in children_list}
 
     def arg(key):
+        """Convert a required OMML child argument to LaTeX or raise ValueError."""
         child = arguments.get(key)
         if child is None:
             raise ValueError("Missing OMML argument " + key)
         return _math_latex(child)
 
     def opt_arg(key):
+        """Convert an optional OMML child argument to LaTeX, or return empty string."""
         child = arguments.get(key)
         if child is None:
             return ""
@@ -199,6 +205,7 @@ def _math_latex(node):
 
 
 def _run_script(node, styles=None):
+    """Detect superscript or subscript formatting on a Word run node."""
     if node.tag != qn("w:r"):
         return ""
     properties = node.find(qn("w:rPr"))
@@ -213,12 +220,14 @@ def _run_script(node, styles=None):
 
 
 def _script_text(text, script):
+    """Wrap non-empty text in an HTML sup or sub tag when script is specified."""
     if text and script:
         return "<" + script + ">" + escape(text, quote=False) + "</" + script + ">"
     return text
 
 
 def native_text(node, styles=None):
+    """Extract visible plain text, control characters, symbols, and math from a node."""
     name = local_name(node)
     if is_noncontent(node) or name in EMBEDDED_CONTENT or node.tag == MC + "AlternateContent":
         return ""

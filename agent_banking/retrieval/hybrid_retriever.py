@@ -3,10 +3,7 @@
 import logging
 import time
 
-from agent_banking.chunking.universal.planning.schema import (
-    REQUIRED_UNIVERSAL_SCHEMA_KEYS,
-    payload_index_key,
-)
+from agent_banking.chunking.universal.planning.schema import payload_index_key
 from agent_banking.config.settings import settings
 from agent_banking.tools.extensions.banking_query import ParsedQuery
 
@@ -15,6 +12,7 @@ _RET_CFG = settings.section("retrieval")
 
 
 def _default_hybrid_top_k() -> int:
+    """Return HYBRID_TOP_K from env if set, otherwise the configured default."""
     raw = settings.env("HYBRID_TOP_K", "").strip()
     if raw:
         return int(raw)
@@ -44,6 +42,7 @@ class HybridRetriever:
         candidate_k=None,
         breadcrumb_boost=None,
     ):
+        """Configure vector store, embedder, BM25 backend, RRF weights, and retrieval limits."""
         actual_embedder = None
         actual_store = None
 
@@ -102,7 +101,7 @@ class HybridRetriever:
     def _normalize_chunk(raw_chunk):
         """
         Normalize chunk to preserve exact 13 fields of Target Universal Schema.
-        Loại bỏ hoàn toàn các trường legacy (original_text, word_count, token_count, is_active).
+        Drops legacy fields (original_text, word_count, token_count, is_active).
         """
         if not isinstance(raw_chunk, dict):
             raw_dict = {}
@@ -210,8 +209,8 @@ class HybridRetriever:
     @staticmethod
     def _normalize_filter_dict(filters):
         """
-        Chuẩn hóa các khóa bộ lọc sang schema thực tế của Qdrant và In-Memory BM25.
-        Tự động ánh xạ 'domain' -> 'business_metadata.domain' và 'category' -> 'business_metadata.category'.
+        Normalize filter keys to the Qdrant and in-memory BM25 schema.
+        Automatically maps 'domain' -> 'business_metadata.domain' and 'category' -> 'business_metadata.category'.
         """
         if filters is None:
             return None
@@ -421,6 +420,7 @@ class HybridRetriever:
             leg_k = min_leg_k
 
         def dense_search(filters):
+            """Run dense vector search against vector_store, recording any error into dense_error."""
             nonlocal dense_error
             if dense_error or self.vector_store is None or not hasattr(self.vector_store, "search_vector"):
                 return []

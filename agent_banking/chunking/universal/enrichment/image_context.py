@@ -13,6 +13,7 @@ _DEFAULT_RADIUS = _IMAGE_CFG["default_radius"]
 
 
 def source_text(block):
+    """Extract plain text representation of a paragraph, heading, caption, or table block."""
     if block.get("type") == "table":
         grid = block.get("grid")
         if grid is None:
@@ -24,6 +25,7 @@ def source_text(block):
 
 
 def region_key(block):
+    """Normalize a block's provenance region, collapsing body variants to 'body'."""
     region = block.get("provenance", {}).get("region", "body")
     if not isinstance(region, str) or region.startswith("body"):
         return "body"
@@ -72,6 +74,7 @@ def surrounding_sources(ir, image_index, radius=_DEFAULT_RADIUS):
 
 
 def validate_context_selection(result, candidates):
+    """Verify that an image context selection has valid flags, reason, and verbatim quotes."""
     if not isinstance(result, dict) or not isinstance(result.get("include"), bool):
         raise ValueError("Image context decision requires boolean include")
     if not isinstance(result.get("reason"), str) or not result["reason"].strip():
@@ -96,6 +99,7 @@ def validate_context_selection(result, candidates):
 
 
 def apply_context_selection(block, candidates, result, model):
+    """Validate and apply selected surrounding text evidence onto an image block."""
     validate_context_selection(result, candidates)
     sources = {candidate["source_id"]: candidate for candidate in candidates}
     info = block["image"]
@@ -128,6 +132,7 @@ def apply_context_selection(block, candidates, result, model):
 
 
 def excluded_image(block):
+    """Return whether an image block is explicitly excluded for lacking text support."""
     info = block["image"]
     return (info.get("image_policy") == IMAGE_POLICY
             and ((info.get("status") == "skipped_no_text_support" and info.get("text_context_assessed") is True)

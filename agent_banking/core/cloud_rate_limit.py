@@ -29,6 +29,7 @@ _MEMORY_NEXT_AT: dict[str, float] = {}
 
 
 def _acquire_memory_slot(identity: str, interval: float) -> float:
+    """Reserve the next process-local slot for identity or return seconds to sleep."""
     with _MEMORY_LOCK:
         now = time.time()
         due = min(_MEMORY_NEXT_AT.get(identity, now), now + interval)
@@ -39,10 +40,12 @@ def _acquire_memory_slot(identity: str, interval: float) -> float:
 
 
 def _db_init_key(database: Path) -> tuple[str, int]:
+    """Return the (resolved path, PID) key tracking schema initialization."""
     return (str(database.resolve()), getpid())
 
 
 def _remove_corrupted_db(database: Path) -> None:
+    """Delete a SQLite rate-limit database and its WAL/SHM sidecars if present."""
     for suffix in ("", "-wal", "-shm"):
         target = Path(str(database) + suffix)
         try:
@@ -52,6 +55,7 @@ def _remove_corrupted_db(database: Path) -> None:
 
 
 def _sqlite_primary_code(error: sqlite3.DatabaseError) -> int:
+    """Extract the primary SQLite error code byte from a DatabaseError."""
     return getattr(error, "sqlite_errorcode", 0) & 0xff
 
 
@@ -61,6 +65,7 @@ _IOERR_CODES = {sqlite3.SQLITE_IOERR}
 
 
 def _ensure_db_initialized(database: Path) -> bool:
+    """Initialize the WAL-mode cloud_slots table, returning True to fall back to in-memory pacing."""
     init_key = _db_init_key(database)
     if init_key in _INITIALIZED_DBS:
         return False
@@ -98,11 +103,13 @@ def _ensure_db_initialized(database: Path) -> bool:
 
 
 def _default_database_path():
+    """Resolve the cloud rate-limit SQLite path from env override or config default."""
     override = settings.env("ABANK_CLOUD_RATE_LIMIT_DB").strip()
     return settings.path(override or _DB_RELPATH)
 
 
 def acquire_cloud_slot(model, endpoint, *, database=None):
+    """Block until a shared rate-limit slot is available for the given model and endpoint."""
     configured_rate = settings.env(_RATE_ENV).strip()
     rate = _DEFAULT_RPM
     if configured_rate:
@@ -167,6 +174,7 @@ def acquire_cloud_slot(model, endpoint, *, database=None):
 
 
 def retry_delay(error, default):
+    """Compute retry backoff using Retry-After metadata bounded by max_retry_delay_sec."""
     cause = getattr(error, "last_error", error)
     headers = getattr(getattr(cause, "response", None), "headers", {})
     value = headers.get("retry-after", getattr(cause, "retry_after", default))

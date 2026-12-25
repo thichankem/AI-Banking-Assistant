@@ -23,7 +23,10 @@ from .chunking.universal.pipeline import DLAChunker
 from .chunking.universal.planning.schema import link_chunk_sequence, require_index_ready
 from .embedding.embedder import BankingEmbedder
 from .vector_db.qdrant_store import (
-    QdrantBankingStore, QdrantVectorStore, configured_qdrant_connection, mark_publication_chunks, publication_scope,
+    QdrantBankingStore,
+    configured_qdrant_connection,
+    mark_publication_chunks,
+    publication_scope,
 )
 from .core.llm_rag_cache import rag_llm_available
 from .tools.extensions.banking_query import ParsedQuery, parse_banking_query
@@ -49,10 +52,12 @@ _EXCLUDED_ROLE = str(_RAG_CFG["excluded_retrieval_role"])
 
 
 def _default_chunking_output_dir():
+    """Return the configured chunking output directory path."""
     return settings.path(_PATHS_CFG["chunking_output_relpath"])
 
 
 def _default_rag_config():
+    """Build the default RAG pipeline configuration namespace from settings and env vars."""
     emb = settings.section("embedding")
     vdb = settings.section("vector_db")
     ret = settings.section("retrieval")
@@ -102,6 +107,7 @@ class BankingRAGPipeline:
     """Own the banking knowledge index and its search components."""
 
     def __init__(self, config=None, use_memory=False):
+        """Initialize embedder, vector/BM25 store, hybrid retriever, reranker, planner, and tracer."""
         self.config = _default_rag_config()
         if config is not None:
             for key in tuple(vars(self.config).keys()):
@@ -438,6 +444,7 @@ class BankingRAGPipeline:
 
     @property
     def dla_chunker(self):
+        """Lazily initialize and return the layout-aware document chunker."""
         if self._dla_chunker is None:
             self._dla_chunker = DLAChunker(
                 target_chunk_tokens=int(getattr(self.config, "CHUNK_SIZE_TOKENS", _DEFAULT_CHUNK_SIZE_TOKENS)),
@@ -450,14 +457,17 @@ class BankingRAGPipeline:
 
     @dla_chunker.setter
     def dla_chunker(self, value):
+        """Override the layout-aware document chunker instance."""
         self._dla_chunker = value
 
     @property
     def chunker(self):
+        """Alias returning the layout-aware document chunker."""
         return self.dla_chunker
 
     @chunker.setter
     def chunker(self, value):
+        """Alias overriding the layout-aware document chunker."""
         self._dla_chunker = value
 
     def close(self):

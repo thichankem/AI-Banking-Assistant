@@ -37,11 +37,13 @@ class LLMQueryPlanner:
     """Semantic query analyzer powered by configured LLM with persistent WAL cache."""
 
     def __init__(self, cache_db_path=None, chat_client=None, use_llm=True):
+        """Configure optional cache path, chat client override, and LLM enable flag."""
         self.cache_db_path = cache_db_path
         self.chat_client = chat_client
         self.use_llm = bool(use_llm)
 
     def _is_enabled(self) -> bool:
+        """Return True when LLM planning is enabled and a client or configured model is available."""
         if not self.use_llm:
             return False
         if self.chat_client is not None:
@@ -49,6 +51,7 @@ class LLMQueryPlanner:
         return rag_llm_available(str(_QP_CFG["model_module"]))
 
     def plan(self, query: str) -> dict:
+        """Analyze query with the cached LLM planner and return normalized routing and rewrite hints."""
         clean = " ".join(str(query or "").split())
         if not clean:
             return {

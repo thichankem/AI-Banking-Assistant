@@ -19,6 +19,7 @@ _SKILL_RUNTIME_OVERRIDES = dict(_SKILL_CFG.get("skill_overrides") or {})
 
 
 def _skill_override(mapping: dict, skill_id: str) -> dict:
+    """Return a shallow copy of the override dict for skill_id, or an empty dict."""
     entry = mapping.get(skill_id)
     if isinstance(entry, dict):
         return dict(entry)
@@ -26,6 +27,7 @@ def _skill_override(mapping: dict, skill_id: str) -> dict:
 
 
 def _skill_ref_override(skill_id: str, relative_path: str) -> str:
+    """Return stripped prompt override content for a skill reference markdown file."""
     if not relative_path.startswith("references/") or not relative_path.endswith(".md"):
         return ""
     entry = _SKILL_PROMPT_OVERRIDES.get(skill_id)
@@ -54,6 +56,7 @@ def resolve_skill(skills: dict, name: str) -> dict | None:
 
 
 def mapped_arguments(execution: dict, params: dict) -> dict:
+    """Remap skill parameters into target tool arguments using execution.arg_mapping."""
     mapping = execution.get("arg_mapping")
     if mapping is None:
         return params
@@ -61,7 +64,10 @@ def mapped_arguments(execution: dict, params: dict) -> dict:
 
 
 class SkillRegistry:
+    """Discover, validate, load, and instantiate Agent Skills from a confined directory."""
+
     def __init__(self, pipeline_instance=None, config=None, skills_dir=None, tool_registry=None):
+        """Initialize the registry with optional skills directory and tool registry overrides."""
         self.config = config
         self.pipeline_instance = pipeline_instance
         self.skills_dir = _DEFAULT_SKILLS_DIR
@@ -72,10 +78,12 @@ class SkillRegistry:
             self.tools = BankingToolRegistry(pipeline_instance=pipeline_instance)
 
     def _uses_default_dir(self) -> bool:
+        """Return True when the registry points at the built-in skills directory."""
         return self.skills_dir.resolve() == _DEFAULT_SKILLS_DIR
 
     @staticmethod
     def _validate(spec: dict, tools: dict) -> None:
+        """Validate a skill schema, execution mode, and registered_tool argument mapping."""
         check_parameters(spec.get("parameters_schema"))
         execution = spec.get("execution")
         if not isinstance(execution, dict) or not isinstance(execution.get("type"), str):
@@ -105,6 +113,7 @@ class SkillRegistry:
             raise ValueError("Skill must map all required tool arguments")
 
     def _package(self, directory: Path, tools: dict) -> dict:
+        """Load, apply built-in overrides, and validate one skill package directory."""
         data, revision, _ = read_skill(confined_file(directory, "SKILL.md"))
         name = directory.name
         validate_metadata(data, name)
@@ -151,6 +160,7 @@ class SkillRegistry:
         return spec
 
     def snapshot(self, tools=None) -> dict:
+        """Return a mapping of valid skill IDs to specs discovered under skills_dir."""
         if tools is None:
             tools = self.tools.snapshot()
         root = self.skills_dir.resolve()
@@ -170,6 +180,7 @@ class SkillRegistry:
         return skills
 
     def _root(self, spec: dict) -> Path:
+        """Resolve and verify the confined directory path for a skill specification."""
         name = spec["skill_id"]
         if not valid_name(name):
             raise ValueError("Invalid skill directory")
@@ -179,6 +190,7 @@ class SkillRegistry:
         return path
 
     def instructions(self, spec: dict) -> dict:
+        """Load validated SKILL.md instructions, overrides, and reference inventory for a skill."""
         result = {"description": spec.get("description", ""), "category": spec.get("category", DEFAULT_CATEGORY),
                   "instructions": spec.get("instructions", ""), "references": [],
                   "parameters": spec.get("parameters_schema", {}), "executable": spec["execution"]["type"] != "guidance"}
@@ -204,6 +216,7 @@ class SkillRegistry:
         return result
 
     def reference(self, spec: dict, path: str, inventory: list[str]) -> str:
+        """Read a markdown reference listed in the skill's activated inventory."""
         if path not in inventory or not path.startswith("references/") or not path.endswith(".md"):
             raise ValueError("Skill reference is not in the activated inventory")
         if self._uses_default_dir():
@@ -213,6 +226,7 @@ class SkillRegistry:
         return read_resource(self._root(spec), path).strip()
 
     def get_skill(self, skill_id: str, *, definition=None) -> BaseSkill | None:
+        """Instantiate an executable BaseSkill for skill_id, or None for guidance-only skills."""
         if definition is None:
             definition = resolve_skill(self.snapshot(), skill_id)
         if definition is None or definition["execution"]["type"] == "guidance":
@@ -222,6 +236,7 @@ class SkillRegistry:
         return skill
 
     def list_skills(self) -> list[dict]:
+        """Return public summary metadata for all discovered skills."""
         return [
             {
                 "skill_id": name, "display_name": spec.get("display_name", name),

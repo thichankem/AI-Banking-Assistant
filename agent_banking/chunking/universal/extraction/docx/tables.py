@@ -17,6 +17,7 @@ from .openxml import (
 
 def read_table(node, document, part, script_styles, hidden_run, cell_prefix, parent_cell, *, include_images=False,
                list_labels=None):
+    """Parse a Word table XML node into grid data, cell records, units, and attachments."""
     rows = table_items(node, qn("w:tr"))
     grid = []
     cells = []
@@ -114,6 +115,7 @@ def read_table(node, document, part, script_styles, hidden_run, cell_prefix, par
 
 
 def _cell_content(node):
+    """Yield top-level paragraphs, equations, and nested tables inside a cell node."""
     for child in content_children(node):
         name = local_name(child)
         if is_noncontent(child) or name in EMBEDDED_CONTENT or child.tag == MC + "AlternateContent":
@@ -125,6 +127,7 @@ def _cell_content(node):
 
 
 def _read_cell(cell, part, script_styles, hidden_run, include_images, list_labels=None):
+    """Extract text, units, hyperlinks, and offset-aligned attachments from a table cell."""
     units = []
     hyperlinks = []
     attachments = []

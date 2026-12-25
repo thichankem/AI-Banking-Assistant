@@ -18,6 +18,7 @@ _MAX_IMAGE_BYTES = settings.get("chunking.extraction.docx.max_image_bytes")
 
 
 def _render_picture(blob, part, max_pixels):
+    """Render an embedded raster image or entity-safe SVG asset to PNG bytes and size."""
     if not part.casefold().endswith(".svg"):
         return _raster_image(blob, max_pixels)
     parser = etree.XMLParser(resolve_entities=False, load_dtd=False, no_network=True)
@@ -38,6 +39,7 @@ def _render_picture(blob, part, max_pixels):
 
 
 def _point(marker):
+    """Extract a 1-based (row, col) coordinate from a DrawingML anchor marker."""
     if marker is None:
         return None
     try:
@@ -47,6 +49,7 @@ def _point(marker):
 
 
 def _anchor(node):
+    """Return an A1 cell or range anchor string for a drawing shape, or None."""
     first = _point(child(node, "from"))
     last = _point(child(node, "to"))
     if first and last and last[0] >= first[0] and last[1] >= first[1]:
@@ -66,6 +69,7 @@ def _anchor(node):
 
 
 def chart_lines(root):
+    """Yield saved chart title, series references, and formatted data-point lines."""
     title = next((node for node in root.iter() if local_name(node) == "title"), None)
     title_text = text_runs(title)
     if title is not None and not title_text:
@@ -102,6 +106,7 @@ def chart_lines(root):
 
 
 def cell_image_relationships(package, workbook_rels):
+    """Resolve rich-value vm cell indices to their embedded image relationships."""
     parts = {rel.kind.casefold(): rel.target for rel in workbook_rels.values() if not rel.external}
     metadata_part = parts.get("sheetmetadata")
     binding_part = parts.get("richvaluerel")
@@ -148,7 +153,10 @@ _LEGACY_LOGO_TEXTS = frozenset(("lpbank", "lp bank", "ngan hang buu dien lien vi
 
 
 class WorkbookObjects:
+    """Extract worksheet notes, drawings, charts, and cloud-OCR images into IR records."""
+
     def __init__(self, package, ir, asset_dir, cache, vision, review, max_pixels):
+        """Bind workbook package, IR dict, asset directory, pixel limit, and visual reviewer."""
         self.package = package
         self.ir = ir
         self.asset_dir = asset_dir
@@ -156,12 +164,14 @@ class WorkbookObjects:
         self.ocr = PdfVisualReviewer(asset_dir, cache, vision, review, False)
 
     def issue(self, sheet, anchor, kind, status, *, part=None):
+        """Append a structured object extraction issue record to the IR."""
         issue = {"sheet_name": sheet, "cell_range": anchor, "kind": kind, "status": status}
         if part:
             issue["part"] = part
         self.ir["excel_issues"].append(issue)
 
     def notes(self, sheet, relationships):
+        """Yield visible legacy and threaded comment text anchored to cell references."""
         for rel in relationships.values():
             if rel.external or rel.kind not in {"comments", "threadedComment", "threadedComments"}:
                 continue
@@ -180,6 +190,7 @@ class WorkbookObjects:
                     yield note.get("ref"), text, "note", {}
 
     def drawings(self, sheet, rel):
+        """Yield text, embedded images, and saved chart lines from a worksheet drawing part."""
         if rel is None or rel.external:
             self.issue(sheet, None, "drawing", "unavailable_relationship")
             return
@@ -211,6 +222,7 @@ class WorkbookObjects:
                         self.issue(sheet, loc, "chart", "no_saved_chart_text", part=target.target)
 
     def image(self, sheet, loc, rel):
+        """Render an embedded image, run cloud OCR, skip legacy logo text, and yield lines."""
         if rel is None or rel.external or rel.kind != "image":
             self.issue(sheet, loc, "image", "unavailable_relationship")
             return

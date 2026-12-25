@@ -32,19 +32,3 @@ dev = ["pytest>=9.2.0"]
 
 [tool.uv]
 package = false
-
-[tool.pytest.ini_options]
-testpaths = [
-    "agent_banking/agent/tests",
-    "agent_banking/chunking/tests",
-    "performance",
-]
-python_files = ["test_*.py", "*_check.py"]
-norecursedirs = [
-    "dataset",
-    "outputs",
-    "vector_db",
-    ".venv",
-    ".venv-linux",
-    "node_modules",
-]

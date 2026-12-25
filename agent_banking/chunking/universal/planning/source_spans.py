@@ -1,15 +1,18 @@
 """Helpers for source regions, exact offsets, and visible text."""
 
 def is_furniture_block(block):
+    """Return whether a block originates from a document furniture region."""
     region = block.get("provenance", {}).get("region", "body")
     return str(region).startswith("furniture:")
 
 
 def section_region(block):
+    """Return the top-level region name prefix for a block's provenance region."""
     return block.get("provenance", {}).get("region", "body").split(":", 1)[0]
 
 
 def build_lead_in(blocks):
+    """Join visible blocks with blank lines and return (text, source_spans, block_ids)."""
     non_empty = [b for b in (blocks or []) if has_visible_text(b.get("text", ""))]
     if not non_empty:
         return "", [], []
@@ -35,6 +38,7 @@ def build_lead_in(blocks):
 
 
 def find_word_starts(text):
+    """Return starting character indices of every whitespace-delimited token in text."""
     starts = []
     in_word = False
     for i, ch in enumerate(text):
@@ -59,6 +63,7 @@ _INVISIBLE_TEXT_CHARS = _BOUND_RULES["invisible_text_chars"]
 
 
 def _is_probable_abbreviation(raw_token):
+    """Return whether raw_token matches known short abbreviations or dotted initials."""
     lowered = raw_token.strip().casefold()
     if not lowered or lowered in _SHORT_ABBREVIATIONS:
         return True
@@ -68,6 +73,7 @@ def _is_probable_abbreviation(raw_token):
 
 
 def find_sentence_gap_ends(text, use_decision_for_dots=True, cache=None, ir=None):
+    """Find character offsets immediately following sentence or newline breaks."""
     ends = []
     ambiguous_dots = []
     i = 0
@@ -141,8 +147,10 @@ def find_sentence_gap_ends(text, use_decision_for_dots=True, cache=None, ir=None
 
 
 def normalize(text):
+    """Collapse consecutive whitespace in text into single spaces."""
     return " ".join(str(text).split())
 
 
 def has_visible_text(text):
+    """Return whether text contains any non-whitespace, non-invisible character."""
     return any(not char.isspace() and char not in _INVISIBLE_TEXT_CHARS for char in text)

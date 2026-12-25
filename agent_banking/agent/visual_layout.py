@@ -9,6 +9,7 @@ _IDENT_REST = set("abcdefghijklmnopqrstuvwxyz0123456789_")
 
 
 def check_identifier(value: str) -> str:
+    """Validate a lowercase alphanumeric/underscore identifier of 1 to 24 chars."""
     if not (1 <= len(value) <= 24) or value[0] not in _IDENT_FIRST or any(ch not in _IDENT_REST for ch in value[1:]):
         raise ValueError("Invalid identifier")
     return value
@@ -22,6 +23,7 @@ _CONTAINERS = {"column", "row", "grid"}
 
 
 class LayoutBlock(BaseModel):
+    """Strict Pydantic schema representing a node in a visual layout tree."""
     model_config = ConfigDict(strict=True, extra="forbid")
     type: BlockKind
     children: list["LayoutBlock"] = Field(default_factory=list, max_length=12)
@@ -34,6 +36,7 @@ class LayoutBlock(BaseModel):
 def check_layout(
     layout: LayoutBlock | None, allowed: set[tuple], required: set[tuple], guard=None
 ):
+    """Validate layout nesting, container rules, allowed refs, and required blocks."""
     if layout is None:
         return  # Previously saved artifacts still have a compatible renderer.
     pending = [(layout, 1)]
@@ -91,6 +94,7 @@ _MERMAID_EXPECTED_HEADERS = {
 
 
 def _strip_unsafe_chars(value: str) -> str:
+    """Replace ASCII control and Unicode bidi-override characters with spaces."""
     chars = []
     for ch in value:
         code = ord(ch)
@@ -115,8 +119,8 @@ def _fold_layout_children(children: list) -> list:
 
 def sanitize_visual_label(value: str, max_len: int = 90) -> str:
     """Remove angle brackets, backticks, and control chars that fail visual label checks."""
-    text = str(value or "").replace(">=", " từ ").replace("<=", " tối đa ")
-    text = text.replace(">", " trên ").replace("<", " dưới ").replace("`", "")
+    text = str(value or "").replace(">=", " at least ").replace("<=", " at most ")
+    text = text.replace(">", " over ").replace("<", " under ").replace("`", "")
     cleaned = " ".join(_strip_unsafe_chars(text).split())
     if len(cleaned) > max_len:
         if max_len > 3:
@@ -311,6 +315,7 @@ def sanitize_mermaid_source(source: str, kind: str) -> str:
 
 
 def _sanitize_chart_labels(target: dict, result_tones: dict) -> dict:
+    """Sanitize chart title, axis labels, and optional layout block labels."""
     out = dict(target)
     for key in ("title", "x_name"):
         if isinstance(out.get(key), str):
@@ -422,7 +427,7 @@ def sanitize_presentation_arguments(arguments):
                 and sum(len(s["values"]) for s in clean_series) == len(clean_art["x"])
             ):
                 merged_vals = [v for s in clean_series for v in s["values"]]
-                merged_name = " / ".join(str(s.get("name") or "").strip() for s in clean_series if str(s.get("name") or "").strip()) or "Dữ liệu"
+                merged_name = " / ".join(str(s.get("name") or "").strip() for s in clean_series if str(s.get("name") or "").strip()) or "Data"
                 clean_series = [{"name": sanitize_visual_label(merged_name, 90), "values": merged_vals}]
             clean_art["series"] = clean_series
         if isinstance(clean_art.get("presentation"), dict):

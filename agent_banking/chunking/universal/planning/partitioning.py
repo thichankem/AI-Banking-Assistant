@@ -15,6 +15,7 @@ _SIZE_PENALTY_WEIGHT = _PART_CFG["size_penalty_weight"]
 
 
 def atoms_for(blocks, budget, stride=_DEFAULT_STRIDE):
+    """Split text blocks into stride-bounded, raw-length-capped Unicode-safe semantic atoms."""
     if type(stride) is not int or stride < 1:
         raise ValueError("Semantic atom stride must be a positive integer")
     atoms = []

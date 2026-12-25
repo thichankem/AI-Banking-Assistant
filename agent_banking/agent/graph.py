@@ -45,13 +45,16 @@ def create_persistent_checkpointer(db_path: str = DEFAULT_SQLITE_DB):
 
 
 def _after_decision(state: dict) -> str:
+    """Route the coordinator decision to output_guardrail or the configured node."""
     if state.get("final_answer"):
         return "output_guardrail"
     return ACTION_ROUTES[state["react_turn"]["decision"]["kind"]]
 
 
 def _trace_node(name, action):
+    """Wrap a graph node callable to emit structured trace metadata."""
     def traced(state):
+        """Execute the wrapped node inside trace_node_context and record diagnostics."""
         with trace_node_context(name) as details:
             result = action(state)
             if name == "deep_decide":
@@ -115,6 +118,7 @@ def build_banking_agent_graph(
     sqlite_db_path: str = DEFAULT_SQLITE_DB,
     nodes=None
 ):
+    """Construct and compile the guarded LangGraph workflow for the banking agent."""
     if nodes is None:
         if pipeline_instance is None:
             from agent_banking.pipeline import BankingRAGPipeline
@@ -142,6 +146,7 @@ def build_banking_agent_graph(
     workflow.add_node("answer_review", _trace_node("answer_review", nodes.review))
 
     def prepare_interaction(state):
+        """Invoke nodes.prepare_interaction with the graph's durability flag."""
         return nodes.prepare_interaction(state, durable=durable)
 
     workflow.add_node("prepare_interaction", _trace_node("prepare_interaction", prepare_interaction))
@@ -150,21 +155,25 @@ def build_banking_agent_graph(
     workflow.add_edge(START, "input_guardrail")
 
     def after_input(state):
+        """Route safe queries to context_prepare and unsafe queries to output_guardrail."""
         if state["is_safe"]:
             return "context_prepare"
         return "output_guardrail"
 
     def after_review(state):
+        """Loop back to deep_decide on RETRY or finish at output_guardrail."""
         if state["audit_status"] == "RETRY":
             return "deep_decide"
         return "output_guardrail"
 
     def after_prepare_interaction(state):
+        """Wait for user input when an interaction card is pending, else finish."""
         if state["interaction"]:
             return "await_interaction"
         return "output_guardrail"
 
     def after_reply(state):
+        """Stop at output_guardrail if a final answer is set, else resume deep_decide."""
         if state["final_answer"]:
             return "output_guardrail"
         return "deep_decide"

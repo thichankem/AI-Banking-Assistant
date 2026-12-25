@@ -47,17 +47,21 @@ _REACT_MESSAGES = settings.prompt_data("agent.messages.react", {})
 
 
 def legal_searches_remaining(calls):
+    """Return remaining legal web search calls permitted in the current turn."""
     return max(0, MAX_SEARCHES_PER_TURN - sum(call.get("tool") == LEGAL_WEB_SEARCH_TOOL for call in calls))
 
 
 def _strip_attachment_appendix(text: str) -> str:
     """Return only the customer-authored portion before extracted image OCR context."""
     raw = str(text or "")
-    marker = "[Thông tin trích xuất từ ảnh đính kèm của khách hàng:"
-    pos = raw.find(marker)
-    if pos < 0:
-        return raw
-    return raw[:pos].strip()
+    for marker in (
+        "[Extracted information from customer attached image:",
+        "[Thông tin trích xuất từ ảnh đính kèm của khách hàng:",
+    ):
+        pos = raw.find(marker)
+        if pos >= 0:
+            return raw[:pos].strip()
+    return raw
 
 
 def _preserve_explicit_excel_hints(user_query: str, search_query: str) -> str:
@@ -132,6 +136,7 @@ def _preserve_explicit_doc_codes(user_query: str, tool_query: str, search_count:
 
 
 def verify_calculation(tool_name: str, data: dict, params: dict) -> bool:
+    """Cross-check loan amortization or savings profit outputs against formulas."""
     if tool_name == "calculate_loan_amortization":
         keys = ("principal_vnd", "total_interest_vnd", "total_payable_vnd",
                 "annual_rate_percent", "first_month_payment_vnd")
@@ -193,35 +198,38 @@ def _preview_trace_dict(payload, max_chars=300):
 
 
 def _normalize_citation_markers(answer: str) -> str:
-    """Normalize accepted citation bracket prefixes to canonical '[Nguồn '."""
+    """Normalize accepted citation bracket prefixes to canonical '[Source '."""
     norm_answer = answer
-    for prefix in ("[nguồn ", "[Nguon ", "[nguon ", "[NGUỒN ", "[Source ", "[source ", "[SOURCE "):
+    for prefix in ("[nguồn ", "[Nguon ", "[nguon ", "[NGUỒN ", "[Nguồn ", "[source ", "[SOURCE "):
         if prefix in norm_answer:
-            norm_answer = norm_answer.replace(prefix, "[Nguồn ")
-    for colon_prefix in ("[Nguồn: ", "[Nguon: ", "[nguồn: ", "[nguon: ", "[Source: ", "[source: "):
+            norm_answer = norm_answer.replace(prefix, "[Source ")
+    for colon_prefix in ("[Nguồn: ", "[Nguon: ", "[nguồn: ", "[nguon: ", "[Source: ", "[source: ", "[SOURCE: "):
         if colon_prefix in norm_answer:
-            norm_answer = norm_answer.replace(colon_prefix, "[Nguồn ")
+            norm_answer = norm_answer.replace(colon_prefix, "[Source ")
     return norm_answer
 
 
 def _strip_invalid_citation_markers(text: str, evidence_count: int) -> str:
+    """Strip out-of-range or malformed citation tags while keeping valid indices."""
     if not text:
         return ""
     norm = _normalize_citation_markers(text)
-    if "[Nguồn " not in norm:
+    if "[Source " not in norm:
         return norm
-    chunks = norm.split("[Nguồn ")
+    chunks = norm.split("[Source ")
     result_parts = [chunks[0]]
     for tail in chunks[1:]:
         label, closing, rest = tail.partition("]")
         if not closing:
-            result_parts.append("[Nguồn " + tail)
+            result_parts.append("[Source " + tail)
             continue
         parts = [p.strip() for p in label.replace(";", ",").split(",") if p.strip()]
         valid_numbers = []
         for p in parts:
             tok = p
-            if tok.startswith("Nguồn "):
+            if tok.startswith("Source "):
+                tok = tok[len("Source "):].strip()
+            elif tok.startswith("Nguồn "):
                 tok = tok[len("Nguồn "):].strip()
             if " " in tok:
                 tok = tok.split()[0].rstrip(":,-")
@@ -230,7 +238,7 @@ def _strip_invalid_citation_markers(text: str, evidence_count: int) -> str:
                 if 1 <= num <= evidence_count:
                     valid_numbers.append(str(num))
         if valid_numbers:
-            result_parts.append(f"[Nguồn {', '.join(valid_numbers)}]" + rest)
+            result_parts.append(f"[Source {', '.join(valid_numbers)}]" + rest)
         else:
             result_parts.append(rest)
     result = "".join(result_parts)
@@ -241,11 +249,12 @@ def _strip_invalid_citation_markers(text: str, evidence_count: int) -> str:
 
 
 def _reference_numbers(answer: str, evidence_count: int) -> set[int]:
+    """Parse and validate all [Source N] citation indices present in an answer."""
     references = set()
     norm_answer = _normalize_citation_markers(answer)
-    if norm_answer.lower().count("[nguồn ") != norm_answer.count("[Nguồn "):
+    if norm_answer.lower().count("[source ") != norm_answer.count("[Source "):
         raise ValueError("Invalid citation marker")
-    for tail in norm_answer.split("[Nguồn ")[1:]:
+    for tail in norm_answer.split("[Source ")[1:]:
         label, closing, _ = tail.partition("]")
         if not closing:
             raise ValueError("Invalid citation marker")
@@ -254,7 +263,9 @@ def _reference_numbers(answer: str, evidence_count: int) -> set[int]:
             raise ValueError("Invalid citation marker")
         for idx, part in enumerate(parts):
             token = part
-            if idx > 0 and part.startswith("Nguồn "):
+            if idx > 0 and part.startswith("Source "):
+                token = part[len("Source "):].strip()
+            elif idx > 0 and part.startswith("Nguồn "):
                 token = part[len("Nguồn "):].strip()
             if " " in token:
                 token = token.split()[0].rstrip(":,-")
@@ -268,7 +279,9 @@ def _reference_numbers(answer: str, evidence_count: int) -> set[int]:
 
 
 class BankingReActNodes:
+    """Execution nodes for guarded banking tools, skills, retrieval, and citations."""
     def __init__(self, pipeline, config=None):
+        """Initialize config, guardrails, tool/skill registries, and fallback chat client."""
         if config is not None:
             self.config = config
         elif getattr(pipeline, "config", None) is not None:
@@ -294,10 +307,12 @@ class BankingReActNodes:
         self.client = FallbackChatClient("agent", agent_overrides, routed=auto_routing_enabled())
 
     def snapshot(self) -> dict:
+        """Return a consistent snapshot of currently registered tools and skills."""
         tools = self.tools.snapshot()
         return {"tool": tools, "skill": self.skills.snapshot(tools)}
 
     def catalog_view(self, snapshot: dict) -> dict:
+        """Project registered tool and skill snapshots into prompt-ready summaries."""
         return {
             "tool": {name: tool_contract(spec) for name, spec in snapshot["tool"].items()},
             "skill": {
@@ -307,6 +322,7 @@ class BankingReActNodes:
         }
 
     def screen_input(self, query: str) -> dict:
+        """Run input guardrails and return sanitized query text or a refusal message."""
         guard = self.guardrails.guard_input(query)
         if guard.is_safe:
             return {"query": guard.sanitized_query, "is_safe": True}
@@ -324,6 +340,7 @@ class BankingReActNodes:
         return self.guardrails._mask_pii(text)
 
     def guard_payload(self, value):
+        """Recursively run guard_artifact on strings inside a JSON-like payload."""
         if isinstance(value, str):
             guarded = self.guard_artifact(value)
             if value.strip() and not guarded:
@@ -336,6 +353,7 @@ class BankingReActNodes:
         return value
 
     def input_guardrail(self, state: dict) -> dict:
+        """Initialize per-turn state after screening the incoming user query."""
         query = str(state.get("user_query") or state.get("query") or "").strip()
         screened = state.get("screened_input")
         if screened is None or screened["is_safe"]:
@@ -369,6 +387,7 @@ class BankingReActNodes:
         return state
 
     def _schema_error(self, schema: dict, params: dict) -> str:
+        """Validate params against a strict schema and return a user-facing error message."""
         schema = {**schema, "additionalProperties": False}
         error = next(Draft202012Validator(schema).iter_errors(params), None)
         if error is None:
@@ -380,6 +399,7 @@ class BankingReActNodes:
         return _REACT_MESSAGES.get("invalid_params_prefix", "") + (path or "arguments")
 
     def _guard_tool(self, name: str, params: dict, tools: dict) -> tuple[dict, str]:
+        """Validate tool existence, schema, search bounds, and tool safety guardrails."""
         spec = tools.get(name)
         if spec is None:
             return {}, _REACT_MESSAGES.get("tool_not_registered", "")
@@ -395,6 +415,7 @@ class BankingReActNodes:
         return result["sanitized_params"], ""
 
     def _prepare_skill(self, spec: dict, params: dict, evidence: list, tools: dict) -> tuple[dict, str, str]:
+        """Validate skill arguments and map them to the backing tool or engine inputs."""
         error = self._schema_error(spec["parameters_schema"], params)
         if error:
             return {}, "", error
@@ -469,6 +490,7 @@ class BankingReActNodes:
         return skill_params, tool_name, error
 
     def _observe_retrieval(self, data: dict, evidence: list) -> dict:
+        """Guard retrieved chunks, deduplicate turn evidence, and summarize Excel lookups."""
         previous_count = len(evidence)
         chunks = data.get("documents") or data.get("chunks", [])
         related = data.get("related_documents") or []
@@ -505,7 +527,7 @@ class BankingReActNodes:
                 evidence[entry["index"] - 1] = entry
             if not context_for:
                 anchors.add((source, record.get("chunk_id")))
-            reference = {"label": f"[Nguồn {entry['index']}]", "text": entry["context"]}
+            reference = {"label": f"[Source {entry['index']}]", "text": entry["context"]}
             if meta.get("excel_table_id"):
                 reference["excel_table_id"] = meta["excel_table_id"]
                 raw_td = record.get("table_data")
@@ -558,7 +580,7 @@ class BankingReActNodes:
                     "source": chk_src,
                 }
                 evidence.append(entry)
-            references.append({"label": f"[Nguồn {entry['index']}]", "text": entry["context"]})
+            references.append({"label": f"[Source {entry['index']}]", "text": entry["context"]})
             result["new_evidence"] = len(evidence) - previous_count
         if isinstance(data.get("retrieval_quality"), dict):
             result["retrieval_quality"] = data["retrieval_quality"]
@@ -571,6 +593,7 @@ class BankingReActNodes:
         return result
 
     def act(self, state: dict) -> dict:
+        """Guard, execute, trace, and record a selected tool or skill action."""
         turn = state["react_turn"]
         decision = turn["decision"]
         kind, name, params = decision["kind"], decision["name"], decision["arguments"]
@@ -818,6 +841,7 @@ class BankingReActNodes:
         }
 
     def validate_citations(self, decision: dict, evidence: list) -> list:
+        """Verify answer citation indices, temporal tags, and legal grounding metadata."""
         draft = decision["answer"]
         used = _reference_numbers(draft, len(evidence))
         if evidence and not used and not decision.get("insufficient_evidence"):
@@ -839,7 +863,7 @@ class BankingReActNodes:
             chunk = entry["chunk"]
             meta = chunk.get("business_metadata") or {}
             citations.append({
-                "index": index, "label": f"[Nguồn {index}]", "source": entry["source"],
+                "index": index, "label": f"[Source {index}]", "source": entry["source"],
                 "chunk_id": chunk.get("chunk_id", ""), "breadcrumb": chunk.get("breadcrumb", ""),
                 "section_title": chunk.get("section_title", ""),
                 "document_version": meta.get("document_version") or (meta.get("policy_revision") or {}).get("document_version", ""),

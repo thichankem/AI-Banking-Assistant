@@ -62,22 +62,26 @@ _ALLOWED_ARCHITECTURE_ICONS = ("cloud", "database", "disk", "internet", "server"
 
 
 def _check_visual_id(value: str) -> str:
+    """Validate that a visualization ID is a 32-character lowercase hex string."""
     if len(value) != 32 or any(ch not in _HEX_LOWER for ch in value):
         raise ValueError("Invalid visual identifier")
     return value
 
 
 def _check_chart_color(value: str) -> str:
+    """Validate that a chart color string is a 7-character hex color code."""
     if len(value) != 7 or not value.startswith("#") or any(ch not in _HEX_ALL for ch in value[1:]):
         raise ValueError("Invalid hex color")
     return value
 
 
 def _is_word_char(ch: str) -> bool:
+    """Return True if ch is alphanumeric or an underscore."""
     return ch.isalnum() or ch == "_"
 
 
 def _has_control_text(text: str) -> bool:
+    """Return True if text contains control or Unicode bidi-override characters."""
     for ch in text:
         code = ord(ch)
         if code < 0x20 or code == 0x7F or 0x202A <= code <= 0x202E or 0x2066 <= code <= 0x2069:
@@ -86,6 +90,7 @@ def _has_control_text(text: str) -> bool:
 
 
 def _skip_spaces(text: str, pos: int) -> int:
+    """Advance pos past consecutive whitespace characters in text."""
     length = len(text)
     while pos < length and text[pos].isspace():
         pos += 1
@@ -93,6 +98,7 @@ def _skip_spaces(text: str, pos: int) -> int:
 
 
 def _has_unsafe_mermaid(source: str) -> bool:
+    """Reject Mermaid comments, HTML tags, URLs, directives, and unsafe tokens."""
     for token in ("%%", "@{", "`", "\\", ";"):
         if token in source:
             return True
@@ -158,6 +164,7 @@ def _has_unsafe_mermaid(source: str) -> bool:
 
 
 def _has_custom_architecture_icon(source: str) -> bool:
+    """Return True if an architecture diagram specifies a disallowed icon name."""
     for line in source.split("\n"):
         stripped = line.lstrip()
         prefix_len = 0
@@ -201,6 +208,7 @@ ChartKind = Literal["bar", "stacked_bar", "line", "area", "pie", "donut", "scatt
 
 
 class _Selection(BaseModel):
+    """Base strict model shared by chart and diagram visualization specs."""
     model_config = ConfigDict(strict=True, extra="forbid")
 
     title: Label
@@ -209,12 +217,14 @@ class _Selection(BaseModel):
 
 
 class ChartSeries(BaseModel):
+    """Named numeric data series for an ECharts visualization."""
     model_config = ConfigDict(strict=True, extra="forbid")
     name: Label
     values: list[ChartNumber] = Field(min_length=1, max_length=MAX_ROWS)
 
 
 class ChartConfig(BaseModel):
+    """Optional visual styling and axis configuration for ECharts charts."""
     model_config = ConfigDict(strict=True, extra="forbid")
     colors: list[ChartColor] = Field(default_factory=list, max_length=12)
     y_name: Label | None = None
@@ -226,6 +236,7 @@ class ChartConfig(BaseModel):
 
 
 class ChartSelection(_Selection):
+    """Complete ECharts chart definition including axes, series, and layout."""
     engine: Literal["echarts"]
     kind: ChartKind
     x_name: Label
@@ -235,6 +246,7 @@ class ChartSelection(_Selection):
 
     @model_validator(mode="after")
     def check_columns(self):
+        """Validate layout, unique series names, category alignment, and chart constraints."""
         check_layout(self.layout, {("chart", None), ("table", None)}, {("chart", None)})
         if len(self.series) != len({item.name for item in self.series}):
             raise ValueError("Chart series names must be distinct")
@@ -259,6 +271,7 @@ class ChartSelection(_Selection):
 
 
 class ChartPresentation(BaseModel):
+    """Partial presentation overrides applied when updating an existing chart."""
     model_config = ConfigDict(strict=True, extra="forbid")
     kind: ChartKind | None = None
     title: Label | None = None
@@ -268,12 +281,14 @@ class ChartPresentation(BaseModel):
 
     @model_validator(mode="after")
     def check_change(self):
+        """Require at least one non-null presentation field in an update."""
         if not self.model_dump(exclude_none=True):
             raise ValueError("A presentation update must change a field")
         return self
 
 
 class ChartUpdate(BaseModel):
+    """Payload specifying presentation changes for an existing ECharts artifact."""
     model_config = ConfigDict(strict=True, extra="forbid")
     engine: Literal["echarts"]
     update_of: VisualId
@@ -281,6 +296,7 @@ class ChartUpdate(BaseModel):
 
 
 class DiagramSelection(_Selection):
+    """Validated Mermaid diagram definition with allowed kind, lines, and theme."""
     engine: Literal["mermaid"]
     kind: Literal["flowchart", "sequence", "class", "er", "mindmap", "architecture"]
     source: str = Field(min_length=8, max_length=3000)
@@ -288,6 +304,7 @@ class DiagramSelection(_Selection):
 
     @model_validator(mode="after")
     def check_source(self):
+        """Validate layout, header, line bounds, characters, and Mermaid safety rules."""
         check_layout(self.layout, {("diagram", None)}, {("diagram", None)})
         self.source = self.source.replace("\r\n", "\n").strip()
         lines = self.source.split("\n")
@@ -315,12 +332,14 @@ _VALIDATOR = Draft202012Validator(VISUALIZATION_SCHEMA)
 
 
 def validate_selection(raw):
+    """Validate a raw chart or diagram payload against JSON schema and Pydantic."""
     if not _VALIDATOR.is_valid(raw):
         raise ValueError("Invalid chart or diagram specification")
     return _SELECTION.validate_python(raw)
 
 
 def safe_visualization_label(label: str, guard) -> str:
+    """Reject labels containing unsafe chars, control chars, or guardrail redactions."""
     if (
         any(char in label for char in "<>`")
         or _has_control_text(label)

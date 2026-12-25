@@ -29,12 +29,15 @@ class InvalidVisionLayout(ValueError):
 
 
 def _heading_level(value):
+    """Parse and clamp a vision-reported heading level into the configured range."""
     if isinstance(value, bool) or not isinstance(value, (int, str)):
         raise ValueError("Vision heading level must be an integer")
     return max(_MIN_HEADING_LEVEL, min(_MAX_HEADING_LEVEL, int(value)))
 
 
 class CloudVisionClient:
+    """Client for structured page-layout analysis and visual Q&A against cloud vision endpoints."""
+
     allow_partial_layout = False
     SCHEMA_REPAIR_PROMPT = "\n" + _STRUCTURED_SCHEMA_REPAIR_PROMPT
     SYSTEM_PROMPT = _STRUCTURED_SYSTEM_PROMPT
@@ -43,6 +46,7 @@ class CloudVisionClient:
                  max_retries=None, backoff_factor=_VISION_CFG["backoff_factor"],
                  max_tokens=_VISION_CFG["default_max_tokens"],
                  model_module=_VISION_CFG["default_model_module"], image_detail=None):
+        """Initialize endpoint settings, token/retry limits, and image detail preferences."""
         if image_detail not in _ALLOWED_IMAGE_DETAILS:
             raise ValueError("Image detail must be auto, high or low")
         self._configured_image_detail = image_detail
@@ -72,12 +76,14 @@ class CloudVisionClient:
         self.disable_thinking = bool(primary.disable_thinking)
 
     def identity(self):
+        """Return a secret-free identity dictionary for pipeline fingerprinting."""
         return {"model": self.model, "module": self.model_module, "max_tokens": self.max_tokens,
                 "image_detail": self.image_detail, "image_detail_override": self._configured_image_detail,
                 "provider_sha256": hashlib.sha256(self.base_url.encode()).hexdigest()}
 
     def analyze_page_layout(self, image_bytes, instructions=None, *, extra_images=(), attempt_budget=None,
                             single_request=False, route_reason=None):
+        """Submit a page image and optional crops to extract and validate structured layout JSON."""
         from .text_client import CloudAttempts, MAX_CLOUD_ATTEMPTS, IncompleteModelResponse
 
         payload = self._build_payload(image_bytes, instructions)
@@ -116,6 +122,7 @@ class CloudVisionClient:
         raise InvalidVisionLayout("Vision schema repair failed: " + str(last_error))
 
     def _image_part(self, image_bytes):
+        """Convert image bytes or a URL/data URI into an OpenAI-style image_url content part."""
         if isinstance(image_bytes, str):
             if image_bytes.startswith("data:image/") or image_bytes.startswith("http://") or image_bytes.startswith("https://"):
                 image_url = {"url": image_bytes}
@@ -229,6 +236,7 @@ class CloudVisionClient:
         return ""
 
     def _build_payload(self, image_bytes, instructions=None):
+        """Construct the initial chat completions payload for layout analysis."""
         prompt = instructions or VISION_DEFAULT_INSTRUCTIONS
         payload = {"model": self.model, "messages": [
             {"role": "system", "content": self.SYSTEM_PROMPT},
@@ -237,6 +245,7 @@ class CloudVisionClient:
         return payload
 
     def _configure_payload(self, payload, candidate):
+        """Copy user image parts and apply candidate-specific image detail before fallback."""
         # Fallback may change provider, so use its request fields and copy
         # the image parts before changing provider-specific detail settings.
         detail = self._configured_image_detail
@@ -256,9 +265,11 @@ class CloudVisionClient:
         payload["messages"] = [system, {**user, "content": content}]
 
     def _execute_request_with_retry(self, payload, *, attempt_budget, single_request, route_reason=None):
+        """Send the layout request through cloud_json with schema validation feedback."""
         from .text_client import cloud_json
 
         def validate(data):
+            """Parse and validate a candidate layout dict, wrapping errors as InvalidVisionLayout."""
             try:
                 self._parse_and_validate_layout(json.dumps(data, ensure_ascii=False))
             except ValueError as error:
@@ -276,6 +287,7 @@ class CloudVisionClient:
         return json.dumps(result, ensure_ascii=False)
 
     def _clean_trailing_commas(self, text):
+        """Strip trailing commas before closing braces or brackets outside quoted strings."""
         output = []
         quoted = False
         escaped = False
@@ -301,6 +313,7 @@ class CloudVisionClient:
         return "".join(output)
 
     def _parse_and_validate_layout(self, text):
+        """Decode layout JSON and normalize headings, elements, and review metadata."""
         from .text_client import strict_json
 
         try:
@@ -364,6 +377,7 @@ class CloudVisionClient:
                 "invalid_records": invalid_records}
 
     def _layout_element(self, element, heading_map):
+        """Validate and canonicalize a single layout element dictionary."""
         if not isinstance(element, dict) or not isinstance(element.get("text", ""), str):
             raise ValueError("Malformed vision element")
         item = dict(element)
@@ -407,6 +421,7 @@ class DocumentVisionClient(CloudVisionClient):
     SYSTEM_PROMPT = DOCUMENT_VISION_SYSTEM_PROMPT
 
     def _parse_and_validate_layout(self, text):
+        """Validate layout JSON and place reported headings onto matching elements."""
         from ..extraction.pdf.layout import place_reported_headings
 
         layout = super()._parse_and_validate_layout(text)

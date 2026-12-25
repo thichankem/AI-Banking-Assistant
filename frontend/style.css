@@ -760,7 +760,7 @@ input[type="checkbox"].interaction-control:checked::before {
     margin-bottom: 4px;
 }
 
-/* BẢNG BIỂU */
+/* TABLES */
 .table-wrap {
     overflow-x: auto;
     margin: 10px 0;

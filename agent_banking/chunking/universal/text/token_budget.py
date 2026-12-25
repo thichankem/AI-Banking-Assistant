@@ -8,7 +8,7 @@ import urllib.request
 
 from agent_banking.config.settings import settings
 
-from .boundaries import protected_markup_spans as protected_markup_spans, safe_boundaries as safe_boundaries
+from .boundaries import safe_boundaries as safe_boundaries
 
 _TOK_CFG = settings.get("chunking.tokenizer")
 _PIPELINE_CFG = settings.get("chunking.pipeline")
@@ -34,11 +34,13 @@ _LOCK = threading.Lock()
 
 
 def format_passage(chunk):
+    """Format a chunk's content and retrieval context into the embedding passage string."""
     metadata = chunk.get("business_metadata", {})
     return format_passage_fields(chunk.get("content", ""), metadata.get("retrieval", {}))
 
 
 def format_passage_fields(content, retrieval):
+    """Render the prefixed passage string from raw content and retrieval metadata fields."""
     context = str(retrieval.get("context", "")).strip()
     derived = str(retrieval.get("situated_context", "")).strip()
     parts = [_PASSAGE_PREFIX]
@@ -51,6 +53,7 @@ def format_passage_fields(content, retrieval):
 
 
 def _expected_tokenizer_sha256():
+    """Return the configured tokenizer SHA-256 override or the default pinned digest."""
     configured = settings.env("CHUNKING_TOKENIZER_SHA256", "").strip().lower()
     if configured:
         return configured
@@ -58,6 +61,7 @@ def _expected_tokenizer_sha256():
 
 
 def _verified_data(path):
+    """Read tokenizer bytes if under the size cap and matching the expected SHA-256 digest."""
     with path.open("rb") as stream:
         data = stream.read(_MAX_BYTES + 1)
     if len(data) > _MAX_BYTES:
@@ -71,6 +75,7 @@ def _verified_data(path):
 
 
 def _install_tokenizer(path, data):
+    """Write verified tokenizer bytes atomically, tolerating concurrent Windows installs."""
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = None
     try:
@@ -90,6 +95,7 @@ def _install_tokenizer(path, data):
 
 
 def get_tokenizer(path=None):
+    """Load, verify, cache, and optionally download the embedding tokenizer JSON."""
     global _TOKENIZER, _TOKENIZER_PATH, _TOKENIZER_DIGEST
     with _LOCK:
         from tokenizers import Tokenizer
@@ -139,7 +145,10 @@ def get_tokenizer(path=None):
 
 
 class TokenBudget:
+    """Exact token counting, safe truncation, splitting, and excerpting against a tokenizer."""
+
     def __init__(self, target=_PIPELINE_CFG["target_chunk_tokens"], maximum=_PIPELINE_CFG["max_chunk_tokens"], tokenizer=None):
+        """Validate token bounds and attach the verified or injected tokenizer."""
         if type(target) is not int or type(maximum) is not int or not _MIN_BUDGET_TOKENS <= target <= maximum <= _MAX_BUDGET_TOKENS:
             raise ValueError(
                 "Passage budgets must satisfy " + str(_MIN_BUDGET_TOKENS) + " <= target <= maximum <= " + str(_MAX_BUDGET_TOKENS)
@@ -156,12 +165,15 @@ class TokenBudget:
             self.tokenizer_sha256 = hashlib.sha256(tokenizer.to_str().encode("utf-8")).hexdigest()
 
     def count(self, text):
+        """Return the exact token count for text."""
         return len(self.tokenizer.encode(str(text)).ids)
 
     def passage_count(self, chunk):
+        """Return the exact token count of a chunk's formatted embedding passage."""
         return self.count(format_passage(chunk))
 
     def shorten(self, text, limit):
+        """Shorten text to at most limit tokens at a safe Unicode and word boundary."""
         if self.count(text) <= limit:
             return text
         offsets = self.tokenizer.encode(text, add_special_tokens=False).offsets
@@ -193,6 +205,7 @@ class TokenBudget:
             return []
         if fits_range is None:
             def fits_range(start, end):
+                """Adapt slice predicate fits() to a (start, end) range check."""
                 return fits(text[start:end])
         if boundaries is None:
             boundaries = safe_boundaries(text)
@@ -244,6 +257,7 @@ class TokenBudget:
         context = {key: value for key, value in retrieval.items() if key != "embedding_content"}
 
         def fits(text):
+            """Return whether the formatted passage using text stays within the maximum budget."""
             return self.count(format_passage_fields(text, context)) <= self.maximum
 
         if fits(focus):

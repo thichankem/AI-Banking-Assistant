@@ -18,27 +18,17 @@ from agent_banking.agent.memory import (
 from agent_banking.agent.model_protocol import ARTIFACT_REVIEW_SCHEMA, REVIEW_SCHEMA, StructuredModel
 from agent_banking.config.settings import settings
 from agent_banking.agent.document_context import (
-    build_pdf_url as _build_pdf_url,
     enrich_citations as _enrich_citations,
     extract_citation_provenance as _extract_citation_provenance,
-    extract_document_name as _extract_document_name,
     extract_page_numbers as _extract_page_numbers,
-    format_citation_excerpt as _format_citation_excerpt,
     resolve_cited_images as _resolve_cited_images,
 )
-from agent_banking.agent.visual_layout import (
-    _SIMULATOR_CALC_FIELDS,
-    sanitize_calculator_item as _sanitize_calculator_item,
-    sanitize_presentation_arguments as _sanitize_presentation_arguments,
-    sanitize_visual_label as _sanitize_visual_label,
-)
+from agent_banking.agent.visual_layout import sanitize_presentation_arguments as _sanitize_presentation_arguments
 from agent_banking.core.numeric_tokens import (
     _FX_SPLIT_CHARS,
     collect_financial_tokens as _collect_financial_tokens,
     derived_numeric_tokens as _derived_numeric_tokens,
     detect_table_unit_mult as _detect_table_unit_mult,
-    extract_bare_pct_tokens as _extract_bare_pct_tokens,
-    extract_bare_vnd_tokens as _extract_bare_vnd_tokens,
     extract_canonical_numeric_tokens,
     extract_fx_tokens as _extract_fx_tokens,
     is_unit_table_header as _is_unit_table_header,
@@ -63,7 +53,7 @@ from agent_banking.agent.react import (
     legal_searches_remaining,
 )
 from agent_banking.core.fallback import ModelFallbackError, is_temporary_error
-from agent_banking.core.search_text import leading_step_number, search_key
+from agent_banking.core.search_text import search_key
 from agent_banking.skills.skill_registry import resolve_skill
 from agent_banking.tools.extensions.banking_query import parse_banking_query
 from agent_banking.tools.extensions.legal_web_search import TOOL_NAME as LEGAL_WEB_SEARCH_TOOL
@@ -147,12 +137,14 @@ _REVISION_FAILURE_CHARS = int(_AGT_CFG["revision_failure_preview_chars"])
 
 
 def _label(index: int) -> str:
-    prefix = _DEEP_MESSAGES.get("source_label_prefix", "[Nguồn ")
+    """Format a 1-based evidence source label such as '[Source 1]'."""
+    prefix = _DEEP_MESSAGES.get("source_label_prefix", "[Source ")
     suffix = _DEEP_MESSAGES.get("source_label_suffix", "]")
     return f"{prefix}{index}{suffix}"
 
 
 def _alnum_or_space(text: str) -> str:
+    """Replace non-alphanumeric chars with spaces and collapse whitespace with padding."""
     chars = []
     for ch in text:
         if ch.isalnum():
@@ -163,6 +155,7 @@ def _alnum_or_space(text: str) -> str:
 
 
 def _evidence_view(evidence: list[dict]) -> list[dict]:
+    """Build compact prompt-ready evidence records with page and location metadata."""
     result = []
     for item in evidence:
         chunk = item["chunk"]
@@ -210,16 +203,21 @@ def _evidence_view(evidence: list[dict]) -> list[dict]:
 
 
 def _split_user_and_attachment(text: str) -> tuple[str, str]:
-    marker = "[Thông tin trích xuất từ ảnh đính kèm của khách hàng:"
-    pos = text.find(marker)
-    if pos < 0:
-        return text, ""
-    user_part = text[:pos].strip()
-    attach_part = text[pos:].strip()
-    return user_part, attach_part
+    """Split user prompt text from any appended Cloud Vision attachment summary."""
+    for marker in (
+        "[Extracted information from customer attached image:",
+        "[Thông tin trích xuất từ ảnh đính kèm của khách hàng:",
+    ):
+        pos = text.find(marker)
+        if pos >= 0:
+            user_part = text[:pos].strip()
+            attach_part = text[pos:].strip()
+            return user_part, attach_part
+    return text, ""
 
 
 def _support_view(state: dict) -> dict:
+    """Collect customer, attachment, prior answer, and tool outputs for grounding."""
     turn = state["react_turn"]
     user_messages = []
     assistant_messages = []
@@ -245,18 +243,19 @@ def _support_view(state: dict) -> dict:
     user_messages += [reply["response"] for reply in state["human_replies"]]
     notes = [item["value"] for item in memory_view(state)["notes"].values()]
     user_messages = notes[:_SUPPORT_NOTES_LIMIT] + user_messages
-    user_label = _DEEP_MESSAGES.get("user_support_label", "[Khách]")
+    user_label = _DEEP_MESSAGES.get("user_support_label", "[Customer]")
     tool_prefix = _DEEP_MESSAGES.get("tool_support_prefix", "[Tool ")
     result = {user_label: "\n".join(text[:_SUPPORT_MESSAGE_MAX_CHARS] for text in user_messages)[-_SUPPORT_USER_TEXT_MAX_CHARS:]}
     if attachment_segments:
         attach_budget = max(_SUPPORT_MESSAGE_MAX_CHARS, 3600)
-        result["[Ảnh đính kèm]"] = "\n".join(seg[:attach_budget] for seg in attachment_segments)[-attach_budget:]
+        result["[Attached Image]"] = "\n".join(seg[:attach_budget] for seg in attachment_segments)[-attach_budget:]
     if assistant_messages:
-        result["[Lịch sử trả lời trước]"] = "\n---\n".join(
+        result["[Prior Verified Answer]"] = "\n---\n".join(
             text[:_SUPPORT_MESSAGE_MAX_CHARS] for text in assistant_messages
         )[-_SUPPORT_USER_TEXT_MAX_CHARS:]
 
     def add(observation):
+        """Append a successful non-retrieval tool or skill observation to support."""
         if observation["status"] == "SUCCESS" and not observation.get("retrieval") and observation["kind"] in ("tool", "skill"):
             value = {"result": observation.get("data", {}), "simulation": observation.get("simulation", False)}
             result[f"{tool_prefix}{len(result)}]"] = json.dumps(value, ensure_ascii=False)[:_SUPPORT_TOOL_JSON_MAX_CHARS]
@@ -269,12 +268,14 @@ def _support_view(state: dict) -> dict:
 
 
 def _fold_quote(value: str) -> str:
+    """Unicode-normalize, case-fold, and tokenize text for fuzzy quote matching."""
     canonical = normalize("NFC", value).casefold()
     # Formatting may differ between Markdown, plain text, and a quoted table cell.
     return _alnum_or_space(canonical)
 
 
 def _matches_table_cells(quote, source_text):
+    """Return True if quote matches contiguous cells on a single Markdown table row."""
     # Allow a quote made from complete cells in order on one row.
     for line in source_text.splitlines():
         if line.count("|") < 2:
@@ -291,7 +292,6 @@ def _matches_table_cells(quote, source_text):
     return False
 
 
-
 _FINANCIAL_UNIT_MARKERS = frozenset((
     "vnd", "vnđ", "đồng", "dong", "đ",
     "triệu", "trieu", "tỷ", "ty", "tỉ",
@@ -300,6 +300,7 @@ _FINANCIAL_UNIT_MARKERS = frozenset((
 
 
 def _is_numeric_word(token: str) -> bool:
+    """Return True if token contains digits and only optional decimal separators."""
     if not token:
         return False
     has_digit = False
@@ -312,6 +313,7 @@ def _is_numeric_word(token: str) -> bool:
 
 
 def _strip_line_list_prefix(line: str) -> str:
+    """Strip leading bullet or numbered-list markers from a text line."""
     stripped = line.lstrip()
     if stripped.startswith(("- ", "* ", "• ")):
         stripped = stripped[2:].lstrip()
@@ -324,7 +326,7 @@ def _strip_line_list_prefix(line: str) -> str:
 
 
 def _has_unsourced_figure_or_contact(plain: str) -> bool:
-    """Detect actual financial figures or contact numbers without matching prose like 'tỷ giá'."""
+    """Detect actual financial figures or contact numbers without matching exchange-rate prose."""
     if not plain:
         return False
     if extract_canonical_numeric_tokens(plain, max_tokens=8) or _extract_fx_tokens(plain):
@@ -372,6 +374,7 @@ def _has_unsourced_figure_or_contact(plain: str) -> bool:
 
 
 def validate_review(verdict: dict, draft: str, citations: list, evidence: list, support: dict) -> None:
+    """Verify approved review coverage, quotes, labels, and cited financial numbers."""
     sources = {item["label"]: item["text"] for item in evidence}
     sources.update(support)
     if any(item["status"] == "missing" for item in verdict["coverage"]):
@@ -470,11 +473,11 @@ def validate_review(verdict: dict, draft: str, citations: list, evidence: list, 
             fx_numbers = _extract_fx_tokens(line)
             source_numbers = set()
             source_fx = set()
-            user_label = _DEEP_MESSAGES.get("user_support_label", "[Khách]")
+            user_label = _DEEP_MESSAGES.get("user_support_label", "[Customer]")
             tool_prefix = _DEEP_MESSAGES.get("tool_support_prefix", "[Tool ")
             grounded_support = {
                 key for key in support
-                if key == user_label or key.startswith(tool_prefix) or key in ("[Ảnh đính kèm]", "[Lịch sử trả lời trước]")
+                if key == user_label or key.startswith(tool_prefix) or key in ("[Attached Image]", "[Prior Verified Answer]")
             }
             for label in set(line_labels) | (claimed & support.keys()) | grounded_support:
                 src_val = sources.get(label, "")
@@ -494,7 +497,7 @@ def validate_review(verdict: dict, draft: str, citations: list, evidence: list, 
                         if b_tok in _collect_financial_tokens(ev_txt, include_fx=b_tok.startswith("~fx_")):
                             alt_labels.append(ev_lbl)
                     if alt_labels:
-                        hints_list.append(f"{b_tok} có ở {', '.join(alt_labels[:2])}")
+                        hints_list.append(f"{b_tok} found in {', '.join(alt_labels[:2])}")
                     else:
                         hints_list.append(b_tok)
                 detail = ", ".join(hints_list)
@@ -504,6 +507,7 @@ def validate_review(verdict: dict, draft: str, citations: list, evidence: list, 
 
 
 def _compact_observations(observations: list[dict]) -> list[dict]:
+    """Shrink large observation payloads while preserving key retrieval metadata."""
     bounded = []
     for observation in observations:
         if observation["kind"] == "inspect_skill":
@@ -586,6 +590,7 @@ _TOPIC_CONTEXT_CUES = (
 
 
 def _requests_restricted_field(text: str) -> bool:
+    """Detect whether text solicits sensitive card, OTP, PIN, or identity fields."""
     normalized = _alnum_or_space(text.casefold().replace(".", ""))
     folded = " " + search_key(text) + " "
     has_field = any(f" {field} " in normalized or f" {search_key(field)} " in folded for field in RESTRICTED_CARD_FIELDS)
@@ -631,6 +636,7 @@ def _requests_restricted_field(text: str) -> bool:
 
 
 def _requested_summary_limits(state: dict) -> tuple[int, int] | None:
+    """Parse explicit summary word and point limits requested by the user."""
     replies = (reply["response"] for reply in state["human_replies"])
     request = " " + search_key(" ".join((state["user_query"], *replies))) + " "
     full_detail = (
@@ -667,22 +673,16 @@ def _requested_summary_limits(state: dict) -> tuple[int, int] | None:
     return max_words, max_points
 
 
-def _requests_brief_summary(state: dict) -> bool:
-    limits = _requested_summary_limits(state)
-    if limits is None:
-        return False
-    return limits[0] <= SUMMARY_MAX_WORDS
-
-
 def _brief_summary_counts(draft: str) -> tuple[int, int]:
+    """Count prose words (excluding citation tags/bullets) and list items in draft."""
     cleaned = _normalize_citation_markers(draft).replace("][", "] [")
-    # Count prose words without penalizing [Nguồn N] tags or standalone list symbols.
+    # Count prose words without penalizing [Source N] tags or standalone list symbols.
     words = 0
     for tok in cleaned.split():
         bare = tok.strip(".,;:!?\"'()").lower()
         if not bare or bare in ("-", "*", "+"):
             continue
-        if bare == "[nguồn" or (bare.endswith("]") and bare[:-1].isdigit()):
+        if bare in ("[source", "[nguồn") or (bare.endswith("]") and bare[:-1].isdigit()):
             continue
         words += 1
     line_starts = (line.lstrip().split(" ", 1)[0] for line in draft.splitlines())
@@ -693,13 +693,10 @@ def _brief_summary_counts(draft: str) -> tuple[int, int]:
     return words, list_items
 
 
-def _fits_brief_summary(draft: str) -> bool:
-    words, list_items = _brief_summary_counts(draft)
-    return words <= SUMMARY_MAX_WORDS and list_items <= SUMMARY_MAX_POINTS
-
-
 class BankingDeepAgent(BankingReActNodes):
+    """Coordinator agent supporting planning, delegation, memory, and answer review."""
     def __init__(self, pipeline, config=None):
+        """Configure direct-read flag and structured model wrapper over base ReAct nodes."""
         super().__init__(pipeline, config)
         # Keep all chat/coordinator/reviewer steps on the single configured best LLM.
         review_client = None
@@ -713,6 +710,7 @@ class BankingDeepAgent(BankingReActNodes):
         self.model = StructuredModel(self.client, model_name, review_client=review_client)
 
     def input_guardrail(self, state: dict) -> dict:
+        """Extend base input screening with planning, memory, and interaction turn state."""
         guarded = super().input_guardrail(state)
         guarded.update(plan=[], plan_revision=0, delegations=[], reviews=[], compactions_this_turn=0,
                        active_skills={})
@@ -725,6 +723,7 @@ class BankingDeepAgent(BankingReActNodes):
         return guarded
 
     def prepare_context(self, state: dict) -> dict:
+        """Extract query hints, resolve policy dates, and auto-compact long history."""
         parsed = parse_banking_query(state["user_query"][:_QUERY_HINTS_MAX_QUERY_CHARS])
         hints = {
             "normalized": parsed.normalized_query[:_QUERY_HINTS_MAX_TEXT_CHARS],
@@ -772,6 +771,7 @@ class BankingDeepAgent(BankingReActNodes):
         return result
 
     def _decide_input(self, state: dict) -> dict:
+        """Assemble coordinator prompt state with prioritized evidence ordering."""
         turn = state["react_turn"]
         evidence = _evidence_view(turn["evidence"])
         # Keep official legal web sources and explicitly cited corpus codes ahead of
@@ -851,6 +851,7 @@ class BankingDeepAgent(BankingReActNodes):
         }
 
     def decide(self, state: dict) -> dict:
+        """Select the next guarded action, interaction, visual tool call, or final answer."""
         data = self._decide_input(state)
         data["remaining_legal_searches"] = legal_searches_remaining(state.get("tool_outputs", []))
         allowed = ["final"]
@@ -896,7 +897,7 @@ class BankingDeepAgent(BankingReActNodes):
         system += _DEEP_MESSAGES.get("allowed_kinds_header", "\n") + ", ".join(allowed)
         if state.get("persona") == "quick":
             system += "\n" + settings.prompt("agent.directives.strict_quick_limit")
-        if "[Thông tin trích xuất từ ảnh đính kèm" in str(state.get("user_query") or ""):
+        if _split_user_and_attachment(str(state.get("user_query") or ""))[1]:
             system += "\n" + settings.prompt("agent.directives.attachment_image_handling")
         if state.get("persona") == "custom":
             data["style_preference"] = custom_persona_text
@@ -1131,7 +1132,7 @@ class BankingDeepAgent(BankingReActNodes):
                     if name == "transfer_to_agent":
                         proposal = _DEEP_MESSAGES["confirm_transfer_proposal"]
                     else:
-                        issue_desc = str(arguments.get("description") or arguments.get("issue_type") or "hỗ trợ khẩn cấp").strip()
+                        issue_desc = str(arguments.get("description") or arguments.get("issue_type") or "urgent support").strip()
                         proposal = _DEEP_MESSAGES["confirm_ticket_proposal_template"].format(issue_desc=issue_desc[:140])
                     decision = {"kind": "confirm", "proposal": proposal}
             if decision["kind"] == "tool":
@@ -1193,7 +1194,7 @@ class BankingDeepAgent(BankingReActNodes):
     @staticmethod
     def _direct_read_source(query, recent):
         """Return explicit doc code when a fresh query can run single-source fast lookup."""
-        if not isinstance(query, str) or "[Thông tin trích xuất từ ảnh đính kèm" in query:
+        if not isinstance(query, str) or _split_user_and_attachment(query)[1]:
             return None
         if query.count("?") > 1:
             return None
@@ -1220,6 +1221,7 @@ class BankingDeepAgent(BankingReActNodes):
 
     @staticmethod
     def _prefers_simulator(query, recent):
+        """Return True if query or recent visual favors an interactive simulator."""
         text = " " + search_key(query) + " "
         sim_tokens = (
             " mo phong ", " bo mo phong ", " trinh mo phong ", " interactive simulator ",
@@ -1233,6 +1235,7 @@ class BankingDeepAgent(BankingReActNodes):
 
     @staticmethod
     def _explicit_chart_request(query, recent):
+        """Return True when query explicitly requests creating or updating a visual."""
         text = " " + search_key(query) + " "
         visual_tokens = (
             " so do ", " bieu do ", " chart ", " diagram ", " flowchart ", " mindmap ",
@@ -1257,6 +1260,7 @@ class BankingDeepAgent(BankingReActNodes):
 
     @staticmethod
     def _presentation_validation_error(arguments, recent) -> str:
+        """Validate presentation tool arguments and session update_of ID, returning error."""
         artifact = arguments.get("artifact")
         if set(arguments) != {"artifact"} or not isinstance(artifact, dict):
             return "Arguments must be a JSON object with a single key 'artifact' containing an object."
@@ -1271,9 +1275,11 @@ class BankingDeepAgent(BankingReActNodes):
 
     @staticmethod
     def _valid_presentation_arguments(arguments, recent):
+        """Return True when presentation arguments pass validation without error."""
         return not BankingDeepAgent._presentation_validation_error(arguments, recent)
 
     def _prepare_valid_presentation(self, definition, target_skills, data, recent) -> dict:
+        """Design, sanitize, and retry presentation tool arguments once if invalid."""
         arguments = _sanitize_presentation_arguments(
             self._design_presentation_arguments(definition, target_skills, data, recent)
         )
@@ -1285,6 +1291,7 @@ class BankingDeepAgent(BankingReActNodes):
         return arguments
 
     def _design_presentation_arguments(self, definition, active_skills, data, recent, validation_error: str = ""):
+        """Request schema-constrained visualization or simulator arguments from the model."""
         available = {SIMULATOR_SKILL: SIMULATOR_SCHEMA, VISUALIZATION_SKILL: VISUALIZATION_SCHEMA}
         selected = [skill for skill in available if skill in active_skills] or list(available)
         schemas = [available[skill] for skill in selected]
@@ -1340,6 +1347,7 @@ class BankingDeepAgent(BankingReActNodes):
             return {}
 
     def recover_decision(self, data: dict, confirmation_required: bool, *, can_clarify=False) -> dict | None:
+        """Attempt a fallback final or clarify decision when normal planning fails."""
         if confirmation_required:
             return None
         has_success = False
@@ -1364,6 +1372,7 @@ class BankingDeepAgent(BankingReActNodes):
             return None
 
     def _record(self, state: dict, observation: dict) -> dict:
+        """Append an observation, update last_action, and log an execution step."""
         turn = state["react_turn"]
         note = {key: observation[key] for key in ("kind", "name", "status")}
         return {
@@ -1376,12 +1385,14 @@ class BankingDeepAgent(BankingReActNodes):
         }
 
     def _available_skills(self, state: dict) -> dict:
+        """Return the skill catalog visible to the coordinator or current worker role."""
         definitions = state["capabilities"]["skill"]
         if state.get("worker_role"):
             definitions = self._worker_snapshot(state["worker_role"], state["capabilities"])["skill"]
         return definitions
 
     def act(self, state: dict) -> dict:
+        """Dispatch skills/tools with worker restrictions and visualization preparation."""
         decision = state["react_turn"]["decision"]
         if decision["kind"] == "skill":
             spec = resolve_skill(self._available_skills(state), decision["name"])
@@ -1413,6 +1424,7 @@ class BankingDeepAgent(BankingReActNodes):
         return result
 
     def inspect_skill(self, state: dict) -> dict:
+        """Load a skill's instructions or reference document into active_skills state."""
         decision = state["react_turn"]["decision"]
         spec = resolve_skill(self._available_skills(state), decision["name"])
         if spec is None:
@@ -1446,6 +1458,7 @@ class BankingDeepAgent(BankingReActNodes):
         return self._record({**state, "active_skills": updated}, event)
 
     def update_plan(self, state: dict) -> dict:
+        """Validate and save a revised multi-step plan, tracking confirmation scope."""
         decision = state["react_turn"]["decision"]
         items = decision["items"]
         try:
@@ -1473,9 +1486,11 @@ class BankingDeepAgent(BankingReActNodes):
 
     @staticmethod
     def plan_scope(plan: list) -> list:
+        """Return minimal plan ID and task pairs used for confirmation scope checks."""
         return [{"id": item["id"], "task": item["task"]} for item in plan]
 
     def prepare_interaction(self, state: dict, *, durable: bool) -> dict:
+        """Validate and stage a clarify or confirm interaction card for durable pause."""
         decision = state["react_turn"]["decision"]
         mode = decision["kind"]
         field = "question"
@@ -1522,6 +1537,7 @@ class BankingDeepAgent(BankingReActNodes):
                 "execution_steps": state["execution_steps"] + ["interaction: awaiting_input"]}
 
     def await_interaction(self, state: dict) -> dict:
+        """Interrupt for user reply, validate selected options, and record human input."""
         card = state["interaction"]
         reply = interrupt(card)
         if not isinstance(reply, dict) or reply.get("interaction_id") != card["id"]:
@@ -1583,13 +1599,16 @@ class BankingDeepAgent(BankingReActNodes):
 
     @staticmethod
     def _interaction_stop(state: dict, answer: str, status: str = "NEEDS_INPUT") -> dict:
+        """Terminate the turn with an interaction status message and no pending card."""
         return {**state, "interaction": None, "final_answer": answer, "audit_status": status,
                 "execution_steps": state["execution_steps"] + ["interaction: " + status.lower()]}
 
     def _unsafe_interaction(self, state: dict) -> dict:
+        """Stop the turn when a proposed clarify or confirm prompt fails safety checks."""
         return self._interaction_stop(state, _DEEP_MESSAGES.get("interaction_unsafe", ""))
 
     def manage_memory(self, state: dict) -> dict:
+        """Execute a memory compaction or note remember/forget action and record status."""
         decision = state["react_turn"]["decision"]
         kind = decision["kind"]
         error = ""
@@ -1614,6 +1633,7 @@ class BankingDeepAgent(BankingReActNodes):
         })
 
     def _worker_snapshot(self, role: str, snapshot: dict) -> dict:
+        """Filter registered tools and skills down to those permitted for a worker role."""
         tools = {}
         for name, spec in snapshot["tool"].items():
             if "policy" in spec:
@@ -1635,6 +1655,7 @@ class BankingDeepAgent(BankingReActNodes):
         return {"tool": tools, "skill": skills}
 
     def _run_worker(self, role: str, task: str, snapshot: dict) -> dict:
+        """Run an isolated subagent loop over restricted tools and validate its report."""
         catalog = self.catalog_view(self._worker_snapshot(role, snapshot))
         system = (
             BASE_PROMPT + "\n" + WORKER_PROMPT
@@ -1691,6 +1712,7 @@ class BankingDeepAgent(BankingReActNodes):
         return {"error": _DEEP_MESSAGES.get("worker_exhausted", "")}
 
     def _merge_worker_evidence(self, parent: list, child: list, preferred_indices: set | None = None) -> tuple[list, dict]:
+        """Merge worker evidence into parent turn state, remapping source indices."""
         merged = list(parent)
         known = {tuple(item["identity"]): item["index"] for item in merged}
         mapping = {}
@@ -1710,6 +1732,7 @@ class BankingDeepAgent(BankingReActNodes):
         return merged, mapping
 
     def delegate(self, state: dict) -> dict:
+        """Run a registered worker role, remap report citations, and merge evidence."""
         turn = state["react_turn"]
         decision = turn["decision"]
         role = decision["role"]
@@ -1730,7 +1753,7 @@ class BankingDeepAgent(BankingReActNodes):
                     error = result.get("error", "")
                     if not error:
                         norm_report = _normalize_citation_markers(result["report"])
-                        parts = norm_report.split("[Nguồn ")
+                        parts = norm_report.split("[Source ")
                         cited_worker_indices = set()
                         for part in parts[1:]:
                             label_body, closing, _ = part.partition("]")
@@ -1738,7 +1761,9 @@ class BankingDeepAgent(BankingReActNodes):
                                 raise ValueError("Invalid worker citation")
                             for tok in label_body.replace(";", ",").split(","):
                                 clean_tok = tok.strip()
-                                if clean_tok.startswith("Nguồn "):
+                                if clean_tok.startswith("Source "):
+                                    clean_tok = clean_tok[len("Source "):].strip()
+                                elif clean_tok.startswith("Nguồn "):
                                     clean_tok = clean_tok[len("Nguồn "):].strip()
                                 if " " in clean_tok:
                                     clean_tok = clean_tok.split()[0].rstrip(":,-")
@@ -1758,7 +1783,9 @@ class BankingDeepAgent(BankingReActNodes):
                             remapped = []
                             for idx_pos, tok in enumerate(raw_tokens):
                                 clean_tok = tok
-                                if idx_pos > 0 and clean_tok.startswith("Nguồn "):
+                                if idx_pos > 0 and clean_tok.startswith("Source "):
+                                    clean_tok = clean_tok[len("Source "):].strip()
+                                elif idx_pos > 0 and clean_tok.startswith("Nguồn "):
                                     clean_tok = clean_tok[len("Nguồn "):].strip()
                                 if " " in clean_tok:
                                     clean_tok = clean_tok.split()[0].rstrip(":,-")
@@ -1812,6 +1839,7 @@ class BankingDeepAgent(BankingReActNodes):
         })
 
     def _retry_review(self, state: dict, draft: str, feedback: str, outcome: str) -> dict:
+        """Record a review outcome and return RETRY or FAIL based on MAX_REVISIONS."""
         retries = state["hallucination_retries"]
         revised = {
             **state, "audit_feedback": feedback, "draft_answer": draft,
@@ -1823,6 +1851,7 @@ class BankingDeepAgent(BankingReActNodes):
         return {**revised, "audit_status": "FAIL", "final_answer": FALLBACK_ANSWER}
 
     def _review_feedback(self, verdict, draft, evidence, *, has_visualization: bool = False):
+        """Format sanitized review feedback, line-referenced issues, and visual notes."""
         feedback = self.guard_artifact(verdict["feedback"])
         if feedback.strip().lower().rstrip(".") in ("none", "null", "n/a", "na", "no", "không", "không có"):
             feedback = ""
@@ -1852,15 +1881,17 @@ class BankingDeepAgent(BankingReActNodes):
         return "\n".join(items) or _DEEP_MESSAGES.get("review_default_feedback", "")
 
     def _has_non_rag_grounding(self, state: dict) -> bool:
+        """Check whether non-RAG evidence (attachment, prior turn, tool, or search) exists."""
         support = _support_view(state)
         tool_prefix = _DEEP_MESSAGES.get("tool_support_prefix", "[Tool ")
-        if "[Ảnh đính kèm]" in support or "[Lịch sử trả lời trước]" in support:
+        if "[Attached Image]" in support or "[Prior Verified Answer]" in support:
             return True
         if any(key.startswith(tool_prefix) for key in support):
             return True
         return bool(state.get("search_count"))
 
     def review(self, state: dict) -> dict:
+        """Review the draft answer with optional partial-recovery retries on failure."""
         result = self._review_draft(state)
         can_recover = bool(state["react_turn"]["evidence"] or self._has_non_rag_grounding(state))
         if (result["audit_status"] != "FAIL" or state.get("confirmation_required")
@@ -1879,7 +1910,7 @@ class BankingDeepAgent(BankingReActNodes):
                 cited_nums = _reference_numbers(str(result.get("draft_answer") or ""), len(result["react_turn"]["evidence"]))
             except ValueError:
                 cited_nums = set()
-            cited_labels = {f"[Nguồn {num}]" for num in cited_nums}
+            cited_labels = {f"[Source {num}]" for num in cited_nums}
             for ev_item in ev_items:
                 src_name = str(ev_item.get("source") or "")
                 if ev_item.get("label") in cited_labels and src_name and src_name not in priority_sources:
@@ -1918,8 +1949,8 @@ class BankingDeepAgent(BankingReActNodes):
         data["review_feedback"] = result["audit_feedback"]
         data["previous_draft"] = result["draft_answer"]
         instruction = "\n\n".join((BASE_PROMPT, _PARTIAL_RECOVERY_PROMPT, ANSWER_SCOPE))
-        has_attach = "[Thông tin trích xuất từ ảnh đính kèm" in str(state.get("user_query") or "")
-        has_history_support = "[Lịch sử trả lời trước]" in _support_view(result)
+        has_attach = bool(_split_user_and_attachment(str(state.get("user_query") or ""))[1])
+        has_history_support = "[Prior Verified Answer]" in _support_view(result)
         if data.get("available_evidence") and not has_attach:
             instruction += "\n" + settings.prompt("agent.directives.mandatory_citation")
         elif has_attach:
@@ -1980,6 +2011,7 @@ class BankingDeepAgent(BankingReActNodes):
         return {**result, "reviews": limited["reviews"], "execution_steps": limited["execution_steps"]}
 
     def _screen_follow_up_questions(self, questions: list[str], query: str) -> list[str]:
+        """Filter proposed follow-up questions for uniqueness, format, and safety."""
         seen = {search_key(query)}
         screened = []
         for question in questions:
@@ -1997,6 +2029,7 @@ class BankingDeepAgent(BankingReActNodes):
         return screened
 
     def _reject_verdict(self, state: dict, verdict: dict, draft: str, evidence: list, visualization) -> dict:
+        """Handle a rejected review verdict, resetting visuals if disapproved."""
         feedback = self._review_feedback(verdict, draft, evidence, has_visualization=bool(visualization))
         if visualization and verdict.get("visualization_approved") is False:
             state = {
@@ -2008,6 +2041,7 @@ class BankingDeepAgent(BankingReActNodes):
         return self._retry_review(state, draft, feedback, "revise")
 
     def _review_draft(self, state: dict, *, partial=False) -> dict:
+        """Run safety, length, format, citation, and LLM grounding checks on a draft."""
         turn = state["react_turn"]
         decision = turn["decision"]
         raw = self.guard_artifact(decision["answer"])
@@ -2153,18 +2187,21 @@ class BankingDeepAgent(BankingReActNodes):
         draft_folded = search_key(draft)
         honest_negative = (
             bool(state.get("search_count"))
-            and "[nguồn " not in _normalize_citation_markers(draft).lower()
+            and "[source " not in _normalize_citation_markers(draft).lower()
             and any(
                 cue in draft_folded
                 for cue in (
                     "khong ton tai", "khong tim thay", "khong co ma",
                     "chua tim thay", "khong co trong", "khong nam trong",
                     "khong co du lieu", "khong co thong tin",
+                    "not found", "does not exist", "no matching",
+                    "not present in", "not in the retrieved",
+                    "no data", "no information", "unable to verify",
                 )
             )
         )
         citation_decision = {**decision, "answer": draft}
-        if has_attachment_support and "[nguồn " not in _normalize_citation_markers(draft).lower():
+        if has_attachment_support and "[source " not in _normalize_citation_markers(draft).lower():
             citation_decision["insufficient_evidence"] = True
         if honest_negative:
             citation_decision["insufficient_evidence"] = True
@@ -2185,7 +2222,7 @@ class BankingDeepAgent(BankingReActNodes):
             citations = None
             has_prior_history_support = (
                 evidence_count == 0
-                and "[Lịch sử trả lời trước]" in _support_view(state)
+                and "[Prior Verified Answer]" in _support_view(state)
             )
             if (state["hallucination_retries"] or has_prior_history_support) and (
                 "Unknown citation marker" in err_msg or "Invalid citation marker" in err_msg
@@ -2372,8 +2409,8 @@ class BankingDeepAgent(BankingReActNodes):
                     repair_suffix = settings.prompt("agent.directives.line_out_of_range_feedback")
                 elif str(error).startswith("Citation missing claim grounding"):
                     repair_suffix = (
-                        "Lưu ý: Cần bổ sung ít nhất 1 phần tử trong claims trỏ tới đúng từng nhãn "
-                        "[Nguồn N] có mặt trong câu trả lời (" + str(error) + ")."
+                        "Note: Add at least one entry in claims referencing each "
+                        "[Source N] label appearing in the answer (" + str(error) + ")."
                     )
                 else:
                     repair_suffix = _REVIEW_REPAIR_INSTRUCTION.replace("{error}", str(error))
@@ -2404,9 +2441,9 @@ class BankingDeepAgent(BankingReActNodes):
                                 extra_loc_hints.append(f"{chunk_tok} -> {ev_lbl}")
                     hint_reason = reason
                     if extra_loc_hints:
-                        hint_reason = reason + " | Gợi ý nhãn đúng: " + "; ".join(extra_loc_hints[:4])
+                        hint_reason = reason + " | Suggested labels: " + "; ".join(extra_loc_hints[:4])
                     else:
-                        hint_reason = reason + " | Con số chưa có trong các nguồn đã truy xuất: hãy xóa con số này nếu không có căn cứ"
+                        hint_reason = reason + " | Number not found in retrieved sources: remove it if unsupported"
                     feedback_msg = settings.prompt(
                         "agent.directives.numeric_citation_feedback_template",
                         reason=hint_reason,
@@ -2436,7 +2473,7 @@ class BankingDeepAgent(BankingReActNodes):
                 return self._retry_review(state, draft, _DEEP_MESSAGES.get("review_partial_empty", ""), "revise")
         negative_absence_ok = (bool(decision.get("insufficient_evidence")) or honest_negative) and not verdict["claims"]
         non_rag_grounded = (
-            ("[Ảnh đính kèm]" in support or "[Lịch sử trả lời trước]" in support)
+            ("[Attached Image]" in support or "[Prior Verified Answer]" in support)
             and (not turn["evidence"] or bool(decision.get("insufficient_evidence")))
             and (not verdict["claims"] or all(item["source"] in support for item in verdict["claims"]))
         )
@@ -2475,6 +2512,7 @@ class BankingDeepAgent(BankingReActNodes):
         }
 
     def output_guardrail(self, state: dict) -> dict:
+        """Apply final output checks, attach citations/images/visuals, and update history."""
         result = self.guardrails.guard_output(state["final_answer"])
         answer = result.sanitized_answer
         status = state["audit_status"]

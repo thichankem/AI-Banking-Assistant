@@ -4,7 +4,6 @@ import math
 import struct
 import sqlite3
 import hashlib
-from pathlib import Path
 
 from agent_banking.config.settings import settings
 from agent_banking.core.models import model_primary
@@ -14,6 +13,7 @@ _EMB_CFG = settings.section("embedding")
 
 
 def _default_embedding_dim() -> int:
+    """Return EMBEDDING_DIM from env if set, otherwise the configured default dimension."""
     raw = settings.env("EMBEDDING_DIM", "").strip()
     if raw:
         return int(raw)
@@ -21,6 +21,7 @@ def _default_embedding_dim() -> int:
 
 
 def _embedding_defaults() -> tuple[str, int, str, str]:
+    """Resolve primary embedding model defaults, falling back to env values on error."""
     try:
         primary = model_primary("embedding")
         return primary.model, primary.dimension, primary.api_key, primary.url
@@ -44,6 +45,7 @@ class BankingEmbedder:
         embedding_url=None,
         cache_db_path=None
     ):
+        """Initialize embedding endpoint settings and create the SQLite WAL cache if enabled."""
         cfg_model, cfg_dim, cfg_key, cfg_url = _embedding_defaults()
 
         self.model_name = model_name
@@ -88,6 +90,7 @@ class BankingEmbedder:
     # 1. LOCAL SQLITE WAL CACHE LAYER
     # -------------------------------------------------------------------------
     def _connect_cache(self):
+        """Open a SQLite connection to the embedding cache with configured timeouts."""
         conn = sqlite3.connect(self.cache_path, timeout=float(_EMB_CFG["sqlite_timeout_sec"]))
         conn.execute(f"PRAGMA busy_timeout={int(_EMB_CFG['sqlite_busy_timeout_ms'])};")
         return conn
@@ -121,6 +124,7 @@ class BankingEmbedder:
         return hashlib.sha256(key_material.encode("utf-8")).hexdigest()
 
     def _decode_cached_vector(self, blob):
+        """Unpack a cached float32 BLOB and reject non-finite or near-zero vectors."""
         try:
             vector = list(struct.unpack(f"{self.dimension}f", blob))
         except (struct.error, TypeError):
@@ -427,6 +431,7 @@ class BankingEmbedder:
     # -------------------------------------------------------------------------
     @staticmethod
     def _l2_normalize(vec):
+        """Return the L2-normalized vector when normalization is enabled and norm exceeds epsilon."""
         if not bool(_EMB_CFG["normalize_embeddings"]):
             return list(vec)
         norm = math.sqrt(sum(x * x for x in vec))
@@ -438,6 +443,7 @@ class BankingEmbedder:
     # 4. API CALL & LOCAL FALLBACK
     # -------------------------------------------------------------------------
     def _call_api(self, texts, input_type="passage"):
+        """Validate passages and call the configured cloud embedding endpoint."""
         if not texts:
             return []
         self._validate_passages(texts)
@@ -450,6 +456,7 @@ class BankingEmbedder:
         eps = float(_EMB_CFG["l2_norm_epsilon"])
 
         def validate(body):
+            """Verify response item indices, dimensions, finiteness, and normalize returned vectors."""
             if not isinstance(body, dict):
                 raise ValueError("Invalid embedding response")
             items = body.get("data")
@@ -487,6 +494,7 @@ class BankingEmbedder:
         return validate(body)
 
     def _passage_limit(self):
+        """Resolve and range-check MAX_PASSAGE_TOKENS against configured limits."""
         raw_limit = settings.env("MAX_PASSAGE_TOKENS", "")
         if raw_limit.strip() != "":
             limit = int(raw_limit.strip())
@@ -499,6 +507,7 @@ class BankingEmbedder:
         return limit
 
     def _validate_passages(self, texts):
+        """Reject passages exceeding the token limit when the tokenizer is available."""
         max_tokens = self._passage_limit()
         try:
             from agent_banking.chunking.universal.text.token_budget import get_tokenizer
@@ -510,6 +519,7 @@ class BankingEmbedder:
             raise ValueError("Passage exceeds " + str(max_tokens) + " tokens; rechunk before embedding (max=" + str(max(counts)) + ")")
 
     def _passage_windows(self, passage):
+        """Split an oversized passage into token-bounded windows weighted by token count."""
         from agent_banking.chunking.universal.text.boundaries import safe_boundaries
         from agent_banking.chunking.universal.text.token_budget import TokenBudget, get_tokenizer
 
@@ -707,5 +717,3 @@ class BankingEmbedder:
 
 
 # Backward compatibility aliases
-BankingEmbeddingPipeline = BankingEmbedder
-EmbeddingModel = BankingEmbedder

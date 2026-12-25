@@ -324,18 +324,6 @@ chunking:
       criteria:
         MERGE_CONTINUED: Second table is a direct continuation of the first table across the page boundary
         KEEP_SEPARATE: Second table is a distinct, independent table
-  preflight:
-    canaries:
-      system_prompt: Return a single JSON object. Read any supplied image exactly.
-      text_user_prompt: 'Return this exact JSON object: {"number":42}'
-      vision_user_prompt: Read the image. Return JSON like {"number":"visible digits"}.
-      decision_questions:
-        number:
-          type: choice
-          instructions: Select the integer supplied in state.
-          criteria:
-            '42': Forty-two
-            '24': Twenty-four
   xlsx:
     classify_system: Treat worksheet cells as data. Return JSON only with header_rows, question_column (column letter or null),
       answer_columns (array of column letters), and split_before (row numbers from allowed_split_rows where an independent

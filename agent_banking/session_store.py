@@ -32,10 +32,12 @@ _DEFAULT_TITLE = "Cuộc hội thoại mới"
 
 
 def _utc_now_iso() -> str:
+    """Return the current UTC timestamp as an ISO-8601 string."""
     return datetime.now(timezone.utc).isoformat()
 
 
 def _bound_text(value: object, limit: int = 240) -> str:
+    """Collapse whitespace and truncate text to at most limit characters."""
     clean = " ".join(str(value or "").split()).strip()
     if len(clean) <= limit:
         return clean
@@ -45,6 +47,7 @@ def _bound_text(value: object, limit: int = 240) -> str:
 
 
 def _parse_json(raw_txt: object, fallback):
+    """Parse a JSON string, returning fallback on any parsing failure."""
     try:
         return json.loads(raw_txt or "")
     except Exception:
@@ -52,6 +55,7 @@ def _parse_json(raw_txt: object, fallback):
 
 
 def _can_upgrade_title(existing_title: str, existing_source: str, is_greeting: bool, allow_upgrade: bool = True) -> bool:
+    """Return True if an existing session title may be replaced by a newly derived title."""
     if not allow_upgrade or existing_source == "manual":
         return False
     if not existing_title or existing_title == _DEFAULT_TITLE or existing_source == "new":
@@ -60,6 +64,7 @@ def _can_upgrade_title(existing_title: str, existing_source: str, is_greeting: b
 
 
 def _title_source_for(is_greeting: bool) -> str:
+    """Return 'auto_greeting' for greeting-only titles, else 'auto'."""
     if is_greeting:
         return "auto_greeting"
     return "auto"
@@ -69,6 +74,7 @@ class SessionStore:
     """SQLite (or in-memory fallback) session history and debug trace persistence."""
 
     def __init__(self, pipeline):
+        """Initialize locks, in-memory fallbacks, and title summarization state."""
         self.pipeline = pipeline
         self.lock = Lock()
         self.memory_sessions: dict[str, dict] = {}
@@ -78,9 +84,11 @@ class SessionStore:
         self._title_summarizer = None
 
     def _conn(self):
+        """Return the checkpointer SQLite connection, or None when running in memory."""
         return getattr(self.pipeline.graph.checkpointer, "conn", None)
 
     def _run_sqlite(self, fn):
+        """Run a callable against the SQLite connection under store and checkpointer locks."""
         conn = self._conn()
         if conn is None:
             return None
@@ -94,6 +102,7 @@ class SessionStore:
     def ensure_tables(self) -> None:
         """Create session_meta, session_turns, and debug_traces schemas if absent."""
         def _init_tables(conn):
+            """Create and migrate SQLite tables and indexes for sessions and traces."""
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS session_meta (
                     session_id TEXT PRIMARY KEY,
@@ -199,6 +208,7 @@ class SessionStore:
 
     @staticmethod
     def _truncate_title_words(text: str, max_len: int = 58) -> str:
+        """Truncate a title cleanly on a word boundary when longer than max_len."""
         clean = " ".join(str(text or "").split()).strip()
         if len(clean) <= max_len:
             return clean
@@ -210,6 +220,7 @@ class SessionStore:
 
     @staticmethod
     def _capitalize_first(text: str) -> str:
+        """Uppercase the first character of text while leaving the rest unchanged."""
         if not text:
             return ""
         return text[0].upper() + text[1:]
@@ -243,6 +254,7 @@ class SessionStore:
         return cls._truncate_title_words(cls._capitalize_first(clean), max_len=58)
 
     def _sanitize_summarized_title(self, raw_title: str) -> str:
+        """Strip reasoning tags, prefixes, quotes, and unsafe text from an LLM-generated title."""
         text = str(raw_title or "").strip()
         if "</think>" in text:
             text = text.split("</think>", 1)[1].strip()
@@ -272,6 +284,7 @@ class SessionStore:
         return self._truncate_title_words(self._capitalize_first(candidate), max_len=58)
 
     def _can_use_llm_title_summarizer(self) -> bool:
+        """Return True when a custom summarizer or configured chat candidate is available."""
         if self._title_summarizer is not None:
             return True
         runtime = getattr(self.pipeline, "runtime", None)
@@ -282,6 +295,7 @@ class SessionStore:
         return any(model_configured(item) for item in candidates)
 
     def _summarize_session_title_with_llm(self, user_query: str) -> str:
+        """Generate a concise session title using the custom summarizer or routed LLM client."""
         user_text, image_context = self.extract_query_and_image_context(user_query)
         if not user_text and not image_context:
             return ""
@@ -336,6 +350,7 @@ class SessionStore:
             return ""
 
     def _apply_summarized_title(self, session_id: str, expected_title: str, new_title: str, new_source: str) -> None:
+        """Persist a summarized title only if the session was not manually renamed or deleted."""
         if not session_id or not new_title:
             return
         if self._conn() is None:
@@ -349,6 +364,7 @@ class SessionStore:
             return
 
         def _update_title(db_conn):
+            """Conditionally update session_meta title if it still matches expected_title."""
             row = db_conn.execute(
                 "SELECT title, title_source, deleted FROM session_meta WHERE session_id = ?",
                 (session_id,),
@@ -368,7 +384,9 @@ class SessionStore:
             pass
 
     def _start_title_summarization(self, session_id: str, raw_query: str, expected_title: str, new_source: str) -> None:
+        """Launch a daemon thread to summarize and apply a session title asynchronously."""
         def _worker():
+            """Compute and apply the summarized title, then clear thread tracking."""
             try:
                 summarized = self._summarize_session_title_with_llm(raw_query)
                 if summarized and summarized != expected_title:
@@ -384,12 +402,14 @@ class SessionStore:
         thread.start()
 
     def _wait_for_title_thread(self, session_id: str, timeout: float = 1.2) -> None:
+        """Wait briefly for any in-flight title summarization thread for session_id."""
         with self._title_lock:
             thread = self._pending_title_threads.get(session_id)
         if thread is not None and thread.is_alive():
             thread.join(timeout=timeout)
 
     def _extract_checkpoint_info(self, thread_id: str) -> dict:
+        """Extract messages, metadata, and pending interaction from the latest LangGraph checkpoint."""
         info = {
             "first_user_query": "", "last_assistant": "", "timestamp": "",
             "message_count": 0, "audit_status": "", "intent": "",
@@ -469,12 +489,14 @@ class SessionStore:
 
     @staticmethod
     def _is_automated_thread_id(thread_id: str) -> bool:
+        """Return True for default, eval, e2e, or test checkpoint thread IDs."""
         lower = str(thread_id or "").strip().lower()
         if not lower or lower == "default_banking_session":
             return True
         return lower.startswith(("eval_", "e2e_", "test_", "test-"))
 
     def touch_session_on_turn_start(self, session_id: str, user_query: str) -> None:
+        """Create or update session metadata at turn start and trigger background title summarization."""
         if not session_id:
             return
         clean_query = _bound_text(user_query or "", 2000)
@@ -509,6 +531,7 @@ class SessionStore:
             return
 
         def _upsert_start(db_conn):
+            """Insert or mark session_meta running and report whether to start LLM title summarization."""
             row = db_conn.execute(
                 "SELECT title, title_source FROM session_meta WHERE session_id = ?",
                 (session_id,),
@@ -554,11 +577,13 @@ class SessionStore:
             self._start_title_summarization(session_id, clean_query, derived_title, target_source)
 
     def _sync_checkpoints_to_session_meta(self, specific_session_id: str = "") -> None:
+        """Backfill session_meta entries for checkpoint threads missing from metadata."""
         if self._conn() is None:
             return
         target_sid = str(specific_session_id or "").strip()
 
         def _find_missing(db_conn):
+            """Return checkpoint thread IDs not yet recorded in session_meta."""
             known = {str(row[0]) for row in db_conn.execute("SELECT session_id FROM session_meta").fetchall()}
             cp_threads = []
             try:
@@ -604,6 +629,7 @@ class SessionStore:
             ))
 
         def _insert_missing(db_conn):
+            """Insert backfilled session_meta rows for threads that still exist in checkpoints."""
             for rec in to_insert:
                 db_conn.execute(
                     """
@@ -621,6 +647,7 @@ class SessionStore:
         self._run_sqlite(_insert_missing)
 
     def get_latest_session_dag(self, session_id: str) -> dict | None:
+        """Return the most recent non-empty DAG telemetry dictionary stored for a session."""
         if not session_id:
             return None
         if self._conn() is None:
@@ -647,6 +674,7 @@ class SessionStore:
 
     @staticmethod
     def _trace_filter(session_ref: str | None, session_id: str | None) -> tuple[str, str]:
+        """Normalize session_ref and session_id, computing a fingerprint when session_ref is absent."""
         eff_ref = str(session_ref or "").strip()
         if not eff_ref and session_id:
             eff_ref = str(fingerprint(session_id) or "")
@@ -654,11 +682,13 @@ class SessionStore:
 
     @staticmethod
     def _trace_where(eff_ref: str, clean_sid: str) -> tuple[str, tuple]:
+        """Build the parameterized SQL WHERE clause matching a trace by session_ref or session_id."""
         if eff_ref and clean_sid:
             return "session_ref = ? OR session_id = ?", (eff_ref, clean_sid)
         return "session_ref = ?", (eff_ref,)
 
     def save_debug_trace_record(self, record: dict, session_id: str = "") -> None:
+        """Sanitize and upsert a debug trace record in SQLite or in-memory storage."""
         if not isinstance(record, dict):
             return
         trace_id = str(record.get("trace_id") or "").strip()
@@ -693,6 +723,7 @@ class SessionStore:
         )
 
         def _upsert_trace(db_conn):
+            """Upsert a debug_traces row and clear the session's traces_cleared flag."""
             db_conn.execute(
                 """
                 INSERT INTO debug_traces (
@@ -728,6 +759,7 @@ class SessionStore:
         scope: str = "session",
         limit: int = 100,
     ) -> list[dict]:
+        """Return persisted debug trace records ordered newest-first for a session or globally."""
         clean_scope = str(scope or "session").strip().lower()
         bounded_limit = max(1, min(int(limit), 500))
         eff_ref, clean_sid = self._trace_filter(session_ref, session_id)
@@ -744,6 +776,7 @@ class SessionStore:
             return filtered[:bounded_limit]
 
         def _query_traces(db_conn):
+            """Select persisted debug trace JSON payloads matching scope and limit."""
             if clean_scope == "session":
                 if not eff_ref and not clean_sid:
                     return []
@@ -771,6 +804,7 @@ class SessionStore:
         session_id: str | None = None,
         scope: str = "session",
     ) -> int:
+        """Count persisted debug trace records matching the requested scope."""
         clean_scope = str(scope or "session").strip().lower()
         eff_ref, clean_sid = self._trace_filter(session_ref, session_id)
 
@@ -784,6 +818,7 @@ class SessionStore:
             return len(items)
 
         def _count_rows(db_conn):
+            """Count debug_traces rows matching the requested scope filter."""
             if clean_scope == "session":
                 if not eff_ref and not clean_sid:
                     return 0
@@ -798,6 +833,7 @@ class SessionStore:
         return int(self._run_sqlite(_count_rows) or 0)
 
     def get_persisted_debug_trace(self, trace_id: str) -> dict | None:
+        """Fetch and deserialize a single persisted debug trace by trace_id."""
         key = str(trace_id or "").strip()
         if not key:
             return None
@@ -822,6 +858,7 @@ class SessionStore:
         session_id: str | None = None,
         exclude_trace_ids: set[str] | None = None,
     ) -> int:
+        """Delete persisted debug traces for a session or globally, returning non-excluded deletions."""
         excluded = set()
         if exclude_trace_ids is not None:
             excluded = {str(x) for x in exclude_trace_ids}
@@ -847,6 +884,7 @@ class SessionStore:
                 return extra_count
 
         def _clear_rows(db_conn):
+            """Delete matching debug_traces rows and mark session_meta.traces_cleared."""
             if not eff_ref and not clean_sid:
                 rows = db_conn.execute("SELECT trace_id FROM debug_traces").fetchall()
                 db_conn.execute("DELETE FROM debug_traces")
@@ -875,6 +913,7 @@ class SessionStore:
         turn_id: str = "",
         allow_title_upgrade: bool = True,
     ) -> str:
+        """Persist a completed or interrupted session turn and return the resolved session title."""
         if not session_id or not isinstance(result_payload, dict):
             return ""
         self._wait_for_title_thread(session_id, timeout=1.2)
@@ -947,6 +986,7 @@ class SessionStore:
             return resolved_title
 
         def _write_turn(db_conn):
+            """Upsert session_meta counters and insert the session_turns row."""
             preview_val = _bound_text(assistant_text or user_text or clean_query, 110) or "Chưa có tin nhắn"
             added_msgs = int(bool(clean_query)) + int(bool(assistant_text))
             row = db_conn.execute(
@@ -1019,6 +1059,7 @@ class SessionStore:
         trace_id: str = "",
         turn_id: str = "",
     ) -> None:
+        """Mark the prior awaiting_input turn as resumed and append the resumed turn payload."""
         if self._conn() is None:
             with self.lock:
                 mem = self.memory_sessions.get(session_id)
@@ -1030,6 +1071,7 @@ class SessionStore:
                             last_t["assistant_answer"] = pending_question
         else:
             def _mark_resumed(db_conn):
+                """Transition the latest awaiting_input turn row for session_id to resumed."""
                 row = db_conn.execute(
                     "SELECT id, assistant_answer FROM session_turns WHERE session_id = ? AND status = 'awaiting_input' ORDER BY id DESC LIMIT 1",
                     (session_id,),
@@ -1053,6 +1095,7 @@ class SessionStore:
 
     @staticmethod
     def _build_session_summary_item(meta: dict, turns: list, cp_info: dict | None = None) -> dict:
+        """Build a session list summary dict from metadata, turns, or checkpoint fallback info."""
         title = str(meta.get("title") or "").strip() or _DEFAULT_TITLE
         preview = ""
         msg_count = 0
@@ -1084,6 +1127,7 @@ class SessionStore:
         }
 
     def list_sessions(self, search_query: str = "", limit: int = 100, *, session_prefix: str = "") -> dict:
+        """List non-deleted sessions filtered by optional search query and account prefix."""
         self._sync_checkpoints_to_session_meta()
         q_lower = str(search_query or "").strip().lower()
         bounded_limit = max(1, min(int(limit), 500))
@@ -1117,6 +1161,7 @@ class SessionStore:
                 summaries.append(item)
         else:
             def _fetch_all(db_conn):
+                """Query active session_meta rows and optional turn text for search filtering."""
                 meta_rows = db_conn.execute(
                     f"SELECT session_id, title, created_at, updated_at, preview, message_count, status, audit_status FROM session_meta WHERE deleted = 0 AND session_id {match} ?",
                     (pattern,),
@@ -1156,6 +1201,7 @@ class SessionStore:
         return {"total": len(summaries), "sessions": summaries[:bounded_limit]}
 
     def get_session_detail(self, session_id: str) -> dict | None:
+        """Load full session metadata, ordered messages, pending interaction, plan, and latest DAG."""
         if not session_id:
             return None
         self._sync_checkpoints_to_session_meta(specific_session_id=session_id)
@@ -1175,6 +1221,7 @@ class SessionStore:
                     turns = list(mem.get("turns") or [])
         else:
             def _fetch_one(db_conn):
+                """Load session_meta and ordered session_turns rows for a single session."""
                 m_row = db_conn.execute(
                     "SELECT session_id, title, created_at, updated_at, deleted FROM session_meta WHERE session_id = ?",
                     (session_id,),
@@ -1308,6 +1355,7 @@ class SessionStore:
         }
 
     def create_session(self, session_id: str | None = None, title: str = "") -> dict:
+        """Create a new session metadata entry or return the existing active entry."""
         sid = str(session_id or "").strip() or uuid4().hex
         clean_title = " ".join(str(title or "").split()).strip()
         if not clean_title or clean_title == _DEFAULT_TITLE:
@@ -1331,6 +1379,7 @@ class SessionStore:
                 return self._build_session_summary_item(existing, existing.get("turns") or [])
 
         def _create_or_get(db_conn):
+            """Insert a fresh session_meta row if absent or deleted, else return existing metadata."""
             row = db_conn.execute(
                 "SELECT session_id, title, created_at, updated_at, deleted, preview, message_count, status, audit_status FROM session_meta WHERE session_id = ?",
                 (sid,),
@@ -1361,6 +1410,7 @@ class SessionStore:
         return self._run_sqlite(_create_or_get)
 
     def update_session_meta(self, session_id: str, title: str | None = None) -> dict | None:
+        """Rename a session and mark its title_source as manual, returning updated summary."""
         if not session_id:
             return None
         self._sync_checkpoints_to_session_meta(specific_session_id=session_id)
@@ -1383,6 +1433,7 @@ class SessionStore:
                 return self._build_session_summary_item(mem, mem.get("turns") or [])
 
         def _update(db_conn):
+            """Persist updated title and updated_at timestamp on an active session_meta row."""
             row = db_conn.execute(
                 "SELECT session_id, title, created_at, updated_at, deleted, preview, message_count, status, audit_status, title_source FROM session_meta WHERE session_id = ?",
                 (session_id,),
@@ -1410,6 +1461,7 @@ class SessionStore:
         return self._run_sqlite(_update)
 
     def delete_session(self, session_id: str) -> bool:
+        """Delete a session's metadata, turns, debug traces, and checkpoints."""
         if not session_id:
             return False
         sref = str(fingerprint(session_id) or "")
@@ -1429,6 +1481,7 @@ class SessionStore:
             return existed
 
         def _delete(db_conn):
+            """Remove session rows from metadata, turns, traces, and checkpoint tables."""
             meta_del = db_conn.execute("DELETE FROM session_meta WHERE session_id = ?", (session_id,)).rowcount or 0
             turns_del = db_conn.execute("DELETE FROM session_turns WHERE session_id = ?", (session_id,)).rowcount or 0
             traces_del = 0

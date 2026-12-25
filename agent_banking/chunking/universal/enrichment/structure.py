@@ -33,6 +33,7 @@ _REQUEST_TIMEOUT = _STRUCT_CFG["request_timeout"]
 
 
 def structure_request_options(model, json_mode=None):
+    """Build temperature, token limit, thinking, and JSON mode options for structure calls."""
     raw_max = settings.env("CHUNKING_LLM_MAX_TOKENS")
     if raw_max:
         maximum = int(raw_max)
@@ -53,6 +54,7 @@ def structure_request_options(model, json_mode=None):
 
 
 def _source_preview(block, alias):
+    """Build a compact aliased block summary for structure annotation windows."""
     location = block["provenance"]
     preview = {
         "id": alias, "type": block["type"], "text": evidence_preview(vietnamese_projection(block), _STRUCT_CFG["text_preview_chars"]),
@@ -74,6 +76,7 @@ def _source_preview(block, alias):
 
 
 def _structure_state(ir):
+    """Build the shared image policy and task instruction dictionary for structure windows."""
     task = STRUCTURE_TASK_BASE
     if ir.get("page_reviews"):
         task += " " + STRUCTURE_TASK_OCR_ADDITION
@@ -82,6 +85,7 @@ def _structure_state(ir):
 
 
 def _context_preview(block, text_limit):
+    """Return a minimal block preview with text truncated to text_limit."""
     preview = {"id": block["id"], "type": block["type"], "level": block["level"],
                "text": evidence_preview(block["text"], text_limit)}
     if block.get("authored_level"):
@@ -90,6 +94,7 @@ def _context_preview(block, text_limit):
 
 
 def _window_evidence(core, neighbors, preceding):
+    """Assemble editable core blocks, read-only neighbors, and allowed context source IDs."""
     before, after = neighbors
     selected = before + core + after
     return {"blocks": selected, "previous_heading": preceding,
@@ -99,10 +104,12 @@ def _window_evidence(core, neighbors, preceding):
 
 
 def _window_size(evidence):
+    """Return the UTF-8 byte length of a serialized structure window payload."""
     return len(json.dumps(evidence, ensure_ascii=False).encode("utf-8"))
 
 
 def _structure_windows(blocks):
+    """Yield byte- and block-bounded structure annotation windows with neighboring context."""
     start = 0
     preceding = None
     neighbor_chars = _STRUCT_CFG["neighbor_context_chars"]
@@ -139,6 +146,7 @@ def _structure_windows(blocks):
 
 
 def _review_window(start, window, native_text, endpoint, cloud_json):
+    """Call the text LLM for one structure window with JSON-mode fallback and schema repair."""
     messages = [{"role": "system", "content": STRUCTURE_SYSTEM_PROMPT},
                 {"role": "user", "content": json.dumps(window, ensure_ascii=False)}]
     json_mode = None
@@ -148,6 +156,7 @@ def _review_window(start, window, native_text, endpoint, cloud_json):
         options = structure_request_options(endpoint.model, json_mode)
 
         def configure_payload(payload, candidate):
+            """Apply candidate-specific request options before each fallback attempt."""
             payload.pop("response_format", None)
             payload.pop("chat_template_kwargs", None)
             payload.update(structure_request_options(candidate.model, json_mode))
@@ -182,6 +191,7 @@ def _review_window(start, window, native_text, endpoint, cloud_json):
 
 
 def enrich_structure(enricher, ir, cloud_json):
+    """Annotate non-foreign document blocks in parallel windows and apply validated results."""
     by_id = {block["id"]: block for block in ir["blocks"]}
     native_ids = {}
     blocks = []
@@ -195,6 +205,7 @@ def enrich_structure(enricher, ir, cloud_json):
         return
 
     def native_text(alias):
+        """Return original source text corresponding to a window block alias."""
         return source_text(by_id[native_ids[alias]])
 
     endpoint = optional_model_call(ir, "grounded_structure_window", lambda: model_primary("chunking.text"))
@@ -203,6 +214,7 @@ def enrich_structure(enricher, ir, cloud_json):
     state = _structure_state(ir)
 
     def review_window(item):
+        """Fetch or reuse cached structural annotations for one window."""
         start, evidence = item
         window = {**state, **evidence}
         result = enricher._optional_cached(

@@ -13,11 +13,9 @@ from ...enrichment.image_context import IMAGE_POLICY
 from .typography import (
     MAX_HEADING_LEVEL,
     _authored_language,
-    build_typography_record,
     extract_paragraph_typography,
     heading_level,
     hidden_run_checker,
-    resolve_run_font_pt,
 )
 from .inline_content import paragraph_parts
 from .numbering import WordNumbering
@@ -50,9 +48,12 @@ def link_visual_captions(ir, cache=None):
 
 
 class DocxExtractor:
+    """Extract structured blocks, units, and optional image OCR from DOCX files."""
+
     def __init__(self, asset_dir, render_figures=False, *, use_decision=True, decision_cache=None,
                  search_language=_DEFAULT_SEARCH_LANG, ocr_images=False, vision_client=None, review_client=None,
                  max_image_pixels=_DOCX_CFG["max_image_pixels"]):
+        """Configure asset storage, decision passes, language, and optional image OCR."""
         self.asset_dir = Path(asset_dir)
         self.use_decision = use_decision
         self.decision_cache = decision_cache
@@ -63,6 +64,7 @@ class DocxExtractor:
             self.image_ocr = DocxImageOCR(self.asset_dir, decision_cache, vision_client, review_client, max_image_pixels)
 
     def extract(self, source, source_name):
+        """Extract a DOCX byte payload or file path into a structured document IR."""
         if isinstance(source, (bytes, bytearray)):
             data = bytes(source)
         else:
@@ -85,7 +87,10 @@ class DocxExtractor:
 
 
 class _DocxReader:
+    """Stateful parser that walks a single DOCX package into an IR dictionary."""
+
     def __init__(self, data, source_name, image_ocr):
+        """Load the DOCX package, resolve character script styles, and initialize IR state."""
         self.image_ocr = image_ocr
         digest = hashlib.sha256(data).hexdigest()
         identity = str(source_name).replace("\\", "/")
@@ -117,6 +122,7 @@ class _DocxReader:
         self._list_labels = {}
 
     def extract(self):
+        """Walk the document body and referenced notes, returning the populated IR."""
         body, part = self.document.element.body, self.document.part
         self._walk_part(body, part, "body")
         self._walk_notes(body, part)
@@ -130,6 +136,7 @@ class _DocxReader:
         return self.ir
 
     def _walk_notes(self, body, part):
+        """Extract footnote and endnote parts referenced by visible body nodes."""
         references = {"footnote": {}, "endnote": {}}
         for node in content_nodes(body, hidden_run=self._hidden_run):
             for kind, by_id in references.items():
@@ -162,6 +169,7 @@ class _DocxReader:
                 self._part_name = "word/document.xml"
 
     def _append(self, kind, text, node, region, **attributes):
+        """Append a new block with provenance metadata to the IR and return it."""
         index = len(self.ir["blocks"])
         block_id = self.ir["document_id"] + ":v" + self.ir["document_version"][:_DOCX_CFG["version_prefix_len"]] + ":b" + str(index)
         block = {"id": block_id, "type": kind, "text": text, "order": index,
@@ -172,6 +180,7 @@ class _DocxReader:
         return block
 
     def _unit(self, text, node, region, block_id):
+        """Register a deduplicated source text unit for a block and return its ID."""
         if not text.strip():
             return None
         key = self.ir["document_id"] + self.ir["document_version"] + region + ":" + node.getroottree().getpath(node)
@@ -184,6 +193,7 @@ class _DocxReader:
         return unit_id
 
     def _walk_part(self, container, part, region):
+        """Scan list numbering, flag unsupported embedded markup, and walk a part."""
         self._list_labels.update(self._numbering.scan(container, self._hidden_run))
         for node in content_nodes(container, hidden_run=self._hidden_run):
             code = None
@@ -197,6 +207,7 @@ class _DocxReader:
         self._walk(container, part, region)
 
     def _walk(self, container, part, region):
+        """Recursively traverse visible children to extract paragraphs, tables, and math."""
         for node in content_children(container):
             name = local_name(node)
             if name in NONCONTENT or name in EMBEDDED_CONTENT or node.tag == MC + "AlternateContent":
@@ -214,6 +225,7 @@ class _DocxReader:
                 self._walk(node, part, region)
 
     def _paragraph(self, node, part, region):
+        """Convert a paragraph node and its inline parts into text, image, or textbox blocks."""
         paragraph = docx.text.paragraph.Paragraph(node, self.document)
         level = heading_level(paragraph, True)
         language = _authored_language(paragraph, self._hidden_run)
@@ -260,6 +272,7 @@ class _DocxReader:
             segment += 1
 
     def _append_image_text(self, node, part, region):
+        """Run cloud OCR on an embedded image node and append an image block if non-empty."""
         relation_id = node.get(qn("r:embed")) or node.get(qn("r:id"))
         texts, digest = self.image_ocr.read(self.ir, part.rels.get(relation_id), node.getroottree().getpath(node))
         cleaned = [item.strip() for item in texts if item and item.strip()]
@@ -284,11 +297,13 @@ class _DocxReader:
         block["unit_ids"] = [self._unit(combined, node, region + ":image:0", block["id"])]
 
     def _walk_textboxes(self, node, part, region):
+        """Traverse visible textbox contents embedded inside a drawing or shape node."""
         for textbox in content_nodes(node, stop_at=("txbxContent",), hidden_run=self._hidden_run):
             if textbox.tag == qn("w:txbxContent"):
                 self._walk(textbox, part, region + ":textbox")
 
     def _table(self, node, part, region, parent_cell=None):
+        """Extract a table block, its cell units, and any nested tables, images, or textboxes."""
         xpath = node.getroottree().getpath(node)
         table_key = hashlib.sha256(xpath.encode("utf-8")).hexdigest()[:_DOCX_CFG["document_id_hex_len"]]
         prefix = self.ir["document_id"] + ":v" + self.ir["document_version"][:_DOCX_CFG["version_prefix_len"]] + ":cell:" + table_key + ":"

@@ -8,6 +8,7 @@ _PROCEDURE_PHRASES = tuple(settings.get("core.search_text.procedure_query_phrase
 
 
 def search_key(value: str) -> str:
+    """Fold text to lowercase ASCII alphanumeric words for diacritic-insensitive matching."""
     decomposed = normalize("NFKD", value.casefold()).replace("đ", "d")
     chars = []
     for character in decomposed:
@@ -20,6 +21,7 @@ def search_key(value: str) -> str:
 
 
 def is_procedure_query(value: str) -> bool:
+    """Return True when the normalized query contains a configured procedure phrase."""
     key = " " + search_key(value) + " "
     return any(phrase in key for phrase in _PROCEDURE_PHRASES)
 

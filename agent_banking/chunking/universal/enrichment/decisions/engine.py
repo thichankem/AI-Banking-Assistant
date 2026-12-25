@@ -11,14 +11,7 @@ from agent_banking.core.models import auto_routing_enabled, chain_fingerprint, m
 from agent_banking.tracing.tracer import annotate_span, trace_stage
 from ...extraction.docx.extractor import MAX_HEADING_LEVEL
 from .images import attach_visual_captions, resolve_image_titles_and_context
-from .tables import (
-    compatible_table_headers as compatible_table_headers,
-    merge_continued_tables,
-    record_header_occurrence as record_header_occurrence,
-    resolve_table_structures_and_titles,
-    table_header_cells as table_header_cells,
-    table_row_provenance as table_row_provenance,
-)
+from .tables import merge_continued_tables, resolve_table_structures_and_titles
 from ..review import optional_model_call, record_model_warning
 from ...text.language import classify_text_blocks
 from ...models.text_client import cloud_json, ordered_parallel, validate_decisions
@@ -37,6 +30,7 @@ _DEFAULT_CACHE = None
 
 
 def get_decision_cache(cache=None):
+    """Return the provided decision cache or lazily initialize the default SQLite cache."""
     global _DEFAULT_CACHE
     if cache is not None:
         return cache
@@ -77,9 +71,11 @@ def ask_decisions(role, state, questions, cache=None, batch_size=_DECISIONS_CFG[
 
     @trace_stage("document.decision")
     def run_batch(batch_questions):
+        """Query and cache one batch of decision questions with filtered state."""
         annotate_span(role=role, questions=len(batch_questions))
         batch_state = {}
         def relevant(identifier, selected):
+            """Return whether a state entry ID matches any question key in the batch."""
             return isinstance(identifier, str) and any(
                 key == identifier or key.startswith(identifier + "_") for key in selected
             )
@@ -108,6 +104,7 @@ def ask_decisions(role, state, questions, cache=None, batch_size=_DECISIONS_CFG[
             except (ValueError, TypeError, KeyError):
                 active_cache.delete(key)
         def request():
+            """Send the decision batch request to /systemone and validate its answers."""
             result = cloud_json(
                 endpoint.url.rstrip("/") + "/systemone",
                 endpoint.api_key,
@@ -126,6 +123,7 @@ def ask_decisions(role, state, questions, cache=None, batch_size=_DECISIONS_CFG[
         return answers_with_provenance(result, batch_questions)
 
     def answers_with_provenance(result, batch_questions):
+        """Copy requested answers and attach routing provenance metadata when present."""
         answers = {name: deepcopy(result["answers"][name]) for name in batch_questions}
         provenance = result.get("_routing")
         if provenance:
@@ -330,14 +328,17 @@ def decide_caption_attachments(ir, cache=None):
 
 
 def decide_table_structures_and_titles(ir, cache=None):
+    """Resolve unmarked table headers and assign titles using the decision model."""
     resolve_table_structures_and_titles(ir, partial(ask_decisions, ir=ir), cache=cache)
 
 
 def decide_image_titles_and_context(ir, cache=None):
+    """Assign image titles and context bundling choices using the decision model."""
     resolve_image_titles_and_context(ir, partial(ask_decisions, ir=ir), cache=cache)
 
 
 def decide_continued_tables(ir, cache=None):
+    """Merge or link consecutive multi-page tables using the decision model."""
     merge_continued_tables(ir, partial(ask_decisions, ir=ir), cache=cache)
 
 

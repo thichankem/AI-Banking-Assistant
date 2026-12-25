@@ -28,11 +28,11 @@ _MIN_QUERY_LENGTH = int(_semantic_cfg.get("min_query_length", 0))
 _BENIGN_MIN_SCORE = float(_semantic_cfg.get("benign_min_score", 0.0))
 _BENIGN_ATTACK_MARGIN = float(_semantic_cfg.get("benign_attack_margin", 0.0))
 _ROUND_DIGITS = int(_semantic_cfg.get("similarity_round_digits", 0))
-_DEFAULT_EMBEDDING_DIM = int(_semantic_cfg.get("default_embedding_dim", 0))
 _QUERY_PREFIX = str(_semantic_cfg.get("query_prefix") or "")
 
 
 def _default_similarity_threshold() -> float:
+    """Return the semantic similarity threshold from env override or config."""
     raw = settings.env("SEMANTIC_SIMILARITY_THRESHOLD", "").strip()
     if raw:
         return float(raw)
@@ -40,6 +40,7 @@ def _default_similarity_threshold() -> float:
 
 
 def _log_msg(key, **kwargs):
+    """Format a configured semantic guardrail log message template."""
     template = str(_semantic_logs.get(key) or "")
     if not template:
         return ""
@@ -52,6 +53,7 @@ class SemanticBankingGuardrail:
     """
 
     def __init__(self, embedder=None, threshold=None, decision_client=None, use_decision_model=True):
+        """Initialize embedder, similarity threshold, and optional decision model client."""
         self.embedder = embedder
         if threshold is None:
             self.threshold = _default_similarity_threshold()

@@ -28,6 +28,7 @@ def resolve_table_structures_and_titles(ir, ask_decisions, cache=None):
             caption_targets.setdefault(relation["from"], set()).add(relation["to"])
 
     def caption_conflicts(source_id, table_id):
+        """Return whether source_id is already attached as a caption of a different target."""
         targets = caption_targets.get(source_id)
         return bool(targets and table_id not in targets)
 
@@ -191,14 +192,17 @@ def resolve_table_structures_and_titles(ir, ask_decisions, cache=None):
 
 
 def table_header_cells(table):
+    """Return cell records whose row index falls inside the table header."""
     return [cell for cell in table.get("cells", []) if cell["row"] < table["header_row_count"]]
 
 
 def _normalized_header_grid(grid):
+    """Collapse internal whitespace in every cell of a header grid."""
     return [[" ".join(str(cell).split()) for cell in row] for row in grid]
 
 
 def _header_cell_signatures(table):
+    """Return sorted geometry and normalized text tuples for a table's header cells."""
     signatures = []
     for cell in table_header_cells(table):
         col_span = cell.get("column_span")
@@ -215,6 +219,7 @@ def _header_cell_signatures(table):
 
 
 def compatible_table_headers(first, continuation):
+    """Return whether a continued table's headers match the first table verbatim."""
     count = continuation["header_row_count"]
     if not count:
         return True
@@ -228,12 +233,14 @@ def compatible_table_headers(first, continuation):
 
 
 def table_row_provenance(block):
+    """Build per-row provenance entries referencing the block ID and local row index."""
     table = block["table_data"]
     return [{**deepcopy(block["provenance"]), "source_block_id": block["id"], "source_row": row}
             for row in range(table["header_row_count"] + len(table["rows"]))]
 
 
 def record_header_occurrence(target, source, row_provenance):
+    """Append a table's header grid, cells, and row provenance to header_occurrences."""
     count = source["header_row_count"]
     if count:
         target.setdefault("header_occurrences", []).append({
@@ -243,6 +250,7 @@ def record_header_occurrence(target, source, row_provenance):
 
 
 def _intervening_blocks_bridgeable(non_furniture, max_intervening, max_intervening_words, prev_page, curr_page):
+    """Return whether non-furniture blocks between two tables are short enough to bridge."""
     if len(non_furniture) > max_intervening:
         return False
     for item in non_furniture:

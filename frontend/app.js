@@ -1,6 +1,6 @@
 /**
  * A-Bank web chat
- * Tuân thủ 100%: 0% Regex Law & Zero Ternary Law.
+ * Follows 0% Regex and Zero Ternary coding standards.
  */
 
 document.addEventListener("DOMContentLoaded", () => {
@@ -26,7 +26,7 @@ document.addEventListener("DOMContentLoaded", () => {
         if (visual.revision > 1) {
             const revision = document.createElement("span");
             revision.className = "message-visualization-revision";
-            revision.textContent = "Phiên bản " + visual.revision;
+            revision.textContent = "Revision " + visual.revision;
             caption.append(revision);
         }
         const surface = document.createElement("div");
@@ -40,7 +40,7 @@ document.addEventListener("DOMContentLoaded", () => {
             if (figure.isConnected) module.observeVisualization(figure, surface, visual, chatMessages);
         }).catch(() => {
             surface.classList.add("message-visualization-error");
-            surface.textContent = "Không thể tải hình minh họa.";
+            surface.textContent = "Unable to load visualization.";
         });
     }
 
@@ -132,8 +132,8 @@ document.addEventListener("DOMContentLoaded", () => {
             return;
         }
         const labels = {
-            pending: "Chờ xử lý", in_progress: "Đang xử lý",
-            done: "Hoàn tất", blocked: "Cần bổ sung", canceled: "Đã hủy"
+            pending: "Pending", in_progress: "In progress",
+            done: "Done", blocked: "Needs input", canceled: "Canceled"
         };
         const items = plan.map(step => {
             const item = document.createElement("li");
@@ -161,7 +161,7 @@ document.addEventListener("DOMContentLoaded", () => {
     function resetStepper() {
         renderPlan([], false);
         agentActions.replaceChildren();
-        stepperDesc.textContent = "Đang nhận yêu cầu...";
+        stepperDesc.textContent = "Receiving request...";
     }
 
     function updateStepperProgress(description, action) {
@@ -177,32 +177,32 @@ document.addEventListener("DOMContentLoaded", () => {
         }
     }
 
-    function finishProgress(message = "Đã hoàn tất phản hồi") {
+    function finishProgress(message = "Response complete") {
         stepperDesc.textContent = message;
     }
 
     function finishProgressForStatus(auditStatus, turnStatus) {
         if (turnStatus === "awaiting_input" || auditStatus === "AWAITING_INPUT" || auditStatus === "NEEDS_INPUT") {
-            finishProgress("Đang chờ lựa chọn của bạn để tiếp tục");
+            finishProgress("Waiting for your selection to continue");
             return;
         }
         if (auditStatus === "CANCELED" || turnStatus === "canceled") {
-            finishProgress("Đã hủy yêu cầu theo lựa chọn của bạn");
+            finishProgress("Request canceled as requested");
             return;
         }
         if (auditStatus === "BLOCKED") {
-            finishProgress("Yêu cầu đã bị chặn bởi bộ lọc an toàn");
+            finishProgress("Request blocked by safety filter");
             return;
         }
         if (auditStatus === "PASS") {
-            finishProgress("Đã hoàn tất và kiểm duyệt phản hồi");
+            finishProgress("Response completed and verified");
             return;
         }
         if (auditStatus === "ERROR" || auditStatus === "FAIL") {
-            finishProgress("Đã kết thúc xử lý (dữ liệu hiện có bị giới hạn)");
+            finishProgress("Finished processing (available data is limited)");
             return;
         }
-        finishProgress("Đã hoàn tất phản hồi");
+        finishProgress("Response complete");
     }
 
     // ------------------------------------------------------------------
@@ -276,10 +276,10 @@ document.addEventListener("DOMContentLoaded", () => {
     function deriveOptimisticSessionTitle(queryText) {
         let clean = String(queryText || "").split("\n")[0].trim();
         if (!clean) {
-            return "Cuộc hội thoại mới";
+            return "New conversation";
         }
-        if (clean.startsWith("Đã gửi ") && clean.includes("hình ảnh đính kèm")) {
-            return "Phân tích hình ảnh đính kèm";
+        if (clean.startsWith("Sent ") && clean.includes("attached image")) {
+            return "Attached image analysis";
         }
         const fillerPrefixes = [
             "cho tôi hỏi về ",
@@ -331,7 +331,7 @@ document.addEventListener("DOMContentLoaded", () => {
             clean = clean.slice(0, -1).trim();
         }
         if (!clean) {
-            return "Cuộc hội thoại mới";
+            return "New conversation";
         }
         clean = clean[0].toUpperCase() + clean.slice(1);
         if (clean.length <= 58) {
@@ -375,15 +375,15 @@ document.addEventListener("DOMContentLoaded", () => {
             input.className = "session-rename-input";
             input.maxLength = 80;
             input.value = item.title || "";
-            input.setAttribute("aria-label", "Tên mới cho cuộc hội thoại");
+            input.setAttribute("aria-label", "New conversation title");
             const saveBtn = document.createElement("button");
             saveBtn.type = "submit";
             saveBtn.className = "session-rename-save";
-            saveBtn.textContent = "Lưu";
+            saveBtn.textContent = "Save";
             const cancelBtn = document.createElement("button");
             cancelBtn.type = "button";
             cancelBtn.className = "session-rename-cancel";
-            cancelBtn.textContent = "Hủy";
+            cancelBtn.textContent = "Cancel";
             cancelBtn.addEventListener("click", () => {
                 sessionUiState.editingSessionId = null;
                 renderSessionList();
@@ -421,12 +421,12 @@ document.addEventListener("DOMContentLoaded", () => {
         titleRow.className = "session-item-title-row";
         const titleEl = document.createElement("span");
         titleEl.className = "session-item-title";
-        titleEl.textContent = item.title || "Cuộc hội thoại mới";
+        titleEl.textContent = item.title || "New conversation";
         titleRow.appendChild(titleEl);
 
         const previewEl = document.createElement("div");
         previewEl.className = "session-item-preview";
-        previewEl.textContent = item.preview || "Chưa có tin nhắn";
+        previewEl.textContent = item.preview || "No messages yet";
 
         selectBtn.append(titleRow, previewEl);
 
@@ -437,8 +437,8 @@ document.addEventListener("DOMContentLoaded", () => {
         renameBtn.type = "button";
         renameBtn.className = "session-action-btn";
         renameBtn.textContent = "✎";
-        renameBtn.title = "Đổi tên phiên";
-        renameBtn.setAttribute("aria-label", "Đổi tên cuộc hội thoại");
+        renameBtn.title = "Rename session";
+        renameBtn.setAttribute("aria-label", "Rename conversation");
         renameBtn.addEventListener("click", (event) => {
             event.stopPropagation();
             sessionUiState.editingSessionId = item.session_id;
@@ -451,12 +451,12 @@ document.addEventListener("DOMContentLoaded", () => {
         deleteBtn.className = "session-action-btn is-danger";
         if (sessionUiState.confirmDeleteId === item.session_id) {
             deleteBtn.textContent = "✓";
-            deleteBtn.title = "Nhấn lần nữa để xóa vĩnh viễn";
-            deleteBtn.setAttribute("aria-label", "Xác nhận xóa cuộc hội thoại");
+            deleteBtn.title = "Click again to permanently delete";
+            deleteBtn.setAttribute("aria-label", "Confirm deleting conversation");
         } else {
             deleteBtn.textContent = "×";
-            deleteBtn.title = "Xóa cuộc hội thoại";
-            deleteBtn.setAttribute("aria-label", "Xóa cuộc hội thoại");
+            deleteBtn.title = "Delete conversation";
+            deleteBtn.setAttribute("aria-label", "Delete conversation");
         }
         deleteBtn.addEventListener("click", (event) => {
             event.stopPropagation();
@@ -481,13 +481,13 @@ document.addEventListener("DOMContentLoaded", () => {
         const metaRow = document.createElement("div");
         metaRow.className = "session-item-meta";
         const countEl = document.createElement("span");
-        countEl.textContent = Number(item.message_count || 0) + " tin nhắn · " + formatSessionTimestamp(item.updated_at);
+        countEl.textContent = Number(item.message_count || 0) + " messages · " + formatSessionTimestamp(item.updated_at);
         metaRow.appendChild(countEl);
 
         if (item.status === "awaiting_input") {
             const chip = document.createElement("span");
             chip.className = "session-status-chip is-awaiting";
-            chip.textContent = "Chờ chọn";
+            chip.textContent = "Awaiting reply";
             metaRow.appendChild(chip);
         } else if (item.audit_status === "PASS") {
             const chip = document.createElement("span");
@@ -513,9 +513,9 @@ document.addEventListener("DOMContentLoaded", () => {
             const emptyEl = document.createElement("div");
             emptyEl.className = "session-empty-note";
             if (sessionUiState.searchQuery.trim()) {
-                emptyEl.textContent = "Không tìm thấy cuộc hội thoại nào khớp với từ khóa.";
+                emptyEl.textContent = "No conversations match your search.";
             } else {
-                emptyEl.textContent = "Chưa có lịch sử hội thoại nào trong SQLite.";
+                emptyEl.textContent = "No conversation history yet.";
             }
             sessionList.appendChild(emptyEl);
             return;
@@ -523,7 +523,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
         const lbl = document.createElement("div");
         lbl.className = "session-group-label";
-        lbl.textContent = "Gần đây (" + sessionUiState.sessions.length + ")";
+        lbl.textContent = "Recent (" + sessionUiState.sessions.length + ")";
         sessionList.appendChild(lbl);
         for (const rItem of sessionUiState.sessions) {
             sessionList.appendChild(buildSessionItemElement(rItem));
@@ -540,13 +540,13 @@ document.addEventListener("DOMContentLoaded", () => {
             cleanPreview = cleanPreview.slice(0, 107) + "...";
         }
         if (!cleanPreview) {
-            cleanPreview = "Đang xử lý yêu cầu...";
+            cleanPreview = "Processing request...";
         }
         const nowIso = new Date().toISOString();
         const existingIdx = sessionUiState.sessions.findIndex(s => s && s.session_id === currentSessionId);
         if (existingIdx >= 0) {
             const existing = { ...sessionUiState.sessions[existingIdx] };
-            if (!existing.title || existing.title === "Cuộc hội thoại mới") {
+            if (!existing.title || existing.title === "New conversation") {
                 existing.title = cleanTitle;
             }
             existing.preview = cleanPreview;
@@ -634,7 +634,7 @@ document.addEventListener("DOMContentLoaded", () => {
             await fetch("/api/sessions", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ session_id: currentSessionId, title: "Cuộc hội thoại mới" })
+                body: JSON.stringify({ session_id: currentSessionId, title: "New conversation" })
             });
         } catch {
             // ignore offline fallback
@@ -647,7 +647,7 @@ document.addEventListener("DOMContentLoaded", () => {
             return;
         }
         if (busy && !restoring) {
-            showComposerStatus("Vui lòng đợi phản hồi hiện tại hoàn tất trước khi chuyển phiên.", "info", 2500);
+            showComposerStatus("Please wait for the current response to finish before switching sessions.", "info", 2500);
             return;
         }
         const requestId = ++sessionSwitchRequest;
@@ -783,9 +783,9 @@ document.addEventListener("DOMContentLoaded", () => {
         const entries = citations.map(citation => {
             let label = citation.label || "";
             if (!label && citation.index) {
-                label = "[Nguồn " + citation.index + "]";
+                label = "[Source " + citation.index + "]";
             }
-            const name = citation.document_name || sourceFileName(citation.source) || "Tài liệu";
+            const name = citation.document_name || sourceFileName(citation.source) || "Document";
             let entry = [label, name].filter(Boolean).join(" ");
             if (Array.isArray(citation.page_numbers) && citation.page_numbers.length > 0) {
                 entry += " · Trang " + citation.page_numbers.join(", ");
@@ -802,7 +802,7 @@ document.addEventListener("DOMContentLoaded", () => {
         if (entries.length === 0) {
             return answer;
         }
-        return answer + "\n\nTài liệu trích dẫn\n- " + Array.from(new Set(entries)).join("\n- ");
+        return answer + "\n\nCited Documents\n- " + Array.from(new Set(entries)).join("\n- ");
     }
 
     function buildSourcesCardElement(citationsList, fallbackSources) {
@@ -815,9 +815,9 @@ document.addEventListener("DOMContentLoaded", () => {
         const header = document.createElement("div");
         header.className = "sources-header";
         if (citationsList.length > 0) {
-            header.textContent = "Tài liệu đã trích dẫn (nhấn để xem đoạn gốc)";
+            header.textContent = "Cited documents (click to view source excerpt)";
         } else {
-            header.textContent = "Tài liệu đã trích dẫn";
+            header.textContent = "Cited documents";
         }
         card.appendChild(header);
 
@@ -836,7 +836,7 @@ document.addEventListener("DOMContentLoaded", () => {
                     docDisplay = sourceFileName(cit.source);
                 }
                 if (!docDisplay) {
-                    docDisplay = "Tài liệu";
+                    docDisplay = "Document";
                 }
                 if (docDisplay.length > 46) {
                     docDisplay = docDisplay.slice(0, 43) + "...";
@@ -845,14 +845,14 @@ document.addEventListener("DOMContentLoaded", () => {
                 if (cit.label) {
                     labelPrefix = cit.label + " ";
                 } else if (cit.index) {
-                    labelPrefix = "[Nguồn " + cit.index + "] ";
+                    labelPrefix = "[Source " + cit.index + "] ";
                 }
                 let pageSuffix = "";
                 if (Array.isArray(cit.page_numbers) && cit.page_numbers.length > 0) {
                     pageSuffix = " · Tr. " + cit.page_numbers.join(", ");
                 }
                 btn.textContent = labelPrefix + docDisplay + pageSuffix;
-                btn.title = "Nhấn để xem chi tiết " + labelPrefix + docDisplay;
+                btn.title = "Click to inspect " + labelPrefix + docDisplay;
                 btn.addEventListener("click", () => {
                     openCitationDrawer(citationsList, pos);
                 });
@@ -884,7 +884,7 @@ document.addEventListener("DOMContentLoaded", () => {
         const group = document.createElement("div");
         group.className = "follow-up-questions";
         group.setAttribute("role", "group");
-        group.setAttribute("aria-label", "Câu hỏi gợi ý");
+        group.setAttribute("aria-label", "Suggested follow-up questions");
         for (const question of questions.slice(0, 2)) {
             const button = document.createElement("button");
             button.type = "button";
@@ -915,7 +915,7 @@ document.addEventListener("DOMContentLoaded", () => {
                     if (!att || !att.data_url) {
                         continue;
                     }
-                    let attName = "Ảnh đính kèm " + (idx + 1);
+                    let attName = "Attachment " + (idx + 1);
                     if (att.name) {
                         attName = att.name;
                     }
@@ -930,7 +930,7 @@ document.addEventListener("DOMContentLoaded", () => {
                     const thumbBtn = document.createElement("button");
                     thumbBtn.type = "button";
                     thumbBtn.className = "user-attachment-thumb";
-                    thumbBtn.title = "Phóng to " + lbItem.caption;
+                    thumbBtn.title = "Zoom " + lbItem.caption;
                     const thumbImg = document.createElement("img");
                     thumbImg.src = lbItem.url;
                     thumbImg.alt = lbItem.caption;
@@ -1001,13 +1001,13 @@ document.addEventListener("DOMContentLoaded", () => {
                 const copyBtn = document.createElement("button");
                 copyBtn.type = "button";
                 copyBtn.className = "message-copy-btn";
-                copyBtn.textContent = "Sao chép câu trả lời";
+                copyBtn.textContent = "Copy answer";
                 copyBtn.addEventListener("click", async () => {
                     try {
                         await navigator.clipboard.writeText(formatAnswerWithReferences(content, references));
-                        showComposerStatus("Đã sao chép câu trả lời.", "info", 2500);
+                        showComposerStatus("Answer copied to clipboard.", "info", 2500);
                     } catch {
-                        showComposerStatus("Không thể sao chép. Vui lòng kiểm tra quyền truy cập bộ nhớ tạm.", "error", 4000);
+                        showComposerStatus("Unable to copy. Please check clipboard permissions.", "error", 4000);
                     }
                 });
                 msgDiv.appendChild(copyBtn);
@@ -1114,11 +1114,11 @@ document.addEventListener("DOMContentLoaded", () => {
         const subtitle = document.createElement("p");
         subtitle.className = "interaction-subtitle";
         if (card.kind === "confirm") {
-            subtitle.textContent = "Vui lòng xem phạm vi và xác nhận phương án bên dưới.";
+            subtitle.textContent = "Please review the scope and confirm below.";
         } else if (isMulti) {
-            subtitle.textContent = "Vui lòng chọn một hoặc nhiều phương án bên dưới.";
+            subtitle.textContent = "Please select one or more options below.";
         } else {
-            subtitle.textContent = "Vui lòng chọn một trong các phương án bên dưới.";
+            subtitle.textContent = "Please select one option below.";
         }
         bubble.appendChild(subtitle);
 
@@ -1142,7 +1142,7 @@ document.addEventListener("DOMContentLoaded", () => {
         fieldset.className = "interaction-fieldset";
         const legend = document.createElement("legend");
         legend.className = "visually-hidden";
-        legend.textContent = "Danh sách lựa chọn";
+        legend.textContent = "Options";
         fieldset.appendChild(legend);
 
         const optionRows = [];
@@ -1194,14 +1194,14 @@ document.addEventListener("DOMContentLoaded", () => {
             const otherLabel = document.createElement("label");
             otherLabel.className = "visually-hidden";
             otherLabel.htmlFor = otherId;
-            otherLabel.textContent = "Nhập lựa chọn khác";
+            otherLabel.textContent = "Enter another option";
 
             otherInput = document.createElement("input");
             otherInput.type = "text";
             otherInput.id = otherId;
             otherInput.className = "interaction-other-input";
             otherInput.maxLength = 500;
-            otherInput.placeholder = "Nhập lựa chọn của bạn...";
+            otherInput.placeholder = "Type your choice...";
             otherInput.addEventListener("keydown", event => {
                 if (event.key === "Enter" && event.isComposing) {
                     event.preventDefault();
@@ -1241,7 +1241,7 @@ document.addEventListener("DOMContentLoaded", () => {
         const submitBtn = document.createElement("button");
         submitBtn.type = "submit";
         submitBtn.className = "interaction-submit-pill";
-        submitBtn.textContent = "Xác nhận lựa chọn";
+        submitBtn.textContent = "Confirm selection";
         footer.appendChild(submitBtn);
 
         const feedback = document.createElement("p");
@@ -1288,7 +1288,7 @@ document.addEventListener("DOMContentLoaded", () => {
                         customText = otherInput.value.trim();
                     }
                     if (customText) {
-                        selectedLabels.push("Khác: " + customText);
+                        selectedLabels.push("Other: " + customText);
                     } else {
                         selectedLabels.push(item.option.label);
                     }
@@ -1308,13 +1308,13 @@ document.addEventListener("DOMContentLoaded", () => {
                 summaryNote.textContent = "";
             } else {
                 summary.hidden = false;
-                summaryTitle.textContent = "Đã chọn: " + selectedLabels.join("; ");
+                summaryTitle.textContent = "Selected: " + selectedLabels.join("; ");
                 if (otherChecked && otherInput && !otherInput.value.trim()) {
-                    summaryNote.textContent = "Vui lòng nhập nội dung cho lựa chọn Khác.";
+                    summaryNote.textContent = "Please enter text for the Other option.";
                 } else if (isMulti && selectedLabels.length > 1) {
-                    summaryNote.textContent = "Đã chọn " + selectedLabels.length + " phương án. Nhấn Xác nhận lựa chọn để tiếp tục.";
+                    summaryNote.textContent = selectedLabels.length + " option(s) selected. Click Confirm selection to continue.";
                 } else {
-                    summaryNote.textContent = "Nhấn Xác nhận lựa chọn để tiếp tục xử lý yêu cầu.";
+                    summaryNote.textContent = "Click Confirm selection to continue.";
                 }
             }
             if (selectedLabels.length > 0 && (!otherChecked || (otherInput && otherInput.value.trim()))) {
@@ -1351,7 +1351,7 @@ document.addEventListener("DOMContentLoaded", () => {
                 selectedLabels.push(item.option.label);
             }
             if (!selectedIds.length) {
-                feedback.textContent = "Vui lòng chọn ít nhất một phương án bên dưới.";
+                feedback.textContent = "Please select at least one option below.";
                 if (optionRows.length) {
                     optionRows[0].control.focus();
                 }
@@ -1363,7 +1363,7 @@ document.addEventListener("DOMContentLoaded", () => {
                 customVal = otherInput.value.trim();
             }
             if (hasOther && !customVal) {
-                feedback.textContent = "Vui lòng nhập nội dung cho lựa chọn Khác.";
+                feedback.textContent = "Please enter text for the Other option.";
                 if (otherInput) {
                     otherInput.setAttribute("aria-invalid", "true");
                     otherInput.focus();
@@ -1431,7 +1431,7 @@ document.addEventListener("DOMContentLoaded", () => {
         }
         renderPlan(data.plan, isPassDone);
         finishProgressForStatus(data && data.audit_status, data && data.status, data && data.answer);
-        appendMessage("bot", data.answer || (data.visualization ? "" : "Không nhận được phản hồi từ hệ thống."), data);
+        appendMessage("bot", data.answer || (data.visualization ? "" : "No response received from the system."), data);
         fetchSessions();
     }
 
@@ -1485,59 +1485,59 @@ document.addEventListener("DOMContentLoaded", () => {
 
     function formatLiveStepLabel(eventData) {
         if (!eventData) {
-            return "Đang xử lý yêu cầu...";
+            return "Processing request...";
         }
         const action = eventData.action;
         const node = String(eventData.node || "");
         if (action && action.name) {
             const name = String(action.name);
             if (name === "search_banking_knowledge") {
-                return "Đang tra cứu tài liệu nội bộ A-Bank...";
+                return "Searching A-Bank internal documents...";
             }
             if (name === "search_legal_web") {
-                return "Đang tra cứu văn bản pháp luật chính thức...";
+                return "Searching official legal documents...";
             }
             if (name === "vision_ocr" || name === "cloud_vision_ocr") {
-                return "Đang phân tích hình ảnh đính kèm...";
+                return "Analyzing attached image(s)...";
             }
             if (name === "calculate_loan_amortization" || name === "calculate_savings_interest") {
-                return "Đang tính toán thông số tài chính...";
+                return "Calculating financial figures...";
             }
             if (name === "check_biometric_compliance_qd2345") {
-                return "Đang đối chiếu quy chuẩn QĐ 2345...";
+                return "Checking Decision 2345 compliance...";
             }
             if (name === "present_visualization") {
-                return "Đang dựng biểu đồ / bộ mô phỏng tương tác...";
+                return "Building chart / interactive simulator...";
             }
             if (name === "fact_checking_audit") {
-                return "Đang đối soát độ chính xác thông tin...";
+                return "Verifying factual accuracy...";
             }
         }
         if (node === "input_guardrail") {
-            return "Đang kiểm tra an toàn yêu cầu...";
+            return "Screening request safety...";
         }
         if (node === "context_prepare") {
-            return "Đang phân tích ngữ cảnh câu hỏi...";
+            return "Analyzing query context...";
         }
         if (node === "deep_decide") {
-            return "Đang lập kế hoạch tra cứu & trả lời...";
+            return "Planning retrieval and response...";
         }
         if (node === "answer_review") {
-            return "Đang kiểm duyệt tính chính xác & trích dẫn...";
+            return "Reviewing accuracy and citations...";
         }
         if (node === "output_guardrail") {
-            return "Đang hoàn thiện câu trả lời...";
+            return "Finalizing response...";
         }
         if (node === "vision_ocr") {
-            return "Đang phân tích hình ảnh đính kèm...";
+            return "Analyzing attached image(s)...";
         }
         if (eventData.description) {
             return String(eventData.description);
         }
-        return "Đang xử lý yêu cầu...";
+        return "Processing request...";
     }
 
-    function createStreamingBubbleElement(initialText = "Đang kết nối trợ lý...") {
+    function createStreamingBubbleElement(initialText = "Connecting to assistant...") {
         const botMsgDiv = document.createElement("div");
         botMsgDiv.className = "message bot-message";
         const bubbleEl = document.createElement("div");
@@ -1557,7 +1557,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
         const progressEl = document.createElement("progress");
         progressEl.className = "stream-progress-bar";
-        progressEl.setAttribute("aria-label", "Tiến trình xử lý");
+        progressEl.setAttribute("aria-label", "Processing progress");
 
         statusBox.append(statusTop, progressEl);
         bubbleEl.appendChild(statusBox);
@@ -1636,10 +1636,10 @@ document.addEventListener("DOMContentLoaded", () => {
                     try {
                         eventData = JSON.parse(jsonStr);
                     } catch {
-                        throw new Error("Phản hồi trực tuyến chứa dữ liệu JSON không hợp lệ.");
+                        throw new Error("Stream response contained invalid JSON.");
                     }
                     if (!eventData || Array.isArray(eventData) || typeof eventData !== "object") {
-                        throw new Error("Phản hồi trực tuyến không đúng định dạng.");
+                        throw new Error("Stream response had an unexpected format.");
                     }
                     const eventType = eventData.event_type;
 
@@ -1663,7 +1663,7 @@ document.addEventListener("DOMContentLoaded", () => {
                         finishProgressForStatus("AWAITING_INPUT", "awaiting_input");
                     } else if (eventType === "token") {
                         if (typeof eventData.content !== "string") {
-                            throw new Error("Nội dung phản hồi trực tuyến không hợp lệ.");
+                            throw new Error("Invalid streaming response payload.");
                         }
                         if (onProgressOrToken) {
                             onProgressOrToken(eventType, eventData);
@@ -1708,12 +1708,12 @@ document.addEventListener("DOMContentLoaded", () => {
 
     function renderStreamTerminalResult(finalDoneMeta, accumulatedText, activeStreamTraceId) {
         if (finalDoneMeta.event_type === "error") {
-            let errMsg = "Đã xảy ra lỗi khi xử lý yêu cầu.";
+            let errMsg = "An error occurred while processing the request.";
             if (finalDoneMeta.message) {
                 errMsg = finalDoneMeta.message;
             }
             finishProgressForStatus("ERROR", "error");
-            appendMessage("bot", "**Rất tiếc:** " + errMsg, {
+            appendMessage("bot", "**Sorry:** " + errMsg, {
                 trace_id: finalDoneMeta.trace_id,
                 audit_status: "ERROR"
             });
@@ -1763,11 +1763,11 @@ document.addEventListener("DOMContentLoaded", () => {
         setBusy(true);
         const controls = bubble.querySelectorAll("button, input");
         controls.forEach(control => { control.disabled = true; });
-        feedback.textContent = "Đang gửi lựa chọn…";
+        feedback.textContent = "Submitting selection...";
         if (nodeStepper) {
             nodeStepper.style.display = "block";
         }
-        updateStepperProgress("Đang gửi lựa chọn và tiếp tục xử lý...", {
+        updateStepperProgress("Submitting selection and continuing...", {
             kind: "interaction",
             name: "resume",
             status: "RUNNING"
@@ -1787,13 +1787,13 @@ document.addEventListener("DOMContentLoaded", () => {
             feedback.remove();
             if (agentActions) {
                 for (const li of Array.from(agentActions.children)) {
-                    if (li.textContent === "Đang gửi lựa chọn và tiếp tục xử lý...") {
-                        li.textContent = "Đã nhận phản hồi lựa chọn, đang xử lý...";
+                    if (li.textContent === "Submitting selection and continuing...") {
+                        li.textContent = "Selection received, continuing...";
                     }
                 }
             }
             if (isOtherOnly) {
-                appendMessage("user", "Đã gửi câu trả lời khác.");
+                appendMessage("user", "Submitted custom reply.");
             } else {
                 appendMessage("user", displayLabel);
             }
@@ -1807,7 +1807,7 @@ document.addEventListener("DOMContentLoaded", () => {
             const streamResp = await postAgent("/api/agent/resume/stream", payload);
             if (streamResp.ok && streamResp.body) {
                 streamStarted = true;
-                streamBubbleRefs = createStreamingBubbleElement("Đang tổng hợp phản hồi...");
+                streamBubbleRefs = createStreamingBubbleElement("Synthesizing response...");
 
                 const { finalDoneMeta, accumulatedText, activeStreamTraceId } = await consumeAgentSseResponse(
                     streamResp,
@@ -1826,7 +1826,7 @@ document.addEventListener("DOMContentLoaded", () => {
                 }
 
                 if (finalDoneMeta && finalDoneMeta.event_type === "error" && finalDoneMeta.status_code === 422 && !userBubbleCommitted) {
-                    feedback.textContent = finalDoneMeta.message || "Vui lòng kiểm tra lại lựa chọn.";
+                    feedback.textContent = finalDoneMeta.message || "Please check your selection and try again.";
                     finishProgressForStatus("AWAITING_INPUT", "awaiting_input");
                     return;
                 }
@@ -1845,11 +1845,11 @@ document.addEventListener("DOMContentLoaded", () => {
                     window.ABankDebugInspector.onTraceCompleted(activeStreamTraceId);
                 }
                 if (!await recoverInteraction(card.id)) {
-                    finishProgress("Kết nối bị gián đoạn");
+                    finishProgress("Connection interrupted");
                     if (userBubbleCommitted) {
-                        appendMessage("bot", "Kết nối bị gián đoạn trước khi nhận được phản hồi.");
+                        appendMessage("bot", "Connection was interrupted before a response was received.");
                     } else {
-                        feedback.textContent = "Chưa nhận được kết quả. Bạn có thể thử lại.";
+                        feedback.textContent = "No result received yet. Please try again.";
                     }
                 }
                 fetchSessions();
@@ -1861,15 +1861,15 @@ document.addEventListener("DOMContentLoaded", () => {
                 response = await postAgent("/api/agent/resume", payload);
             }
             if (response.status === 422) {
-                feedback.textContent = await readAgentError(response, "Vui lòng kiểm tra lại lựa chọn.");
+                feedback.textContent = await readAgentError(response, "Please check your selection and try again.");
                 finishProgressForStatus("AWAITING_INPUT", "awaiting_input");
                 return;
             }
             if (!response.ok) {
-                throw new Error("Không nhận được kết quả tiếp tục.");
+                throw new Error("No resume result received.");
             }
             if (response === streamResp) {
-                throw new Error("Phản hồi trực tuyến bị gián đoạn.");
+                throw new Error("Streaming response was interrupted.");
             }
             const data = await response.json();
             pendingCard = null;
@@ -1877,13 +1877,13 @@ document.addEventListener("DOMContentLoaded", () => {
             feedback.remove();
             if (agentActions) {
                 for (const li of Array.from(agentActions.children)) {
-                    if (li.textContent === "Đang gửi lựa chọn và tiếp tục xử lý...") {
-                        li.textContent = "Đã nhận phản hồi lựa chọn và hoàn tất xử lý";
+                    if (li.textContent === "Submitting selection and continuing...") {
+                        li.textContent = "Selection received and processing completed";
                     }
                 }
             }
             if (isOtherOnly) {
-                appendMessage("user", "Đã gửi câu trả lời khác.");
+                appendMessage("user", "Submitted custom reply.");
             } else {
                 appendMessage("user", displayLabel);
             }
@@ -1894,10 +1894,10 @@ document.addEventListener("DOMContentLoaded", () => {
             }
             if (!await recoverInteraction(card.id)) {
                 if (streamStarted && userBubbleCommitted) {
-                    finishProgress("Kết nối bị gián đoạn");
-                    appendMessage("bot", "Kết nối bị gián đoạn trước khi nhận được phản hồi.");
+                    finishProgress("Connection interrupted");
+                    appendMessage("bot", "Connection was interrupted before a response was received.");
                 } else {
-                    feedback.textContent = "Chưa nhận được kết quả. Bạn có thể thử lại.";
+                    feedback.textContent = "No result received yet. Please try again.";
                 }
             }
         } finally {
@@ -1907,14 +1907,6 @@ document.addEventListener("DOMContentLoaded", () => {
             }
             setBusy(false);
         }
-    }
-
-    async function sendChoice(card, choiceId, label, bubble, feedback) {
-        const payload = { interaction_id: card.id, choice_id: choiceId };
-        if (choiceId === "other") {
-            payload.text = label;
-        }
-        return submitInteractionReply(card, payload, label, choiceId === "other", bubble, feedback);
     }
 
     function showComposerStatus(message, mode = "info", autoHideMs = 0) {
@@ -2034,7 +2026,7 @@ document.addEventListener("DOMContentLoaded", () => {
                 resolve(String(reader.result || ""));
             };
             reader.onerror = () => {
-                reject(new Error("Không thể đọc tệp hình ảnh."));
+                reject(new Error("Unable to read image file."));
             };
             reader.readAsDataURL(file);
         });
@@ -2067,7 +2059,7 @@ document.addEventListener("DOMContentLoaded", () => {
             const thumbBtn = document.createElement("button");
             thumbBtn.type = "button";
             thumbBtn.className = "attachment-thumb-btn";
-            thumbBtn.title = "Xem trước " + att.name;
+            thumbBtn.title = "Preview " + att.name;
             const img = document.createElement("img");
             img.src = att.data_url;
             img.alt = att.name;
@@ -2090,7 +2082,7 @@ document.addEventListener("DOMContentLoaded", () => {
             removeBtn.type = "button";
             removeBtn.className = "attachment-remove-btn";
             removeBtn.textContent = "×";
-            removeBtn.setAttribute("aria-label", "Xóa ảnh " + att.name);
+            removeBtn.setAttribute("aria-label", "Remove image " + att.name);
             removeBtn.addEventListener("click", () => {
                 pendingAttachments.splice(idx, 1);
                 renderAttachmentPreviewBar();
@@ -2114,15 +2106,15 @@ document.addEventListener("DOMContentLoaded", () => {
                 }
                 const file = files[i];
                 if (pendingAttachments.length >= MAX_ATTACHMENTS) {
-                    showComposerStatus("Chỉ đính kèm tối đa " + MAX_ATTACHMENTS + " ảnh cho mỗi lượt gửi.", "error", 4000);
+                    showComposerStatus("Maximum " + MAX_ATTACHMENTS + " images per message.", "error", 4000);
                     break;
                 }
                 if (!isAllowedImageFile(file)) {
-                    showComposerStatus("Định dạng không hỗ trợ (" + (file.name || "tệp") + "). Vui lòng chọn PNG, JPEG, WEBP hoặc GIF.", "error", 4500);
+                    showComposerStatus("Unsupported format (" + (file.name || "file") + "). Please choose PNG, JPEG, WEBP, or GIF.", "error", 4500);
                     continue;
                 }
                 if (file.size > MAX_IMAGE_BYTES) {
-                    showComposerStatus("Ảnh " + (file.name || "") + " vượt quá giới hạn 5 MB.", "error", 4500);
+                    showComposerStatus("Image " + (file.name || "") + " exceeds the 5 MB limit.", "error", 4500);
                     continue;
                 }
                 try {
@@ -2132,7 +2124,7 @@ document.addEventListener("DOMContentLoaded", () => {
                     }
                     const dataUrl = normalizeImageDataUrl(rawDataUrl, file.name);
                     if (!dataUrl.startsWith("data:image/")) {
-                        showComposerStatus("Không đọc được dữ liệu hình ảnh hợp lệ.", "error", 4000);
+                        showComposerStatus("Could not read valid image data.", "error", 4000);
                         continue;
                     }
                     let displayName = file.name;
@@ -2148,7 +2140,7 @@ document.addEventListener("DOMContentLoaded", () => {
                     if (draftAttachments !== pendingAttachments) {
                         return;
                     }
-                    showComposerStatus("Không thể tải ảnh " + (file.name || "") + ".", "error", 4000);
+                    showComposerStatus("Unable to load image " + (file.name || "") + ".", "error", 4000);
                 }
             }
             renderAttachmentPreviewBar();
@@ -2165,10 +2157,10 @@ document.addEventListener("DOMContentLoaded", () => {
         voiceInputBtn.classList.toggle("is-recording", active);
         if (active) {
             voiceInputBtn.setAttribute("aria-pressed", "true");
-            voiceInputBtn.title = "Nhấn để dừng ghi âm";
+            voiceInputBtn.title = "Click to stop recording";
         } else {
             voiceInputBtn.setAttribute("aria-pressed", "false");
-            voiceInputBtn.title = "Nhập bằng giọng nói tiếng Việt";
+            voiceInputBtn.title = "Voice input";
         }
     }
 
@@ -2189,7 +2181,7 @@ document.addEventListener("DOMContentLoaded", () => {
         const SpeechRecognitionCtor = window.SpeechRecognition || window.webkitSpeechRecognition;
         if (!SpeechRecognitionCtor) {
             voiceInputBtn.addEventListener("click", () => {
-                showComposerStatus("Trình duyệt hiện tại chưa hỗ trợ nhận diện giọng nói. Vui lòng dùng Chrome hoặc Edge.", "error", 5000);
+                showComposerStatus("This browser does not support speech recognition. Please use Chrome or Edge.", "error", 5000);
             });
             return;
         }
@@ -2214,7 +2206,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
             recognition.onstart = () => {
                 setVoiceRecordingUi(true);
-                showComposerStatus("Đang nghe giọng nói tiếng Việt… Hãy nói câu hỏi của Quý khách.", "recording");
+                showComposerStatus("Listening... Please speak your question.", "recording");
             };
 
             recognition.onresult = (event) => {
@@ -2242,15 +2234,15 @@ document.addEventListener("DOMContentLoaded", () => {
             recognition.onerror = (event) => {
                 setVoiceRecordingUi(false);
                 const errCode = String((event && event.error) || "");
-                let errText = "Không thể nhận diện giọng nói lúc này.";
+                let errText = "Unable to recognize speech right now.";
                 if (errCode === "not-allowed" || errCode === "service-not-allowed") {
-                    errText = "Chưa cấp quyền micro. Vui lòng cho phép truy cập micro trong trình duyệt.";
+                    errText = "Microphone permission denied. Please allow microphone access in your browser.";
                 } else if (errCode === "no-speech") {
-                    errText = "Chưa phát hiện giọng nói. Quý khách vui lòng nhấn micro và thử lại.";
+                    errText = "No speech detected. Please click the microphone and try again.";
                 } else if (errCode === "audio-capture") {
-                    errText = "Không tìm thấy thiết bị micro khả dụng.";
+                    errText = "No microphone device available.";
                 } else if (errCode === "network") {
-                    errText = "Lỗi kết nối mạng khi nhận diện giọng nói.";
+                    errText = "Network error during speech recognition.";
                 }
                 showComposerStatus(errText, "error", 5000);
             };
@@ -2259,7 +2251,7 @@ document.addEventListener("DOMContentLoaded", () => {
                 const hadSpeech = Boolean(voiceCapturedText);
                 setVoiceRecordingUi(false);
                 if (hadSpeech) {
-                    showComposerStatus("Đã ghi nhận nội dung giọng nói vào ô nhập.", "info", 3000);
+                    showComposerStatus("Transcribed speech into the input box.", "info", 3000);
                     userInput.focus();
                 } else if (composerStatusBanner && composerStatusBanner.classList.contains("is-recording")) {
                     clearComposerStatus();
@@ -2270,7 +2262,7 @@ document.addEventListener("DOMContentLoaded", () => {
                 recognition.start();
             } catch {
                 setVoiceRecordingUi(false);
-                showComposerStatus("Không thể khởi động micro. Vui lòng thử lại.", "error", 4000);
+                showComposerStatus("Unable to start microphone. Please try again.", "error", 4000);
             }
         });
     }
@@ -2308,7 +2300,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
         let userBubbleText = cleanQuery;
         if (!userBubbleText && attachmentsToSend.length > 0) {
-            userBubbleText = "Đã gửi " + attachmentsToSend.length + " hình ảnh đính kèm để phân tích.";
+            userBubbleText = "Sent " + attachmentsToSend.length + " attached image(s) for analysis.";
         }
 
         exitWelcomeState();
@@ -2326,8 +2318,8 @@ document.addEventListener("DOMContentLoaded", () => {
             nodeStepper.style.display = "block";
         }
 
-        // Tạo bubble tạm thời để stream tokens vào
-        const { botMsgDiv, streamingBubble, updateStreamStatus, stopStreamTimer } = createStreamingBubbleElement("Đang kết nối trợ lý A-Bank...");
+        // Create a temporary bubble for streaming tokens
+        const { botMsgDiv, streamingBubble, updateStreamStatus, stopStreamTimer } = createStreamingBubbleElement("Connecting to A-Bank assistant...");
         chatMessages.appendChild(botMsgDiv);
         scrollToBottom();
 
@@ -2360,13 +2352,13 @@ document.addEventListener("DOMContentLoaded", () => {
                     renderAgentResult(await fallback.json());
                     return;
                 }
-                const message = await readAgentError(fallback, "Không thể xử lý yêu cầu lúc này.");
+                const message = await readAgentError(fallback, "Unable to process the request right now.");
                 finishProgressForStatus("ERROR", "error");
                 appendMessage("bot", message);
                 return;
             }
             if (!response.ok) {
-                const message = await readAgentError(response, "Không nhận được phản hồi từ hệ thống.");
+                const message = await readAgentError(response, "No response received from the system.");
                 stopStreamTimer();
                 botMsgDiv.remove();
                 finishProgressForStatus("ERROR", "error");
@@ -2391,8 +2383,8 @@ document.addEventListener("DOMContentLoaded", () => {
                 }
                 botMsgDiv.remove();
                 if (!await recoverInteraction()) {
-                    finishProgress("Kết nối bị gián đoạn");
-                    appendMessage("bot", "Kết nối bị gián đoạn trước khi nhận được phản hồi.");
+                    finishProgress("Connection interrupted");
+                    appendMessage("bot", "Connection was interrupted before a response was received.");
                 }
                 fetchSessions();
             }
@@ -2401,15 +2393,15 @@ document.addEventListener("DOMContentLoaded", () => {
             stopStreamTimer();
             botMsgDiv.remove();
             if (err && err.name === "AbortError") {
-                finishProgress("Đã dừng tạo phản hồi");
-                appendMessage("bot", "Đã dừng tạo phản hồi theo yêu cầu của Quý khách.");
+                finishProgress("Response generation stopped");
+                appendMessage("bot", "Response generation stopped at your request.");
                 return;
             }
             if (await recoverInteraction()) {
                 return;
             }
-            finishProgress("Kết nối bị gián đoạn");
-            appendMessage("bot", "Kết nối bị gián đoạn trước khi nhận được phản hồi.");
+            finishProgress("Connection interrupted");
+            appendMessage("bot", "Connection was interrupted before a response was received.");
             fetchSessions();
         } finally {
             stopStreamTimer();

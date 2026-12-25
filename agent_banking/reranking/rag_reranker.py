@@ -7,11 +7,9 @@ import sqlite3
 import threading
 import urllib.request
 import math
-from pathlib import Path
 
 import httpx
 from agent_banking.chunking.universal.enrichment.contextual_enricher import strip_ui_noise_for_context
-from agent_banking.chunking.universal.planning.schema import payload_index_key
 from agent_banking.config.settings import settings
 from agent_banking.core.llm_rag_cache import call_rag_llm_json, rag_llm_available
 from agent_banking.core.models import get_model_chain, model_primary
@@ -23,42 +21,11 @@ _LISTWISE_CFG = _RR_CFG["listwise"]
 
 
 def _default_rerank_top_k() -> int:
+    """Return RERANK_TOP_K from env if set, otherwise the configured default."""
     raw = settings.env("RERANK_TOP_K", "").strip()
     if raw:
         return int(raw)
     return int(_RR_CFG["rerank_top_k"])
-
-
-def extract_candidate_ids(candidates):
-    """Extract candidate identification IDs supporting list[dict] and list[str]."""
-    cand_ids = []
-    if not isinstance(candidates, list):
-        return cand_ids
-    hash_len = int(_RR_CFG["candidate_text_hash_len"])
-    for idx, c in enumerate(candidates):
-        if isinstance(c, dict):
-            chunk_obj = c.get("chunk")
-            if isinstance(chunk_obj, dict):
-                cid = payload_index_key(chunk_obj)
-            else:
-                cid = None
-            if not cid:
-                cid = payload_index_key(c) or c.get("id")
-            if not cid and isinstance(chunk_obj, dict):
-                cid = chunk_obj.get("id")
-            if cid is not None and str(cid).strip() != "":
-                cand_ids.append(str(cid).strip())
-            else:
-                cand_ids.append(str(idx))
-        elif isinstance(c, str):
-            c_text = c.strip()
-            if c_text != "":
-                cand_ids.append(hashlib.sha256(c_text.encode("utf-8")).hexdigest()[:hash_len])
-            else:
-                cand_ids.append(str(idx))
-        else:
-            cand_ids.append(str(idx))
-    return cand_ids
 
 
 _CORPORATE_QUERY_CUES = (
@@ -74,6 +41,7 @@ _RERANK_HTTP_CLIENT = None
 
 
 def _get_rerank_http_client() -> httpx.Client:
+    """Return the shared lazily initialized httpx.Client for reranker API calls."""
     global _RERANK_HTTP_CLIENT
     with _RERANK_HTTP_LOCK:
         if _RERANK_HTTP_CLIENT is None:
@@ -84,6 +52,7 @@ def _get_rerank_http_client() -> httpx.Client:
 
 
 def _reset_rerank_http_client() -> None:
+    """Clear and close the shared reranker HTTP client."""
     global _RERANK_HTTP_CLIENT
     with _RERANK_HTTP_LOCK:
         client = _RERANK_HTTP_CLIENT
@@ -99,6 +68,7 @@ atexit.register(_reset_rerank_http_client)
 
 
 def _post_rerank_json(url: str, data: bytes, headers: dict, timeout: float) -> dict:
+    """POST JSON bytes to the reranker endpoint via httpx (or urllib if patched) and parse JSON."""
     if getattr(urllib.request.urlopen, "__module__", "") != "urllib.request":
         req = urllib.request.Request(url, data=data, headers=headers)
         with urllib.request.urlopen(req, timeout=timeout) as resp:
@@ -133,6 +103,7 @@ class BankingReranker:
         use_llm_selector=None,
         llm_client=None,
     ):
+        """Configure the reranker endpoint, SQLite score cache, and optional LLM selector."""
         try:
             primary = model_primary("reranking")
             cfg_model = primary.model
@@ -181,11 +152,13 @@ class BankingReranker:
         self.llm_client = llm_client
 
     def _connect_cache(self):
+        """Open a SQLite connection to the rerank score cache with configured timeout."""
         conn = sqlite3.connect(self.cache_path, timeout=float(_RR_CFG.get("sqlite_timeout_sec", 5.0)))
         conn.execute(f"PRAGMA busy_timeout={int(_RR_CFG.get('sqlite_busy_timeout_ms', 5000))};")
         return conn
 
     def _ensure_cache_initialized(self):
+        """Create the WAL-mode rerank_cache table once when caching is enabled."""
         if not self.cache_enabled or self._cache_initialized:
             return
         self.cache_path.parent.mkdir(parents=True, exist_ok=True)
@@ -208,11 +181,13 @@ class BankingReranker:
 
     @staticmethod
     def _rerank_cache_key(url, model, query_text, doc_text):
+        """Compute a SHA-256 cache key for a (url, model, query, document) tuple."""
         ver = str(_RR_CFG.get("cache_key_version", "v1"))
         material = f"{ver}:{url}:{model}:{query_text}\x1f{doc_text}"
         return hashlib.sha256(material.encode("utf-8")).hexdigest()
 
     def _get_cached_scores_batch(self, hashes):
+        """Look up finite cached rerank scores for a batch of hash keys."""
         if not self.cache_enabled or not hashes:
             return {}
         try:
@@ -240,6 +215,7 @@ class BankingReranker:
         return results
 
     def _save_cached_scores_batch(self, items):
+        """Persist a batch of (hash_key, score) entries in the SQLite rerank cache."""
         if not self.cache_enabled or not items:
             return
         try:
@@ -283,6 +259,7 @@ class BankingReranker:
 
     @staticmethod
     def _is_corporate_query(padded_q: str) -> bool:
+        """Return True when padded normalized query text contains a corporate banking cue."""
         if not padded_q:
             return False
         for cue in _CORPORATE_QUERY_CUES:
@@ -292,6 +269,7 @@ class BankingReranker:
 
     @staticmethod
     def _chunk_sheet_key(chunk) -> str:
+        """Return the search_key of a chunk's Excel sheet name, or an empty string."""
         from agent_banking.core.search_text import search_key
 
         if not isinstance(chunk, dict):
@@ -313,6 +291,7 @@ class BankingReranker:
 
     @staticmethod
     def _metadata_score_bonus(query_text, chunk):
+        """Compute heuristic relevance adjustment from doc codes, titles, years, fees, and domain cues."""
         from agent_banking.core.search_text import search_key
 
         if not isinstance(chunk, dict) or not query_text:
@@ -584,6 +563,7 @@ class BankingReranker:
 
     @staticmethod
     def _has_digital_or_app_cue(query_text):
+        """Return True when query_text contains a configured app or digital-product cue."""
         from agent_banking.core.search_text import search_key
 
         if not query_text:
@@ -600,6 +580,7 @@ class BankingReranker:
 
     @staticmethod
     def _is_hdsd_item(item):
+        """Return True when an item's source filename begins with 'hdsd ' (case-insensitive)."""
         if not isinstance(item, dict):
             return False
         raw = item.get("chunk", item)
@@ -667,10 +648,10 @@ class BankingReranker:
             if isinstance(td_raw, dict):
                 tbl_title = str(td_raw.get("title") or "").strip()
                 if tbl_title and tbl_title.casefold() not in bc.casefold() and tbl_title.casefold() not in title.casefold():
-                    prefix_parts.append("Bảng: " + tbl_title)
+                    prefix_parts.append("Table: " + tbl_title)
             inherited_path = str(chunk.get("_inherited_table_path") or meta.get("table_group_path") or "").strip()
             if inherited_path and inherited_path.casefold() not in bc.casefold() and inherited_path.casefold() not in text.casefold():
-                prefix_parts.append("Nhóm mục: " + inherited_path)
+                prefix_parts.append("Section group: " + inherited_path)
             ret_meta = meta.get("retrieval")
             if isinstance(ret_meta, dict):
                 sit_ctx = str(ret_meta.get("situated_context") or "").strip()
@@ -714,7 +695,7 @@ class BankingReranker:
                 if img_parts:
                     joined_img = "; ".join(img_parts)[:900].strip()
                     if joined_img:
-                        text = text + "\n[Hình ảnh/Sơ đồ]: " + joined_img
+                        text = text + "\n[Image/Diagram]: " + joined_img
             prefix = ""
             if prefix_parts:
                 prefix = "[" + " | ".join(prefix_parts) + "]\n"
@@ -768,6 +749,7 @@ class BankingReranker:
         return (src_id, snippet)
 
     def _should_use_llm_selector(self) -> bool:
+        """Return True when LLM listwise selection is permitted and an endpoint or client is ready."""
         if self.use_llm_selector is False:
             return False
         if self.llm_client is not None:
@@ -1026,6 +1008,7 @@ class BankingReranker:
             return []
 
         def _get_tokens(s):
+            """Split text into a lowercase set of alphanumeric/underscore tokens."""
             if not s:
                 return set()
             cleaned = []
@@ -1132,6 +1115,7 @@ class BankingReranker:
         })
 
         def call(candidate):
+            """Score candidates via cache and cloud reranker batches, apply bonuses, diversify, and select."""
             headers = {
                 "Authorization": f"Bearer {candidate.api_key}",
                 "Content-Type": "application/json"
@@ -1304,4 +1288,3 @@ class BankingReranker:
 
 # Backward compatibility aliases
 Reranker = BankingReranker
-RAGReranker = BankingReranker

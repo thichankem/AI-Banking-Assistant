@@ -7,6 +7,7 @@ from .openxml import content_nodes
 
 
 def _value(parent, name, default=None):
+    """Return the w:val attribute of a named child element, or a default value."""
     if parent is None:
         return default
     node = parent.find(qn("w:" + name))
@@ -16,6 +17,7 @@ def _value(parent, name, default=None):
 
 
 def _formatted_number(number, kind):
+    """Format a positive integer using decimal, letter, or Roman Word numbering styles."""
     if kind in {"decimal", "decimalZero"}:
         text = str(number)
         if kind == "decimalZero":
@@ -40,7 +42,10 @@ def _formatted_number(number, kind):
 
 
 class WordNumbering:
+    """Resolve Word abstract and instance numbering definitions into visible list labels."""
+
     def __init__(self, document, warnings):
+        """Index abstract numbering, instances, and styles from a DOCX document."""
         self.document = document
         self.warnings = warnings
         self.abstract = {}
@@ -56,6 +61,7 @@ class WordNumbering:
             self.instances = {node.get(qn("w:numId")): node for node in root.findall(qn("w:num"))}
 
     def _properties(self, node):
+        """Collect inherited numId, ilvl, and paragraph style IDs for a paragraph node."""
         paragraph = Paragraph(node, self.document)
         values = {}
         properties = [node.find(qn("w:pPr"))]
@@ -81,6 +87,7 @@ class WordNumbering:
         return values
 
     def _levels(self, identifier, visited=()):
+        """Resolve level definitions, style links, and overrides for a numbering ID."""
         if identifier in visited:
             raise ValueError("Cyclic Word numbering style link")
         instance = self.instances.get(identifier)
@@ -116,6 +123,7 @@ class WordNumbering:
         return levels
 
     def scan(self, container, hidden_run):
+        """Compute visible list marker labels for numbered paragraphs within a container."""
         labels = {}
         counters = {}
         definitions = {}

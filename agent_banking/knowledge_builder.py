@@ -20,6 +20,7 @@ _CHUNKING_INPUT_PATH = settings.get("core.paths.chunking_input_relpath")
 
 
 def refresh_legacy_domain_metadata(chunks):
+    """Re-infer domain and doc_type metadata for legacy A_Bank chunks."""
     from agent_banking.chunking.universal.planning.schema import infer_business_metadata
 
     refreshed = []
@@ -38,6 +39,7 @@ def refresh_legacy_domain_metadata(chunks):
 
 
 def unavailable_images(document):
+    """Return DOCX image review entries flagged with unavailable-image issues."""
     return [
         review for review in document.get("docx_image_reviews", [])
         if _UNAVAILABLE_ISSUES.intersection(review.get("issues", []))
@@ -45,12 +47,14 @@ def unavailable_images(document):
 
 
 def publication_matches(current, published):
+    """Compare current and published chunks by index payload ignoring publication scopes."""
     from agent_banking.vector_db.qdrant_store import _index_payload
 
     if len(current) != len(published):
         return False
 
     def payloads(chunks):
+        """Map each chunk ID to its normalized index payload without publication scopes."""
         by_id = {}
         for chunk in chunks:
             chunk_id = chunk["chunk_id"]
@@ -63,6 +67,7 @@ def publication_matches(current, published):
 
 
 def _isolated_index_path(index, publications, input_dir):
+    """Validate that the target index path is separate from active, source, and publication dirs."""
     from agent_banking.vector_db.qdrant_store import configured_qdrant_path
 
     target = index.resolve()
@@ -75,6 +80,7 @@ def _isolated_index_path(index, publications, input_dir):
 
 
 def _verified_publications(publications, input_dir, require_complete, require_docx_images):
+    """Validate manifests, source hashes, and OCR readiness, then load publication chunks."""
     from agent_banking.chunking.publication import load_published_chunks
     from agent_banking.chunking.publication_io import file_hash, read_verified_json
     from agent_banking.chunking.universal.extraction.sources import discover_documents, source_key
@@ -132,6 +138,7 @@ def _verified_publications(publications, input_dir, require_complete, require_do
 
 
 def build_document(path, output, ocr_docx_images=False, recheck_partial=False, include_hidden_sheets=False):
+    """Build or reuse a locked, verified publication for one source document."""
     from agent_banking.chunking.publication_io import publication_lock
 
     started = time.perf_counter()
@@ -155,6 +162,7 @@ def build_document(path, output, ocr_docx_images=False, recheck_partial=False, i
 
 
 def _build_document(path, folder, result, started, ocr_docx_images, recheck_partial, include_hidden_sheets):
+    """Run chunking, caching, revision archiving, validation, and snapshot publishing for one document."""
     from agent_banking.chunking.policy_revision import attach_policy_revision, read_policy_history
     from agent_banking.chunking.publication import (
         _publish_document_files, _validate_document, publish_snapshot, use_relative_asset_paths,
@@ -276,6 +284,7 @@ def _build_document(path, folder, result, started, ocr_docx_images, recheck_part
 
 
 def index_publications(publications: Path, index: Path, require_complete: bool = False, require_docx_images: bool = False):
+    """Incrementally index verified publications into an isolated Qdrant store and write inventory."""
     from agent_banking.chunking.publication_io import atomic_json
     from agent_banking.chunking.universal.enrichment.contextual_enricher import enrich_chunks_contextual
     from agent_banking.chunking.universal.planning.schema import payload_index_key
@@ -366,6 +375,7 @@ def index_publications(publications: Path, index: Path, require_complete: bool =
 
 
 def _run_build(args):
+    """Execute parallel publication builds for matched or partial source documents."""
     from agent_banking.chunking.universal.extraction.sources import discover_documents
 
     chunking_input_dir = settings.path(_CHUNKING_INPUT_PATH).resolve()
@@ -406,6 +416,7 @@ def _run_build(args):
 
 
 def main():
+    """Parse CLI arguments and run either publication building or Qdrant indexing."""
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     parser = argparse.ArgumentParser(description=__doc__)

@@ -169,6 +169,7 @@ class IndirectInjectionGuardrail:
     """
 
     def __init__(self):
+        """Precompute unaccented injection signatures, override verbs, and target terms."""
         self.unaccented_signatures = []
         for sig in INDIRECT_INJECTION_SIGNATURES:
             self.unaccented_signatures.append(strip_vietnamese_accents(sig.lower()))

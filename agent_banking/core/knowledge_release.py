@@ -9,6 +9,7 @@ from agent_banking.chunking.publication_io import atomic_json, content_hash, fil
 
 
 def index_snapshot(index):
+    """Compute a content hash across inventory, metadata, and SQLite collection files of an index."""
     index = Path(index).resolve()
     inventory = index / "knowledge_inventory.json"
     meta = index / "meta.json"
@@ -24,11 +25,13 @@ def index_snapshot(index):
 
 
 def _load(path):
+    """Load and parse a UTF-8 JSON file from path."""
     with path.open(encoding="utf-8") as stream:
         return json.load(stream)
 
 
 def _selection(path):
+    """Read and validate the release selection state file, defaulting to empty state."""
     if not path.exists():
         return {"active": None, "previous": None, "events": []}
     state = _load(path)
@@ -38,6 +41,7 @@ def _selection(path):
 
 
 def _entry_path(entry):
+    """Validate a release entry's index snapshot hash and return its directory path."""
     if not isinstance(entry, dict):
         raise ValueError("There is no selected knowledge release")
     index = Path(entry["index"])
@@ -47,10 +51,12 @@ def _entry_path(entry):
 
 
 def active_release_path(path):
+    """Return the verified path of the currently active knowledge release index."""
     return _entry_path(_selection(Path(path)).get("active"))
 
 
 def _entry(index, report_path):
+    """Validate a passing release gate report and full-coverage inventory and build a release entry."""
     index = Path(index).resolve()
     report_path = Path(report_path).resolve()
     report = _load(report_path)
@@ -68,6 +74,7 @@ def _entry(index, report_path):
 
 
 def change_release(path, action, *, index=None, report=None, reviewer, note=""):
+    """Approve a new index or roll back to the previous release under the publication lock."""
     path = Path(path).resolve()
     if not reviewer.strip():
         raise ValueError("A reviewer is required")
@@ -96,6 +103,7 @@ def change_release(path, action, *, index=None, report=None, reviewer, note=""):
 
 
 def main():
+    """CLI entrypoint to approve, roll back, or inspect the selected knowledge release."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--file", type=Path, required=True)
     commands = parser.add_subparsers(dest="action", required=True)

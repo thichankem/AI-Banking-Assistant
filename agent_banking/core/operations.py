@@ -15,7 +15,6 @@ from uuid import uuid4
 import httpx
 
 TICKET_STATES = frozenset({"received", "in_progress", "resolved", "closed"})
-FEEDBACK_STATES = frozenset({"new", "confirmed", "dismissed"})
 _DELIVERY_LEASE = 60
 support_draft = ContextVar("support_draft", default=None)
 
@@ -37,14 +36,17 @@ CREATE INDEX IF NOT EXISTS support_ticket_owner ON support_ticket(owner, created
 
 
 def _now():
+    """Return the current UTC timestamp as an ISO 8601 string."""
     return datetime.now(UTC).isoformat()
 
 
 def _json(value):
+    """Serialize value as deterministic UTF-8 JSON without NaN/Infinity."""
     return json.dumps(value, ensure_ascii=False, sort_keys=True, allow_nan=False)
 
 
 def _row(connection, sql, args):
+    """Execute sql and return the first row as a dict, or None."""
     row = connection.execute(sql, args).fetchone()
     if row is not None:
         return dict(row)
@@ -52,11 +54,14 @@ def _row(connection, sql, args):
 
 
 class OperationsConflict(ValueError):
-    pass
+    """Raised when an idempotent ticket request key is reused with different fields."""
 
 
 class OperationsStore:
+    """SQLite store for answer feedback reports and support tickets."""
+
     def __init__(self, path):
+        """Ensure the operations database file exists with 0600 permissions and initialize schema."""
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         descriptor = os.open(self.path, os.O_CREAT | os.O_RDWR, 0o600)
@@ -65,11 +70,13 @@ class OperationsStore:
             db.executescript(_SCHEMA)
 
     def _connect(self):
+        """Open a SQLite connection configured with Row factory and 10s timeout."""
         db = sqlite3.connect(self.path, timeout=10)
         db.row_factory = sqlite3.Row
         return db
 
     def report_answer(self, session_id, turn_id, reason, citations):
+        """Idempotently record a user feedback report for a turn and return its id and status."""
         args = (session_id, turn_id, reason)
         with closing(self._connect()) as db, db:
             db.execute(
@@ -80,6 +87,7 @@ class OperationsStore:
             return _row(db, "SELECT id, status FROM answer_feedback WHERE session_id=? AND turn_id=? AND reason=?", args)
 
     def feedback(self, status, limit):
+        """List recent answer feedback records optionally filtered by status."""
         with closing(self._connect()) as db:
             records = db.execute(
                 """SELECT id, turn_id, reason, citations, status, updated_at FROM answer_feedback
@@ -89,12 +97,14 @@ class OperationsStore:
             return [{**dict(row), "citations": json.loads(row["citations"])} for row in records]
 
     def review_feedback(self, report_id, status):
+        """Update the review status of a feedback report, returning True if a row changed."""
         with closing(self._connect()) as db, db:
             return bool(db.execute(
                 "UPDATE answer_feedback SET status=?, updated_at=? WHERE id=?", (status, _now(), report_id),
             ).rowcount)
 
     def create_ticket(self, owner, key, fields, destination):
+        """Idempotently create a support ticket, raising OperationsConflict on mismatched fields."""
         encoded = _json(fields)
         now = _now()
         state = "received"
@@ -112,10 +122,12 @@ class OperationsStore:
             return ticket
 
     def ticket(self, owner, ticket_id):
+        """Fetch a single support ticket owned by owner, or None."""
         with closing(self._connect()) as db:
             return _row(db, "SELECT * FROM support_ticket WHERE owner=? AND id=?", (owner, ticket_id))
 
     def tickets(self, owner, limit, *, local_only=False):
+        """List support tickets optionally filtered by owner and local destination."""
         with closing(self._connect()) as db:
             return [dict(row) for row in db.execute(
                 """SELECT * FROM support_ticket WHERE (? IS NULL OR owner=?)
@@ -124,6 +136,7 @@ class OperationsStore:
             )]
 
     def set_local_status(self, ticket_id, status):
+        """Update the status of a locally stored support ticket, returning True if updated."""
         with closing(self._connect()) as db, db:
             return bool(db.execute(
                 "UPDATE support_ticket SET status=?, updated_at=? WHERE id=? AND destination='local'",
@@ -131,6 +144,7 @@ class OperationsStore:
             ).rowcount)
 
     def sync_ticket(self, ticket, gateway, *, deliver=False):
+        """Refresh an external ticket's status or deliver an unsent ticket under a lease."""
         if gateway is None or ticket["destination"] != gateway.destination:
             return ticket
         if ticket["external_id"]:
@@ -173,6 +187,7 @@ class TicketGateway:
     """Adapter for a support system that honors Idempotency-Key."""
 
     def __init__(self, url, token, transport=None):
+        """Validate the HTTPS endpoint and API token and initialize the ticket gateway."""
         parsed = urlsplit(url)
         if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment:
             raise ValueError("The support endpoint must be an HTTPS URL")
@@ -184,6 +199,7 @@ class TicketGateway:
         self.transport = transport
 
     def _request(self, method, url, *, fields=None, key=None):
+        """Send an authenticated request to the external support API and validate ticket_id and status."""
         headers = {"Authorization": "Bearer " + self.token, "Accept": "application/json"}
         if key:
             headers["Idempotency-Key"] = key
@@ -201,9 +217,11 @@ class TicketGateway:
         return ticket_id, status
 
     def create(self, fields, key):
+        """POST a new support ticket with the given Idempotency-Key."""
         return self._request("POST", self.url, fields=fields, key=key)
 
     def status(self, ticket_id):
+        """GET a ticket's current status and verify the returned ID matches ticket_id."""
         returned_id, state = self._request("GET", self.url + "/" + quote(ticket_id, safe=""))
         if returned_id != ticket_id:
             raise ValueError("Support system returned a different ticket")

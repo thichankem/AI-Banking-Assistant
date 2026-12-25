@@ -69,18 +69,21 @@ _DEFAULT_NODE_LATENCIES = {
 
 
 def _as_dict(val) -> dict:
+    """Return val if it is a dict, otherwise an empty dict."""
     if isinstance(val, dict):
         return val
     return {}
 
 
 def _as_list(val) -> list:
+    """Return val if it is a list, otherwise an empty list."""
     if isinstance(val, list):
         return val
     return []
 
 
 def _default_sqlite_db_path() -> str:
+    """Resolve the default SQLite path for checkpoints, sessions, and traces."""
     configured = settings.env("ABANK_AGENT_DB").strip()
     if configured:
         return str(settings.path(configured))
@@ -91,7 +94,10 @@ def _default_sqlite_db_path() -> str:
 
 
 class InteractionError(ValueError):
+    """Error raised when a human-in-the-loop resume request is invalid or stale."""
+
     def __init__(self, status_code: int, message: str):
+        """Store the HTTP status code alongside the error message."""
         super().__init__(message)
         self.status_code = status_code
 
@@ -107,6 +113,7 @@ class BankingAgentPipeline:
         rag_pipeline: BankingRAGPipeline | None = None,
         checkpointer=None,
     ):
+        """Initialize the RAG pipeline, deep agent runtime, StateGraph, and session store."""
         self.config = config
         self.use_memory = use_memory
         if sqlite_db_path is not None:
@@ -140,20 +147,24 @@ class BankingAgentPipeline:
 
     @property
     def tracer(self):
+        """Return the attached tracer instance, if any."""
         return getattr(self, "_tracer_obj", None)
 
     @tracer.setter
     def tracer(self, value) -> None:
+        """Attach a tracer and register this pipeline as its persistent backend."""
         self._tracer_obj = value
         if value is not None and hasattr(value, "set_persistent_backend"):
             value.set_persistent_backend(self)
 
     @property
     def _title_summarizer(self):
+        """Return the session store's optional custom title summarizer callback."""
         return self.session_store._title_summarizer
 
     @_title_summarizer.setter
     def _title_summarizer(self, fn) -> None:
+        """Set the session store's optional custom title summarizer callback."""
         self.session_store._title_summarizer = fn
 
     def build_initial_state(
@@ -178,19 +189,23 @@ class BankingAgentPipeline:
         }
 
     def _session_lock(self, session_id: str):
+        """Return the bucketed re-entrant lock guarding a session."""
         return self._session_locks[hash(session_id) % len(self._session_locks)]
 
     def _trace(self, entrypoint: str, session_id: str):
+        """Open a tracing context manager for an agent entrypoint execution."""
         if hasattr(self.tracer, "trace_agent"):
             return self.tracer.trace_agent(entrypoint, session_id)
         return LangSmithTraceRun(None, entrypoint, session_id).capture()
 
     def _snapshot(self, config):
+        """Load the current LangGraph checkpoint snapshot under a trace span."""
         with trace_span("checkpoint.load"):
             return self.graph.get_state(config)
 
     @staticmethod
     def _thread_config(session_id: str) -> dict:
+        """Build the LangGraph runnable config for the given session thread."""
         return {"configurable": {"thread_id": session_id}, "recursion_limit": _RECURSION_LIMIT}
 
     def _attach_snapshot(
@@ -206,6 +221,7 @@ class BankingAgentPipeline:
         nodes_detail: dict | None = None,
         dag_telemetry: dict | None = None,
     ) -> None:
+        """Attach a debug snapshot to the active trace run when supported."""
         if hasattr(run, "attach_debug_snapshot"):
             run.attach_debug_snapshot(
                 self._build_debug_snapshot(
@@ -215,6 +231,7 @@ class BankingAgentPipeline:
             )
 
     def _initial_turn(self, run, snapshot, query, session_id, persona, tone, format_type, custom_persona):
+        """Prepare initial turn state, restore prior history, and attach the initial snapshot."""
         with trace_span("request.prepare") as details:
             state = self.build_initial_state(query, session_id, persona, tone, format_type, custom_persona)
             details["input_safe"] = state["screened_input"]["is_safe"]
@@ -225,6 +242,7 @@ class BankingAgentPipeline:
             return state
 
     def _waiting(self, snapshot, session_id: str, dag_telemetry: dict | None = None) -> dict:
+        """Format the response payload for a session paused on a human interrupt."""
         if dag_telemetry is None:
             dag_telemetry = self.session_store.get_latest_session_dag(session_id)
         if dag_telemetry is None:
@@ -255,6 +273,7 @@ class BankingAgentPipeline:
         tone: str = "",
         format_type: str = "",
     ) -> dict:
+        """Attach a paused debug snapshot and return the awaiting_input payload."""
         nodes_detail = self._format_result(snapshot.values, session_id, latency_ms, include_dag=False).get("nodes")
         self._attach_snapshot(
             run, snapshot.values, query=query, persona=persona, tone=tone,
@@ -263,6 +282,7 @@ class BankingAgentPipeline:
         return self._waiting(snapshot, session_id, dag_telemetry=dag_telemetry)
 
     def status(self, session_id: str) -> dict:
+        """Return whether the session is idle, awaiting_input, or finished an accepted interaction."""
         with self._session_lock(session_id):
             snapshot = self.graph.get_state(self._thread_config(session_id))
             if snapshot.interrupts:
@@ -275,6 +295,7 @@ class BankingAgentPipeline:
 
     @staticmethod
     def _extract_human_reply_label(pending_value: dict, selected_ids: list[str], reply_text: str | None) -> str:
+        """Convert selected interaction choice IDs and optional free text into a display label."""
         options_map = {
             str(opt["id"]): str(opt.get("label") or opt["id"])
             for opt in pending_value.get("options") or []
@@ -291,6 +312,7 @@ class BankingAgentPipeline:
         return "; ".join(labels)
 
     def _prepare_resume(self, run, session_id, interaction_id, choice_id, text, choice_ids, started):
+        """Validate a resume request against the pending interrupt and screen free-text replies."""
         config = self._thread_config(session_id)
         snapshot = self._snapshot(config)
         run.link_turn(snapshot.values)
@@ -356,6 +378,7 @@ class BankingAgentPipeline:
         text: str | None = None,
         choice_ids: list[str] | None = None,
     ) -> dict:
+        """Resume a paused session interaction synchronously under tracing and session locking."""
         run = None
         try:
             with self._session_lock(session_id), self._trace("resume", session_id) as run:
@@ -366,6 +389,7 @@ class BankingAgentPipeline:
             raise
 
     def _resume(self, run, session_id, interaction_id, choice_id, text, choice_ids=None):
+        """Invoke the graph with a validated resume reply and record the turn outcome."""
         started = time.perf_counter()
         with self._session_lock(session_id):
             config, _, pending, reply, pending_question, human_reply_label = self._prepare_resume(
@@ -394,6 +418,7 @@ class BankingAgentPipeline:
             return res
 
     def _restore_history(self, state: dict, previous: dict) -> None:
+        """Carry forward guarded chat history, memory, unresolved counts, and recent visuals."""
         history = previous.get("chat_history", [])
         memory = previous.get("session_memory")
         if memory is None:
@@ -431,6 +456,7 @@ class BankingAgentPipeline:
             return run.result(self._chat(run, query, session_id, persona, tone, format_type, custom_persona))
 
     def _chat(self, run, query, session_id, persona, tone, format_type, custom_persona):
+        """Execute one synchronous chat turn, handling empty queries, interrupts, and errors."""
         start_time = time.perf_counter()
         clean_query = query.strip()
         if clean_query == "":
@@ -515,6 +541,7 @@ class BankingAgentPipeline:
 
     @staticmethod
     def _extract_chunk_pages(chunk: dict) -> list:
+        """Extract sorted 1-based page numbers from a chunk's citation or provenance metadata."""
         meta = chunk.get("business_metadata")
         if not isinstance(meta, dict):
             return []
@@ -547,6 +574,7 @@ class BankingAgentPipeline:
         nodes_detail: dict | None = None,
         dag_telemetry: dict | None = None,
     ) -> dict:
+        """Build a bounded debug inspector snapshot of state, chunks, nodes, and DAG telemetry."""
         if not isinstance(state, dict):
             state = {}
         raw_query = _bound_text(query or state.get("user_query") or "", 500)
@@ -645,6 +673,7 @@ class BankingAgentPipeline:
         dag_telemetry: dict | None = None,
         include_dag: bool = True,
     ) -> dict:
+        """Format final graph state into the public API response dictionary."""
         intent = final_state.get("intent", "RAG_SEARCH")
         retries = int(final_state.get("retry_count", 0))
         audit_stat = final_state.get("audit_status", "PASS")
@@ -697,10 +726,12 @@ class BankingAgentPipeline:
         }
 
     def query(self, query: str) -> dict:
+        """Convenience wrapper executing chat() with default session and style settings."""
         return self.chat(query=query)
 
     @staticmethod
     def _seed_previous_dag_events(previous_dag: dict | None, paused: bool = True, audit_status: str = "") -> tuple[list, float]:
+        """Copy prior DAG node events for a resumed turn and normalize completed statuses."""
         events = []
         prev_total_ms = 0.0
         if not isinstance(previous_dag, dict):
@@ -729,6 +760,7 @@ class BankingAgentPipeline:
         queue, loop, stop_event, stream_started: float, initial_dag_events: list | None = None,
         base_latency_ms: float = 0.0, on_output_guardrail=None,
     ) -> tuple[bool, list]:
+        """Iterate synchronous graph.stream events, update DAG telemetry, and enqueue UI updates."""
         paused = False
         dag_node_events = list(initial_dag_events or [])
         prev_node_perf = stream_started
@@ -808,12 +840,14 @@ class BankingAgentPipeline:
         return paused, dag_node_events
 
     async def _run_async_stream(self, entrypoint: str, session_id: str, stream_fn):
+        """Execute a blocking stream function on a daemon thread and yield events via asyncio.Queue."""
         loop = asyncio.get_running_loop()
         queue = asyncio.Queue()
         stop_event = threading.Event()
         sentinel = object()
 
         def _worker():
+            """Run stream_fn under session lock and tracing, forwarding results or errors to queue."""
             run = None
             try:
                 with self._session_lock(session_id), self._trace(entrypoint, session_id) as run:
@@ -856,6 +890,7 @@ class BankingAgentPipeline:
         thread_config = self._thread_config(session_id)
 
         def _stream(run, queue, loop, stop_event):
+            """Execute the chat graph stream inside the worker thread and emit terminal interrupts."""
             stream_started = time.perf_counter()
             with self._session_lock(session_id):
                 if stop_event.is_set():
@@ -874,6 +909,7 @@ class BankingAgentPipeline:
                 initial_state = self._initial_turn(run, snapshot, query, session_id, persona, tone, format_type, custom_persona)
 
                 def _on_output(public, turn_record):
+                    """Persist the completed chat turn and attach session title and trace ID."""
                     resolved_title = self.session_store.record_session_turn(
                         session_id, query, turn_record,
                         trace_id=getattr(run, "trace_id", None) or "", turn_id=getattr(run, "turn_id", None) or "",
@@ -917,6 +953,7 @@ class BankingAgentPipeline:
     ):
         """Stream all resumed super-step events without blocking the event loop."""
         def _stream(run, queue, loop, stop_event):
+            """Execute the resumed graph stream inside the worker thread, seeded with prior DAG events."""
             stream_started = time.perf_counter()
             with self._session_lock(session_id):
                 if stop_event.is_set():
@@ -933,6 +970,7 @@ class BankingAgentPipeline:
                 format_type = str(snapshot.values.get("format_type") or _DEFAULT_FORMAT_TYPE)
 
                 def _on_output(public, turn_record):
+                    """Persist the resumed turn and attach trace ID to the public event payload."""
                     self.session_store.record_resume_turn(
                         session_id, pending_question, human_reply_label, turn_record,
                         trace_id=getattr(run, "trace_id", None) or "", turn_id=getattr(run, "turn_id", None) or "",
@@ -966,6 +1004,7 @@ class BankingAgentPipeline:
             yield item
 
     def _build_node_io_summary(self, node_name: str, state: dict) -> tuple[dict, dict]:
+        """Build compact input and output summary dicts for one graph node's DAG event."""
         if not isinstance(state, dict):
             state = {}
         query_preview = _bound_text(state.get("user_query") or "", 180)
@@ -1043,6 +1082,7 @@ class BankingAgentPipeline:
     def _extract_node_llm_metrics(
         self, run, span_start_count: int, node_name: str, input_summary: dict, output_summary: dict, spans_override: list | None = None
     ) -> dict:
+        """Aggregate model name, profile tier, and real or estimated token counts from node spans."""
         if spans_override is not None:
             candidate_spans = list(spans_override)
         else:
@@ -1121,6 +1161,7 @@ class BankingAgentPipeline:
 
     @staticmethod
     def _resolve_dag_node_status(node_name: str, state: dict) -> str:
+        """Derive normalized DAG status string for a node from its state output."""
         if not isinstance(state, dict):
             return "PASS"
         if node_name == "input_guardrail":
@@ -1154,6 +1195,7 @@ class BankingAgentPipeline:
         self, run, node_name: str, state: dict, node_latency_ms: float = 0.0,
         elapsed_ms: float = 0.0, span_start_count: int = 0, spans_override: list | None = None, status_override: str | None = None,
     ) -> dict:
+        """Construct a single DAG telemetry event record for a graph node execution."""
         stage_id = _NODE_TO_DAG_STAGE.get(str(node_name or "").strip(), "coordinator")
         in_sum, out_sum = self._build_node_io_summary(node_name, state)
         llm_meta = self._extract_node_llm_metrics(run, span_start_count, node_name, in_sum, out_sum, spans_override=spans_override)
@@ -1172,6 +1214,7 @@ class BankingAgentPipeline:
     def _aggregate_dag_telemetry(
         self, node_events: list, total_latency_ms: float = 0.0, state: dict | None = None, paused: bool = False
     ) -> dict:
+        """Roll node events up into ordered stage metrics, token totals, profile, and retry counts."""
         stages = {
             sid: {
                 "stage_id": sid, "label": _DAG_STAGE_LABELS[sid], "status": "IDLE",
@@ -1274,6 +1317,7 @@ class BankingAgentPipeline:
     def _build_dag_from_run_and_state(
         self, run, state: dict, total_latency_ms: float = 0.0, paused: bool = False, previous_dag: dict | None = None
     ) -> dict:
+        """Reconstruct DAG telemetry from trace spans or inferred state merged with prior DAG events."""
         if not isinstance(state, dict):
             state = {}
         raw_spans = []
@@ -1376,39 +1420,48 @@ class BankingAgentPipeline:
         return self._aggregate_dag_telemetry(node_events, total_latency_ms=effective_total_ms, state=state, paused=paused)
 
     # Delegated session history & trace persistence APIs (backed by SessionStore)
-    def _derive_session_title(self, text: str) -> str:
-        return self.session_store.derive_session_title(text)
 
     def save_debug_trace_record(self, record: dict, session_id: str = "") -> None:
+        """Persist a debug trace record via SessionStore."""
         self.session_store.save_debug_trace_record(record, session_id=session_id)
 
     def list_persisted_debug_traces(self, session_ref: str | None = None, session_id: str | None = None, scope: str = "session", limit: int = 100) -> list[dict]:
+        """List persisted debug trace records via SessionStore."""
         return self.session_store.list_persisted_debug_traces(session_ref=session_ref, session_id=session_id, scope=scope, limit=limit)
 
     def count_persisted_debug_traces(self, session_ref: str | None = None, session_id: str | None = None, scope: str = "session") -> int:
+        """Count persisted debug trace records via SessionStore."""
         return self.session_store.count_persisted_debug_traces(session_ref=session_ref, session_id=session_id, scope=scope)
 
     def get_persisted_debug_trace(self, trace_id: str) -> dict | None:
+        """Fetch a single persisted debug trace record via SessionStore."""
         return self.session_store.get_persisted_debug_trace(trace_id)
 
     def clear_persisted_debug_traces(self, session_ref: str | None = None, session_id: str | None = None, exclude_trace_ids: set[str] | None = None) -> int:
+        """Delete persisted debug trace records via SessionStore."""
         return self.session_store.clear_persisted_debug_traces(session_ref=session_ref, session_id=session_id, exclude_trace_ids=exclude_trace_ids)
 
     def record_session_turn(self, session_id: str, user_query: str, result_payload: dict, trace_id: str = "", turn_id: str = "", allow_title_upgrade: bool = True) -> str:
+        """Record a completed or paused session turn via SessionStore."""
         return self.session_store.record_session_turn(session_id, user_query, result_payload, trace_id=trace_id, turn_id=turn_id, allow_title_upgrade=allow_title_upgrade)
 
     def list_sessions(self, search_query: str = "", limit: int = 100, *, session_prefix: str = "") -> dict:
+        """List persisted chat sessions matching optional search text and prefix."""
         return self.session_store.list_sessions(search_query=search_query, limit=limit, session_prefix=session_prefix)
 
     def get_session_detail(self, session_id: str) -> dict | None:
+        """Retrieve full conversation history, telemetry, and pending interaction for a session."""
         return self.session_store.get_session_detail(session_id)
 
     def create_session(self, session_id: str | None = None, title: str = "") -> dict:
+        """Create or retrieve a session metadata entry via SessionStore."""
         return self.session_store.create_session(session_id=session_id, title=title)
 
     def update_session_meta(self, session_id: str, title: str | None = None) -> dict | None:
+        """Update session metadata (such as title) via SessionStore."""
         return self.session_store.update_session_meta(session_id, title=title)
 
     def delete_session(self, session_id: str) -> bool:
+        """Delete a session and its persisted history under the session lock."""
         with self._session_lock(session_id):
             return self.session_store.delete_session(session_id)

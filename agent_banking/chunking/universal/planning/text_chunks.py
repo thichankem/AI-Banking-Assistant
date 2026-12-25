@@ -44,6 +44,7 @@ def split_excel_text(budget, text, fits):
 
 
 def emit_excel_answer(planner, block, parent_id):
+    """Emit budgeted text chunks pairing an Excel FAQ question with answer fragments."""
     question = block["excel_question"]
     retrieval = planner._retrieval(parent_id, [])
     prefix = question["text"] + "\n\n"
@@ -71,6 +72,7 @@ def emit_excel_answer(planner, block, parent_id):
 
 
 def flush_text(planner, blocks, parent_id):
+    """Partition pending text blocks with optimal_partition and emit resulting chunks."""
     if not blocks:
         return
     text = "\n\n".join(block["text"] for block in blocks)
@@ -121,13 +123,16 @@ def flush_text(planner, blocks, parent_id):
 
     @lru_cache(maxsize=_RETRIEVAL_CACHE_MAXSIZE)
     def retrieval_for_indices(first, last):
+        """Build and cache retrieval metadata for evidence_ranges[first:last]."""
         evidence = [item for _, _, quotes in evidence_ranges[first:last] for item in quotes]
         return planner._retrieval(parent_id, evidence)
 
     def retrieval_for_range(start, end):
+        """Return retrieval metadata covering all context quotes overlapping [start, end]."""
         return retrieval_for_indices(bisect_right(evidence_ends, start), bisect_left(evidence_starts, end))
 
     def measure(start, end, part):
+        """Return token count for part, allowing a single indivisible boundary span at max budget."""
         retrieval = retrieval_for_range(start, end)
         count = planner._measure(part, retrieval)
         if count is None and start < end and boundaries[bisect_right(boundaries, start)] == end:
@@ -135,9 +140,11 @@ def flush_text(planner, blocks, parent_id):
         return count
 
     def fits_range(start, end):
+        """Return whether text[start:end] fits within the maximum chunk budget."""
         return planner._measure(text[start:end], retrieval_for_range(start, end)) is not None
 
     def fits_target_range(start, end):
+        """Return whether text[start:end] fits within the target chunk budget."""
         return planner._measure(text[start:end], retrieval_for_range(start, end), target=True) is not None
 
     groups = []
@@ -159,6 +166,7 @@ def flush_text(planner, blocks, parent_id):
                            if start < end)
 
     def first_start(end):
+        """Compute the earliest feasible start offset for a partition ending at end."""
         earlier_tokens = bisect_right(token_offsets, end) - planner.budget.maximum - _FIRST_START_MARGIN
         if earlier_tokens > 0:
             earliest = token_offsets[earlier_tokens - 1]
@@ -174,6 +182,7 @@ def flush_text(planner, blocks, parent_id):
         return min(earliest, boundaries[max(0, position - 1)])
 
     def short_penalty(part, score, size):
+        """Penalize invisible-only or undersized candidate chunks during optimization."""
         if not has_visible_text(part):
             return _EMPTY_TEXT_PENALTY
         if size < planner.min_tokens or len(part.strip()) < planner.min_chars:
@@ -204,6 +213,7 @@ def flush_text(planner, blocks, parent_id):
     blocks.clear()
 
 def emit_text(planner, blocks, parent_id, starts, ends, ranges, retrieval_for_range):
+    """Emit text chunks with exact per-block source spans for each partitioned range."""
     full_text = "\n\n".join(block["text"] for block in blocks)
     for start, end, _ in ranges:
         active_indices = [

@@ -15,6 +15,7 @@ _MAX_IMAGE_BYTES = settings.get("chunking.extraction.docx.max_image_bytes")
 
 
 def _raster_image(blob, max_pixels):
+    """Validate and flatten an embedded image blob onto a white-background PNG."""
     if len(blob) > _MAX_IMAGE_BYTES:
         raise ValueError("Embedded image exceeds the input size limit")
     with catch_warnings():
@@ -34,12 +35,16 @@ def _raster_image(blob, max_pixels):
 
 
 class DocxImageOCR:
+    """Adapter that runs cloud OCR on individual embedded DOCX raster images."""
+
     def __init__(self, asset_dir, cache, vision_client, review_client, max_pixels):
+        """Initialize the asset directory, visual reviewer, and pixel limit."""
         self.asset_dir = asset_dir
         self.reader = PdfVisualReviewer(asset_dir, cache, vision_client, review_client, False)
         self.max_pixels = max_pixels
 
     def read(self, ir, relation, xpath):
+        """Save an embedded image asset, invoke cloud OCR, and return extracted text lines and hash."""
         reviews = ir.setdefault("docx_image_reviews", [])
         evidence = {"xpath": xpath, "method": "docx_cloud_image_ocr"}
         reviews.append(evidence)

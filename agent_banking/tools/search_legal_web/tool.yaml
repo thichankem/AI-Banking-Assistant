@@ -1,7 +1,7 @@
 name: search_legal_web
 title: Search Vietnamese Legal Documents
 description: >-
-  Search public Vietnamese legal documents through Thư Viện Pháp Luật and Công báo Chính phủ,
+  Search public Vietnamese legal documents through Thu Vien Phap Luat and Cong Bao Chinh Phu,
   including laws, decrees, circulars, decisions, consolidated documents, and amendment updates. Use when customers
   ask about legal regulations, request web searches, or need to verify document validity.
   Use search_banking_knowledge for A-Bank fee schedules, products, and internal procedures.
@@ -10,7 +10,7 @@ description: >-
   the article number and document number to retrieve the correct section. The incomplete_article_evidence
   status indicates missing clauses. Cite sources for each conclusion. Only state that a document
   is currently valid or assert exact clauses when excerpts provide sufficient evidence. If evidence
-  is lacking, state the portion requiring verification at the source link. A Công báo extract marked
+  is lacking, state the portion requiring verification at the source link. A Cong Bao extract marked
   as_published establishes original wording. Verify amendments and applicability independently.
 inputSchema:
   type: object
@@ -20,8 +20,8 @@ inputSchema:
       minLength: 3
       maxLength: 300
       description: >-
-        Document name or number and general keywords of the clause, such as Thông tư
-        17/2024/TT-NHNN mở tài khoản thanh toán. Do not enter URLs, emails, phone numbers,
+        Document name or number and general keywords of the clause, such as Circular
+        17/2024/TT-NHNN payment account opening. Do not enter URLs, emails, phone numbers,
         account numbers, customer names, OTP, or internal document contents.
     as_of:
       type: string

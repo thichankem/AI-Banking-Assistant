@@ -100,6 +100,7 @@ def _clean_think_tags(text: str) -> str:
 
 
 def _financial_value(params, aliases, extracted, field, default, raw_text):
+    """Resolve a financial parameter from explicit aliases, extracted values, or default."""
     for name in aliases:
         if name in params:
             return params[name]
@@ -114,6 +115,7 @@ def _financial_value(params, aliases, extracted, field, default, raw_text):
 
 
 def _whole_months(value):
+    """Convert integral float month counts to int while leaving other values unchanged."""
     if isinstance(value, float) and value.is_integer():
         return int(value)
     return value
@@ -143,6 +145,7 @@ class BaseSkill:
         config=None,
         pipeline_instance=None
     ):
+        """Initialize the skill with metadata, pipeline handle, and fallback LLM client."""
         self.metadata = metadata
         self.config = config
         self.pipeline = pipeline_instance
@@ -157,6 +160,7 @@ class BaseSkill:
 
     @classmethod
     def from_spec(cls, data: dict, config=None, pipeline_instance=None):
+        """Construct a BaseSkill instance from a validated skill specification dictionary."""
         default_ver = str(_META_DEFAULTS["version"])
         default_cat = str(_META_DEFAULTS["category"])
         meta = SkillMetadata(
@@ -451,6 +455,7 @@ class BaseSkill:
         return {"status": "SUCCESS", "message": msg_tpl.format(skill_id=self.metadata.skill_id)}
 
     def _call_llm_checker(self, prompt: str) -> str:
+        """Query the configured skills LLM to verify grounding and validate its verdict token."""
         temperature = float(_FACT_CFG["temperature"])
         max_tokens = int(_FACT_CFG["max_tokens"])
         valid_verdicts = tuple(_FACT_CFG["valid_verdicts"])

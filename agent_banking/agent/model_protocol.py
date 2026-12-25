@@ -33,6 +33,7 @@ _ACTION_FIELDS_PREFIX = settings.prompt("agent.protocol.action_fields_header")
 
 
 def object_schema(properties: dict, required: list[str]) -> dict:
+    """Build a strict JSON Schema object definition forbidding extra properties."""
     return {
         "type": "object", "properties": properties,
         "required": required, "additionalProperties": False
@@ -40,10 +41,12 @@ def object_schema(properties: dict, required: list[str]) -> dict:
 
 
 def text_schema(max_length: int) -> dict:
+    """Build a non-empty JSON Schema string definition capped at max_length."""
     return {"type": "string", "minLength": 1, "maxLength": max_length}
 
 
 def action_schema(kind: str, properties: dict, optional: tuple = ()) -> dict:
+    """Build a JSON Schema for a tagged agent action with optional fields."""
     return object_schema(
         {"kind": {"const": kind}, **properties},
         ["kind"] + [name for name in properties if name not in optional]
@@ -125,6 +128,7 @@ SUMMARY_SCHEMA = object_schema({"summary": text_schema(1800)}, ["summary"])
 
 
 def _coerce_line_int(value):
+    """Parse a line index integer from an int or prefixed line string."""
     if type(value) is int:
         return value
     if isinstance(value, str):
@@ -145,6 +149,7 @@ def _coerce_line_int(value):
 
 
 def _normalize_review(result):
+    """Normalize provider review output into canonical coverage, claims, and issues."""
     # Ignore provider metadata. Preserve required approval fields and grounding checks.
     result = {key: value for key, value in result.items() if key in REVIEW_SCHEMA["properties"]}
     if type(result.get("visualization_approved")) is not bool:
@@ -324,6 +329,7 @@ def _normalize_review(result):
 def pack_context(data: dict, budget: int, *, keep_evidence=False) -> str:
     """Keep complete records and reserve the request, live replies and review draft."""
     def encode(value):
+        """Serialize value as compact UTF-8 JSON without NaN or ASCII escaping."""
         return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
 
     sized = tuple(_PACK_WEIGHTS.keys())
@@ -453,7 +459,9 @@ def _non_retryable(error: Exception) -> Exception:
 
 
 def _parse(text: str) -> dict:
+    """Decode a JSON object response, attempting minor quote/comma repairs once."""
     def load(candidate):
+        """Decode candidate JSON and verify object shape and readable final answer."""
         result = decode_json_response(candidate)
         if not isinstance(result, dict):
             raise ValueError("Expected a JSON object")
@@ -482,6 +490,7 @@ def _to_provider_strict_schema(schema: dict) -> dict:
     drop_keys = {"if", "then", "else", "allOf"}
 
     def walk(node):
+        """Recursively convert object schemas to strict nullable-optional definitions."""
         if isinstance(node, list):
             return [walk(item) for item in node]
         if not isinstance(node, dict):
@@ -560,7 +569,9 @@ def _strip_null_optionals(node):
 
 
 class StructuredModel:
+    """Wrapper executing schema-validated and routed structured LLM requests."""
     def __init__(self, client, model: str, *, review_client=None):
+        """Store the primary client, optional review client, model name, and byte budget."""
         self.client = client
         self.review_client = review_client
         self.model = model
@@ -568,12 +579,14 @@ class StructuredModel:
 
     def request(self, system: str, data: dict, schemas: list[dict], max_tokens=None, *, concise=False,
                 role="agent", deep_reason=None, normalize=None) -> dict:
+        """Send a structured LLM request with schema validation, normalization, and retries."""
         if max_tokens is None:
             max_tokens = _DEFAULT_REQUEST_MAX_TOKENS
         validators = [Draft202012Validator(schema) for schema in schemas]
         parsed = {}
 
         def validate(response):
+            """Parse, normalize, and validate a model response against allowed schemas."""
             choice = response.choices[0]
             try:
                 result = _parse(choice.message.content)
@@ -750,6 +763,7 @@ class StructuredModel:
 
     def _routed_request(self, system, data, contract, max_tokens, validate, role, deep_reason,
                         *, concise=False, strict_rf=None, strict_wrapped=False):
+        """Execute a structured request across prioritized routed model candidates."""
         review = role == "agent_review"
         clients = [self.client]
         if review and self.review_client is not None:
@@ -835,6 +849,7 @@ class StructuredModel:
         raise error from None
 
     def decide(self, system: str, data: dict, allowed: list[str], max_tokens=None, *, deep_reason=None) -> dict:
+        """Prompt the model to pick one allowed action schema and return the parsed dict."""
         if max_tokens is None:
             max_tokens = _DEFAULT_REQUEST_MAX_TOKENS
         # Show the action shapes up front to avoid a repair call for an unknown action shape.

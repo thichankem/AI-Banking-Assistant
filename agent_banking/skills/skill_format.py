@@ -14,12 +14,14 @@ FIELDS = set(_FORMAT_CFG["allowed_fields"])
 
 
 def valid_name(value) -> bool:
+    """Return True if value is a valid lowercase hyphenated skill identifier."""
     return (isinstance(value, str) and 1 <= len(value) <= 64 and value == value.lower()
             and not value.startswith("-") and not value.endswith("-") and "--" not in value
             and all(char.isalnum() or char == "-" for char in value))
 
 
 def read_skill(path: Path, *, body: bool = False, expected=None) -> tuple:
+    """Parse YAML frontmatter, file revision, and optional markdown body from a SKILL.md file."""
     with path.open(encoding="utf-8-sig") as stream:
         stat = os.fstat(stream.fileno())
         revision = [stat.st_size, stat.st_mtime_ns]
@@ -46,6 +48,7 @@ def read_skill(path: Path, *, body: bool = False, expected=None) -> tuple:
 
 
 def validate_metadata(data: dict, directory_name: str) -> None:
+    """Validate skill frontmatter fields, name alignment, text bounds, and metadata types."""
     if set(data) - FIELDS or data.get("name") != directory_name or not valid_name(directory_name):
         raise ValueError("Invalid Agent Skill name or frontmatter field")
     for key, maximum in (("description", MAX_DESCRIPTION_LENGTH), ("compatibility", MAX_COMPATIBILITY_LENGTH),

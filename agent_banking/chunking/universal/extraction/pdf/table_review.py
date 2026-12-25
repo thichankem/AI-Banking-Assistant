@@ -60,6 +60,7 @@ def repair_tables(layout, pixels, reviewer, asset_dir, use_decision, *, attempt_
         labels = []
 
         def collect(value):
+            """Recursively gather string labels from nested lists."""
             if isinstance(value, str):
                 labels.append(value)
             elif isinstance(value, list):

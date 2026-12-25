@@ -54,10 +54,12 @@ def canonical_excel_text(value: str) -> str:
 
 
 def _result(status, **details):
+    """Build a standardized Excel lookup response dictionary with empty default lists."""
     return {"status": status, "documents": [], "sources": [], "citations": [], **details}
 
 
 def excel_version_key(chunk):
+    """Return the version-identifying tuple (source, version, effective date, status) for a chunk."""
     metadata = chunk["business_metadata"]
     revision = metadata.get("excel_revision", {})
     return (chunk["source"], metadata.get("document_version"), revision.get("effective_from"),
@@ -65,6 +67,7 @@ def excel_version_key(chunk):
 
 
 def select_excel_version(chunks_by_version, as_of):
+    """Select the single workbook version effective on as_of, or return an error status code."""
     if not chunks_by_version:
         return None, "excel_table_not_found"
     today_iso = datetime.now(_SAIGON).date().isoformat()
@@ -93,6 +96,7 @@ def select_excel_version(chunks_by_version, as_of):
 
 
 def _columns_for_table(chunks):
+    """Collect the set of header labels observed for each column letter across chunks."""
     columns = defaultdict(set)
     for _, data in chunks:
         for column, title in data["columns"].items():
@@ -101,6 +105,7 @@ def _columns_for_table(chunks):
 
 
 def _matching_columns(columns, name):
+    """Resolve a column letter or normalized header label to matching column keys."""
     letter = name.strip().upper()
     if letter in columns:
         return [letter]
@@ -109,6 +114,7 @@ def _matching_columns(columns, name):
 
 
 def excel_fee_columns(columns):
+    """Split workbook column keys into fee item name columns and fee price columns."""
     names = []
     prices = []
     for column, title in columns.items():
@@ -121,6 +127,7 @@ def excel_fee_columns(columns):
 
 
 def excel_has_fee_price(values, prices, service=""):
+    """Return True if fee price columns contain a price rather than a repeated heading."""
     cells = [values[column] for column in prices if column in values and values[column].get("text")]
     if service and cells and all(search_key(cell["text"]) == service for cell in cells):
         return False  # A merged heading can appear in every fee column.
@@ -168,6 +175,7 @@ def _fee_section_rows(by_row, terms):
 
 
 def _typed_value(cell, query_value):
+    """Convert cell and query values to comparable typed pairs for filter evaluation."""
     kind = cell.get("type")
     source = cell.get("value")
     if source is None:
@@ -217,6 +225,7 @@ def _typed_value(cell, query_value):
 
 
 def _test(cell, condition):
+    """Evaluate one structured filter condition against a typed Excel cell dict."""
     operation = condition["op"]
     if operation == "in":
         return any(_test(cell, {**condition, "op": "eq", "value": value}) for value in condition["value"])
@@ -258,6 +267,7 @@ def _test(cell, condition):
 
 
 def _citation(chunk, data, row, index, sections=()):
+    """Build a citation entry covering the matched row range, cell origins, and section spans."""
     meta = chunk["business_metadata"]
     citation_meta = meta.get("citation", {})
     areas = list(dict.fromkeys([row["range"], *(cell["origin"] for cell in row["values"].values()
@@ -268,6 +278,7 @@ def _citation(chunk, data, row, index, sections=()):
 
 
 def _document(chunk, data, row, citation, sections=()):
+    """Render one matched Excel row as a document dict with section group path and citation metadata."""
     display = [f"{data['columns'][key]}: {cell['text']}" for key, cell in row["values"].items() if cell.get("text")]
     meta = dict(chunk["business_metadata"])
     meta["citation"] = {**meta.get("citation", {}), "sheet_name": data["sheet"], "cell_ranges": citation["cell_ranges"]}
@@ -281,6 +292,7 @@ def _document(chunk, data, row, citation, sections=()):
 
 
 def _summarize_matches(columns, matches, requested_group_by=None):
+    """Compute match count, grouped category counts, and compact item previews for small result sets."""
     if not matches:
         return {"total_matches": 0, "group_counts": {}}
     selected_cols = []
@@ -348,6 +360,7 @@ def _summarize_matches(columns, matches, requested_group_by=None):
 
 
 def _summary_doc_and_citation(first_chunk, first_data, summary, index, matches):
+    """Format an aggregate summary document and bounded range citation for matched Excel rows."""
     meta = dict(first_chunk["business_metadata"])
     citation_meta = meta.get("citation", {})
     sheet_name = first_data.get("sheet", "")
@@ -404,6 +417,7 @@ def _summary_doc_and_citation(first_chunk, first_data, summary, index, matches):
 
 
 def lookup_excel_rows(corpus, excel, *, scope="", source="", limit=3, offset=0, fee_sections=()):
+    """Execute a version-aware, typed filter lookup over Excel table chunks with pagination and summary."""
     requested_source = source_key(source)
     table_id = excel["table_id"]
     as_of = excel.get("as_of")
@@ -530,5 +544,6 @@ def lookup_excel_rows(corpus, excel, *, scope="", source="", limit=3, offset=0, 
 
 
 def _columns_to_json(columns):
+    """Convert a column-to-label-set mapping into a JSON-serializable dict of sorted label lists."""
     return {column: sorted(labels) for column, labels in columns.items()}
 

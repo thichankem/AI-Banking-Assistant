@@ -1,8 +1,8 @@
 name: check_biometric_compliance_qd2345
-title: Biometric Compliance Audit QĐ 2345 & TT 50
-description: Audit mandatory biometric facial authentication (Facepay) matched with chip-embedded CCCD
-  via NFC according to Decision 2345/QĐ-NHNN and Circular 50/2024/TT-NHNN when transactions exceed
-  10 million/transaction or daily cumulative total exceeds 20 million.
+title: Biometric Compliance Audit QD 2345 & TT 50
+description: Audit mandatory biometric facial authentication (Facepay) matched with chip-embedded citizen ID
+  via NFC according to Decision 2345/QD-NHNN and Circular 50/2024/TT-NHNN when transactions exceed
+  10 million VND/transaction or daily cumulative total exceeds 20 million VND.
 inputSchema:
   $schema: https://json-schema.org/draft/2020-12/schema
   type: object
@@ -10,7 +10,7 @@ inputSchema:
     single_tx_amount_vnd:
       type: number
       default: 0.0
-      description: "Transaction amount (VND). For 'trên 10 triệu'/'trên 10 củ', pass > 10000000 (e.g. 10000001), not 10000000."
+      description: "Transaction amount (VND). For phrases meaning 'over 10 million', pass > 10000000 (e.g. 10000001), not 10000000."
     daily_cumulative_amount_vnd:
       type: number
       default: 0.0
@@ -18,7 +18,7 @@ inputSchema:
     is_first_time_new_device:
       type: boolean
       default: false
-      description: Set true whenever the customer mentions activating, logging in, or making a first transaction on a new device ('thiết bị mới', 'thiết bị di động mới', 'đăng nhập mới', 'kích hoạt trên thiết bị mới'); set false only for an existing/familiar device ('thiết bị cũ').
+      description: Set true whenever the customer mentions activating, logging in, or making a first transaction on a new device; set false only for an existing/familiar device.
     has_verified_chip_cccd:
       type: boolean
       default: true

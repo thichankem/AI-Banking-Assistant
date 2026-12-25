@@ -43,6 +43,7 @@ def _emit_excel_fragments(planner, chunk, parent_id):
     pending = []
 
     def render(items, prefix=key_prefix):
+        """Format labeled Excel cell fragments with an optional key prefix."""
         body = "\n".join(label + value for label, value, _ in items)
         if prefix:
             return prefix + "\n\n" + body
@@ -102,6 +103,7 @@ def _emit_excel_fragments(planner, chunk, parent_id):
 
 
 def plan_table(planner, block, parent_id, lead_in_blocks=None):
+    """Split a table block into budgeted row chunks with headers, metadata, and search projections."""
     table = block["table_data"]
     headers = table["headers"]
     rows = table["rows"]
@@ -126,6 +128,7 @@ def plan_table(planner, block, parent_id, lead_in_blocks=None):
                     projected_cells[row_index, column] = without_foreign_spans(value, spans)
 
     def projected(values, row_index):
+        """Return row values with detected foreign spans removed for Vietnamese search."""
         return [projected_cells.get((row_index, column), value) for column, value in enumerate(values)]
 
     projected_grid = [projected(row, index) for index, row in enumerate(header_grid)]
@@ -155,14 +158,17 @@ def plan_table(planner, block, parent_id, lead_in_blocks=None):
         lead_in_blocks.clear()
 
     def fits(content, target=False):
+        """Return whether content fits the table chunk's token, word, and char budget."""
         return planner._measure(content, retrieval, target) is not None
 
     def with_lead(text):
+        """Prepend unattached lead-in prose to text when present."""
         if not lead_attached and lead_text:
             return lead_text + "\n\n" + text
         return text
 
     def attach_lead_metadata(chunk):
+        """Record lead-in source spans on the first chunk carrying the lead-in prose."""
         nonlocal lead_attached
         if not lead_attached and lead_text:
             prov = chunk["business_metadata"]["provenance"]
@@ -173,6 +179,7 @@ def plan_table(planner, block, parent_id, lead_in_blocks=None):
         return chunk
 
     def table_chunk(content, data, block_ids):
+        """Construct a prototype table chunk with deduplicated header and row locations."""
         source_rows = data.get("row_provenance", [])
         header_sources = canonical_header_sources
         if headers_by_source and source_rows:
@@ -197,6 +204,7 @@ def plan_table(planner, block, parent_id, lead_in_blocks=None):
     header_has_formula = any("\n$$" in value or "$$\n" in value for row in header_grid for value in row)
 
     def render(selected, row_start, data=None):
+        """Render selected rows as HTML when geometry or formulas require it, else Markdown."""
         if (needs_header_geometry or header_has_formula
                 or any("\n$$" in value or "$$\n" in value for row in selected for value in row)):
             if data is None:
@@ -205,9 +213,11 @@ def plan_table(planner, block, parent_id, lead_in_blocks=None):
         return table_markdown(headers, selected)
 
     def project_rows(selected, row_start):
+        """Project each selected row into the configured search language."""
         return [projected(row, index) for index, row in enumerate(selected, start=row_start)]
 
     def make(selected, row_start):
+        """Build a complete table chunk including foreign elements, excerpts, and lead-in spans."""
         data = table_fragment_data(block, selected, row_start)
         chunk_ids = ids
         if not lead_attached and lead_text:
@@ -266,6 +276,7 @@ def plan_table(planner, block, parent_id, lead_in_blocks=None):
     header_overflow = not fits(table_markdown(projected_headers, []))
 
     def emit(selected, row_start):
+        """Emit a table chunk, fragmenting oversized single Excel rows when needed."""
         chunk = make(selected, row_start)
         if "excel" in table and len(selected) == 1 and not fits(chunk["content"]):
             _emit_excel_fragments(planner, chunk, parent_id)
@@ -273,6 +284,7 @@ def plan_table(planner, block, parent_id, lead_in_blocks=None):
             planner._emit(chunk)
 
     def group_passage(selected, row_start):
+        """Return candidate (content, retrieval) used to measure whether rows fit together."""
         filtered_rows = project_rows(selected, row_start)
         if header_overflow:
             # When the header alone cannot fit, cap the independently

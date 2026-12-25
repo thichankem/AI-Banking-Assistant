@@ -19,6 +19,7 @@ _LOGGER = logging.getLogger(__name__)
 
 
 def _source(value):
+    """Validate that value is a normalized relative POSIX path without backslashes or colons."""
     if not isinstance(value, str) or not value.strip() or "\\" in value or ":" in value:
         raise ValueError("Graph sources must be exact relative paths from the index")
     path = PurePosixPath(value)
@@ -28,6 +29,7 @@ def _source(value):
 
 
 def _validate_link(record):
+    """Validate link fields, endpoints, relation, quote length, and evidence anchor."""
     if not isinstance(record, dict) or record.keys() - set(_FIELDS):
         raise ValueError("Invalid policy link fields")
     link = {key: record.get(key) for key in _FIELDS}
@@ -73,6 +75,7 @@ def replace_links(db_path, records):
 
 
 def _read_links(path, anchors):
+    """Read links touching anchor sources in read-only SQLite mode, ordered by relation priority."""
     if not path or not anchors or not Path(path).is_file():
         return []
     placeholders = ",".join("?" for _ in anchors)
@@ -92,6 +95,7 @@ def _read_links(path, anchors):
 
 
 def _section_matches(chunk, section):
+    """Return True when section is empty or appears in the chunk's normalized title or breadcrumb."""
     if not section:
         return True
     query = search_key(section)
@@ -101,10 +105,12 @@ def _section_matches(chunk, section):
 
 
 def _quote_key(text):
+    """Normalize whitespace and case for substring matching of evidence quotations."""
     return " ".join(text.casefold().split())
 
 
 def _matching_quote(chunk, link):
+    """Return True when chunk matches the link's section, page, and supporting quote."""
     pages = chunk.get("business_metadata", {}).get("citation", {}).get("page_numbers", ())
     if not pages:
         locations = chunk.get("business_metadata", {}).get("provenance", {}).get("locations", ())
@@ -211,6 +217,7 @@ def expand_links(path, candidates, catalog, labels, query, *, max_hops=1):
 
 
 def main():
+    """CLI entrypoint to validate and publish reviewed policy links into the graph SQLite DB."""
     from agent_banking.config.settings import settings
 
     parser = argparse.ArgumentParser(description="Import reviewed policy relationships for GraphRAG")

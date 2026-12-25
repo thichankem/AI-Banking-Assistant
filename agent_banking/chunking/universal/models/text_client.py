@@ -34,6 +34,8 @@ _ROUTED_ESCALATION_REASONS = tuple(_TEXT_CFG["routed_escalation_reasons"])
 
 
 class CloudAttemptLimit(RuntimeError):
+    """Raised when a shared cloud HTTP attempt budget is exhausted."""
+
     retryable = False
 
 
@@ -41,23 +43,29 @@ class CloudAttempts:
     """Share an HTTP attempt budget across retries of one model operation."""
 
     def __init__(self, limit=MAX_CLOUD_ATTEMPTS):
+        """Initialize the budget capped at MAX_CLOUD_ATTEMPTS."""
         self.remaining = min(limit, MAX_CLOUD_ATTEMPTS)
 
     def consume(self):
+        """Decrement remaining attempts or raise CloudAttemptLimit when exhausted."""
         if self.remaining <= 0:
             raise CloudAttemptLimit("Cloud request attempt limit reached")
         self.remaining -= 1
 
 
 class IncompleteModelResponse(ValueError):
+    """Raised when a cloud model truncates output before completion."""
+
     retryable = False
 
     def __init__(self, message, usage=None):
+        """Store the error message along with reported token usage metadata."""
         super().__init__(message)
         self.usage = usage or {}
 
 
 def ordered_parallel(operation, items, workers):
+    """Apply operation to items across up to workers threads while preserving input order."""
     if workers == 1:
         return [operation(item) for item in items]
     executor = ThreadPoolExecutor(max_workers=workers)
@@ -74,6 +82,7 @@ def ordered_parallel(operation, items, workers):
 
 
 def read_response(response, streaming=False):
+    """Decode a standard JSON or SSE streaming chat response into a unified payload dict."""
     if not streaming:
         return _JSON_DECODER.decode(response.read().decode("utf-8-sig"))
     content = []
@@ -85,6 +94,7 @@ def read_response(response, streaming=False):
     event_count = 0
 
     def consume(event):
+        """Accumulate one SSE data event into content, usage, model, and finish state."""
         nonlocal model, usage, finish, completed, event_count
         if event == "[DONE]":
             completed = True
@@ -146,6 +156,7 @@ def read_response(response, streaming=False):
 
 
 def strict_json(text, allow_layout_list=False):
+    """Parse a JSON object from model text, stripping optional fenced code wrappers."""
     if not isinstance(text, str) or not text.strip():
         raise ValueError("Model did not return final JSON content")
     candidate = text.strip().removeprefix("\ufeff").strip()
@@ -162,6 +173,7 @@ def strict_json(text, allow_layout_list=False):
 
 
 def validate_decisions(result, questions):
+    """Ensure a /systemone response includes a valid choice for every requested question."""
     if isinstance(result, dict):
         answers = result.get("answers")
     else:
@@ -178,6 +190,7 @@ def validate_decisions(result, questions):
 def cloud_json(endpoint, key, payload, timeout=None, retries=None, allow_layout_list=False,
                max_output_tokens=_DEFAULT_MAX_OUTPUT_TOKENS, model_module=None, validate=None, dimension=None,
                configure_payload=None, attempt_budget=None, route_reason=None):
+    """Execute a JSON cloud request across the configured fallback chain with tracing and validation."""
     from agent_banking.core.fallback import run_fallback
     from agent_banking.core.models import auto_routing_enabled, get_model_chain
 
@@ -226,6 +239,7 @@ def cloud_json(endpoint, key, payload, timeout=None, retries=None, allow_layout_
     attempts = 0
 
     def call(candidate):
+        """Prepare payload options, enforce budget limits, and invoke one fallback candidate."""
         nonlocal attempts
         if candidate not in request_payloads:
             request_payload = deepcopy(payload)
@@ -287,10 +301,13 @@ def cloud_json(endpoint, key, payload, timeout=None, retries=None, allow_layout_
 
 
 class ModelContextLimit(ValueError):
+    """Raised when an estimated request exceeds a candidate's context window."""
+
     retryable = False
 
 
 def _input_size(payload, candidate):
+    """Estimate request token/byte size including reserved output and image tokens."""
     if candidate.protocol == "systemone":
         return len(json.dumps(payload, ensure_ascii=False).encode("utf-8"))
     size = payload[candidate.token_parameter]
@@ -308,6 +325,7 @@ def _input_size(payload, candidate):
 
 
 def _routed_chat_profile(payload, candidate, ceiling):
+    """Apply auto-routing chat options and default image detail settings to payload."""
     requested = payload.get("max_tokens") or payload.get("max_completion_tokens") or ceiling
     ceiling = min(ceiling, candidate.max_output_tokens or ceiling)
     payload.pop("chat_template_kwargs", None)
@@ -321,6 +339,7 @@ def _routed_chat_profile(payload, candidate, ceiling):
 
 
 def apply_chat_profile(payload, candidate, ceiling, *, structured=True):
+    """Normalize token, JSON mode, temperature, thinking, and image detail options for candidate."""
     requested = payload.pop("max_tokens", None)
     completion = payload.pop("max_completion_tokens", None)
     ceiling = min(ceiling, candidate.max_output_tokens or ceiling)
@@ -346,6 +365,7 @@ def apply_chat_profile(payload, candidate, ceiling, *, structured=True):
 
 def _cloud_json(endpoint, key, payload, timeout=_DEFAULT_TIMEOUT, retries=_DEFAULT_RETRIES,
                 allow_layout_list=False, max_output_tokens=_DEFAULT_MAX_OUTPUT_TOKENS):
+    """Perform the HTTP JSON call with rate limiting, bounded retries, and length-limit expansion."""
     from agent_banking.core.cloud_rate_limit import acquire_cloud_slot
     if not key:
         raise RuntimeError("Required cloud API credential is not configured")

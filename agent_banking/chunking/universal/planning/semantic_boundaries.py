@@ -10,7 +10,7 @@ from collections import defaultdict
 from ..enrichment.review import optional_model_call, record_model_warning
 from ..models.text_client import CloudAttempts, MAX_CLOUD_ATTEMPTS, cloud_json, ordered_parallel
 from ..text.language import classify_text_blocks
-from .partitioning import atoms_for as atoms_for, optimal_partition as optimal_partition
+from .partitioning import atoms_for as atoms_for
 from agent_banking.config.settings import render_prompt, settings
 from agent_banking.core.models import model_primary, chain_fingerprint
 
@@ -33,12 +33,14 @@ _ERROR_PREVIEW_CHARS = _SEM_CFG["error_preview_chars"]
 
 
 def _valid_score(score):
+    """Return whether score is an int or float in [0, 1]."""
     return type(score) in (float, int) and 0 <= score <= 1
 
 
 
 
 def source_starts(source, value):
+    """Validate model-proposed start quotes and return sorted (offset, quote) anchors."""
     if isinstance(value, dict):
         proposals = value.get("starts")
     else:
@@ -63,12 +65,16 @@ def source_starts(source, value):
 
 
 class SemanticBoundaryScorer:
+    """Score candidate token-atom boundaries and interior cuts with cached cloud LLM calls."""
+
     def __init__(self, cache, budget, workers=2):
+        """Store cache, token budget, and parallel worker count."""
         self.cache = cache
         self.budget = budget
         self.workers = max(1, workers)
 
     def _start_proposals(self, block, block_atoms, endpoint, ir):
+        """Query and cache high-salience interior start quotes for an oversized block."""
         text = block["text"]
         anchors = []
         for start in range(0, len(block_atoms), ATOMS_PER_WINDOW):
@@ -110,6 +116,7 @@ class SemanticBoundaryScorer:
         return anchors
 
     def annotate(self, ir):
+        """Score text block boundary atoms and attach validated semantic_boundaries to the IR."""
         classify_text_blocks(ir["blocks"], search_language=ir.get("search_language", "vi"))
         blocks = []
         for block in ir["blocks"]:
@@ -150,6 +157,7 @@ class SemanticBoundaryScorer:
                 starts[block["id"]] = [(base_offset + offset, quote) for offset, quote in proposals]
 
         def window(start):
+            """Score and cache boundary atoms and interior proposals for one atom window."""
             end = start + ATOMS_PER_WINDOW
             selected = atoms[max(0, start - CONTEXT_ATOMS):end + CONTEXT_ATOMS]
             editable = atoms[start:end]
@@ -160,6 +168,7 @@ class SemanticBoundaryScorer:
                 "chain": chain_fingerprint("chunking.text"), "input": state}, sort_keys=True).encode()).hexdigest()
 
             def validate(value):
+                """Verify all editable atom scores and filter optional interior quote proposals."""
                 if not isinstance(value, dict):
                     raise ValueError("Semantic scorer must return an object")
                 entries = value.get("boundaries")

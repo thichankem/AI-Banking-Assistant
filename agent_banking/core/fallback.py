@@ -27,17 +27,13 @@ _CB_LOCK = threading.Lock()
 _CB_STATE: dict[tuple[str, str], dict] = {}
 
 
-def reset_circuit_breakers() -> None:
-    """Clear all recorded endpoint circuit-breaker states (primarily for tests)."""
-    with _CB_LOCK:
-        _CB_STATE.clear()
-
-
 def _endpoint_cb_key(candidate) -> tuple[str, str]:
+    """Return the (url, model) key identifying a candidate in the circuit-breaker table."""
     return (str(getattr(candidate, "url", "") or ""), str(getattr(candidate, "model", "") or ""))
 
 
 def _is_circuit_open(candidate, now: float) -> bool:
+    """Return True while a candidate's circuit breaker cooldown is active, resetting if expired."""
     key = _endpoint_cb_key(candidate)
     with _CB_LOCK:
         entry = _CB_STATE.get(key)
@@ -53,12 +49,14 @@ def _is_circuit_open(candidate, now: float) -> bool:
 
 
 def _record_cb_success(candidate) -> None:
+    """Clear circuit-breaker failure state for a candidate after a successful call."""
     key = _endpoint_cb_key(candidate)
     with _CB_LOCK:
         _CB_STATE.pop(key, None)
 
 
 def _record_cb_failure(candidate, error) -> None:
+    """Increment a candidate's failure count for temporary errors and open its circuit at threshold."""
     if not is_temporary_error(error):
         return
     key = _endpoint_cb_key(candidate)
@@ -75,6 +73,8 @@ def _record_cb_failure(candidate, error) -> None:
 
 @dataclass(frozen=True)
 class ModelEndpoint:
+    """Immutable configuration and routing attributes for a single model endpoint candidate."""
+
     name: str
     model: str
     url: str = field(repr=False)
@@ -101,6 +101,7 @@ class ModelFallbackError(RuntimeError):
     """Contains safe diagnostics only, never provider bodies or credentials."""
 
     def __init__(self, module, failures):
+        """Store module name and masked failure tuples and format a safe error message."""
         self.module = module
         self.failures = tuple(failures)
         details = "; ".join(name + ": " + settings.mask_text(reason) for name, reason in failures)
@@ -108,6 +109,7 @@ class ModelFallbackError(RuntimeError):
 
 
 def is_temporary_error(error):
+    """Return True for network/timeout exceptions or configured transient HTTP status codes."""
     if isinstance(error, ModelFallbackError):
         error = getattr(error, "last_error", None)
     if isinstance(error, (TimeoutError, ConnectionError, APIConnectionError, NetworkError, TimeoutException)):

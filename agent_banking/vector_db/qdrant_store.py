@@ -23,6 +23,7 @@ _VDB_CFG = settings.section("vector_db")
 
 
 def _default_collection() -> str:
+    """Return QDRANT_COLLECTION from env if set, otherwise the configured default name."""
     raw = settings.env("QDRANT_COLLECTION", "").strip()
     if raw:
         return raw
@@ -46,6 +47,7 @@ from qdrant_client.models import (
 
 
 def configured_qdrant_path(config):
+    """Resolve the local Qdrant storage directory from config, env, or default settings."""
     raw_path = getattr(config, "ABANK_QDRANT_STORAGE_PATH", "") or settings.env("ABANK_QDRANT_STORAGE_PATH", "").strip() or getattr(config, "QDRANT_STORAGE_PATH", "") or str(_VDB_CFG["qdrant_storage_path"])
     path = Path(raw_path)
     if not path.is_absolute():
@@ -54,6 +56,7 @@ def configured_qdrant_path(config):
 
 
 def configured_qdrant_connection(config):
+    """Build Qdrant connection kwargs containing storage_path, server_url, and server_api_key."""
     server_url = getattr(config, "QDRANT_SERVER_URL", None)
     if server_url is None:
         server_url = settings.env("ABANK_QDRANT_SERVER_URL", "").strip()
@@ -74,11 +77,13 @@ def publication_scope(output_dir):
 
 
 def mark_publication_chunks(chunks, scope):
+    """Return copies of chunks tagged with the given single publication scope."""
     return [{**chunk, "business_metadata": {**chunk["business_metadata"], "publication_scopes": [scope]}}
             for chunk in chunks]
 
 
 def _publication_owners(payload):
+    """Extract the set of string publication_scopes recorded in payload metadata."""
     metadata = payload.get("business_metadata")
     if isinstance(metadata, dict):
         owners = metadata.get("publication_scopes")
@@ -88,6 +93,7 @@ def _publication_owners(payload):
 
 
 def _index_payload(chunk, fallback_id):
+    """Normalize a chunk into the 13-key Qdrant payload without publication_revision."""
     chunk_type = chunk.get("chunk_type")
     if chunk_type not in VALID_CHUNK_TYPES:
         chunk_type = "text"
@@ -115,6 +121,7 @@ def _index_payload(chunk, fallback_id):
 
 
 def _set_publication_revision(payload, vector):
+    """Attach a SHA-256 publication_revision digest over payload fields and float32 vector."""
     metadata = payload["business_metadata"]
     if not (_publication_owners(payload) or metadata.get("pipeline_fingerprint")):
         return
@@ -296,6 +303,7 @@ class QdrantBankingStore:
         server_url="",
         server_api_key=None,
     ):
+        """Connect to Qdrant (memory, local path, or server), ensure collection, and load BM25F."""
         if collection_name:
             self.collection_name = collection_name
         else:
@@ -356,6 +364,7 @@ class QdrantBankingStore:
 
     @staticmethod
     def _resolve_distance_metric():
+        """Map the configured distance_metric name to a Qdrant Distance enum value."""
         metric_map = {
             "cosine": Distance.COSINE,
             "dot": Distance.DOT,
@@ -366,7 +375,7 @@ class QdrantBankingStore:
         return metric_map.get(key, Distance.COSINE)
 
     def _init_collection(self):
-        """Tạo Collection với khoảng cách Cosine và chỉ mục HNSW nếu chưa tồn tại, kèm payload indexes"""
+        """Create the Qdrant collection with Cosine distance, HNSW indexing, and payload indexes if missing."""
         existing_collections = []
         for c in self.client.get_collections().collections:
             existing_collections.append(c.name)
@@ -392,6 +401,7 @@ class QdrantBankingStore:
             self._create_payload_indexes()
 
     def _read_server_stamp(self):
+        """Read the server generation stamp file, returning None if unset or missing."""
         if self._server_stamp_path is None:
             return None
         try:
@@ -400,6 +410,7 @@ class QdrantBankingStore:
             return None
 
     def _publish_server_change(self):
+        """Atomically write a new UUID generation stamp to notify other server readers."""
         if self._server_stamp_path is not None:
             from agent_banking.chunking.publication_io import atomic_bytes
 
@@ -407,6 +418,7 @@ class QdrantBankingStore:
             atomic_bytes(self._server_stamp_path, self._server_stamp)
 
     def refresh_if_changed(self):
+        """Reload the local BM25F index if the server generation stamp has changed."""
         if self._server_stamp_path is None:
             return
         with self._server_refresh_lock:
@@ -419,9 +431,8 @@ class QdrantBankingStore:
 
     def recreate_collection(self):
         """
-        Xóa sạch collection hiện tại (Clean Rebuild) và tái khởi tạo với HNSW 1024 chiều,
-        tạo lại 5 keyword payload indexes, đồng thời xóa sạch bộ đệm BM25 trong bộ nhớ.
-        Bảo đảm xóa sạch 100% vector trên cả bộ nhớ RAM và tệp lưu trữ đĩa (storage.sqlite).
+        Drop and rebuild the collection with 1024-dim HNSW indexing, recreate
+        keyword payload indexes, and clear the in-memory BM25 cache.
         """
         try:
             existing_collections = []
@@ -435,11 +446,11 @@ class QdrantBankingStore:
                         points_selector=FilterSelector(filter=Filter())
                     )
                 except Exception as e_del:
-                    print(f"⚠️ [Qdrant Store] Cảnh báo khi xóa sạch điểm: {e_del}")
+                    print(f"[Qdrant Store] Warning while clearing points: {e_del}")
 
                 self.client.delete_collection(self.collection_name)
         except Exception as e:
-            print(f"⚠️ [Qdrant Store] Lỗi khi xóa collection '{self.collection_name}': {e}")
+            print(f"[Qdrant Store] Error deleting collection '{self.collection_name}': {e}")
 
         # Multi-tier physical cleanup (Defense-in-depth on disk)
         if not self.use_memory and not self.server_url:
@@ -483,11 +494,13 @@ class QdrantBankingStore:
         return True
 
     def _bm25_cache_file(self):
+        """Return the on-disk BM25F pickle cache path, or None for in-memory stores."""
         if self.use_memory or not self.storage_path:
             return None
         return Path(self.storage_path) / "bm25_runtime_cache.pkl"
 
     def _remove_bm25_cache(self):
+        """Delete the persisted BM25F cache file if it exists."""
         cache_path = self._bm25_cache_file()
         if cache_path is not None and cache_path.is_file():
             try:
@@ -496,6 +509,7 @@ class QdrantBankingStore:
                 pass
 
     def _bm25_cache_signature(self, pts_count):
+        """Build a cache invalidation signature from config weights, counts, and file stats."""
         storage_dir = Path(self.storage_path)
         sqlite_path = storage_dir / "collection" / self.collection_name / "storage.sqlite"
         if sqlite_path.is_file():
@@ -526,6 +540,7 @@ class QdrantBankingStore:
         return signature
 
     def _try_load_bm25_cache(self, pts_count):
+        """Load and verify the persisted BM25F cache from disk, returning True on hit."""
         cache_path = self._bm25_cache_file()
         if cache_path is None or not cache_path.is_file():
             return False
@@ -549,12 +564,13 @@ class QdrantBankingStore:
             self._bm25_phrase_keys = payload["phrase_keys"]
             self._bm25_table_paths = payload["table_paths"]
             self._bm25_table_notes = payload.get("table_notes", {})
-            print(f"⚡ [Qdrant Store] Đã nạp nhanh BM25F cache từ đĩa ({len(corpus)} chunks)!")
+            print(f"[Qdrant Store] Loaded BM25F cache from disk ({len(corpus)} chunks).")
             return True
         except Exception:
             return False
 
     def _save_bm25_cache(self):
+        """Atomically persist a slimmed BM25F runtime index cache to disk."""
         cache_path = self._bm25_cache_file()
         if cache_path is None or not self._bm25_corpus:
             return
@@ -582,10 +598,10 @@ class QdrantBankingStore:
             tmp_path.replace(cache_path)
             self._bm25_corpus = slim_corpus
         except Exception as exc:
-            print(f"⚠️ [Qdrant Store] Không thể lưu BM25 cache: {exc}")
+            print(f"[Qdrant Store] Unable to save BM25 cache: {exc}")
 
     def _create_payload_indexes(self):
-        """Khởi tạo các chỉ mục Payload (Keyword index) phục vụ truy vấn có điều kiện cực nhanh."""
+        """Create keyword payload indexes for fast metadata-filtered queries."""
         fields = list(_VDB_CFG["payload_index_fields"])
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", UserWarning)
@@ -600,7 +616,7 @@ class QdrantBankingStore:
                     pass
 
     def _load_bm25_from_existing_store(self):
-        """Khôi phục lại chỉ mục BM25 từ các payload đã lưu trong Qdrant trên đĩa (có phân trang đầy đủ)."""
+        """Rebuild the in-memory BM25 index from paginated payloads stored in Qdrant."""
         try:
             pts_count = self.count()
             if pts_count:
@@ -628,7 +644,7 @@ class QdrantBankingStore:
                     self._bm25_corpus = list(chunks)
                     self._build_bm25_index(self._bm25_corpus)
                     self._save_bm25_cache()
-                    print(f"📦 [Qdrant Store] Đã tự động khôi phục BM25 cho {len(chunks)} chunks từ kho lưu trữ đĩa!")
+                    print(f"[Qdrant Store] Restored BM25 index for {len(chunks)} chunks from disk storage.")
             else:
                 self._build_bm25_index([])
             return True
@@ -640,6 +656,7 @@ class QdrantBankingStore:
     # 1. DATA INGESTION
     # -------------------------------------------------------------------------
     def index_key(self, chunk, fallback_id=""):
+        """Compute the publication-aware index key for a chunk with its embedding vector."""
         payload = _index_payload(chunk, fallback_id)
         vector = [float(value) for value in chunk["vector"][:self.dimension]]
         _set_publication_revision(payload, vector)
@@ -647,8 +664,8 @@ class QdrantBankingStore:
 
     def add_chunks(self, chunks, batch_size=None):
         """
-        Nạp danh sách chunks đã có trường 'vector' vào Qdrant và lập chỉ mục BM25F.
-        Đảm bảo 100% chunks tuân thủ Target Universal Schema 13 trường.
+        Insert embedded chunks into Qdrant and update the BM25F index,
+        enforcing the 13-field Target Universal Schema.
         """
         if not chunks:
             return set()
@@ -722,7 +739,7 @@ class QdrantBankingStore:
         if total_points:
             self._publish_server_change()
         self._save_bm25_cache()
-        print(f"✅ [Qdrant Store] Đã nạp thành công {total_points} chunks vào Vector DB (Tổng BM25: {len(self._bm25_corpus)} chunks)!")
+        print(f"[Qdrant Store] Indexed {total_points} chunks into Vector DB (total BM25: {len(self._bm25_corpus)} chunks).")
         return {payload_index_key(payload) for payload in new_payloads}
 
     upsert_chunks = add_chunks
@@ -759,6 +776,7 @@ class QdrantBankingStore:
         self._load_bm25_from_existing_store()
 
     def chunk_ids(self, *, scope=None, index_keys=False):
+        """Scroll Qdrant and return stored chunk_ids or index keys, optionally filtered by scope."""
         identifiers = set()
         offset = None
         payload_fields = ["chunk_id"]
@@ -834,6 +852,7 @@ class QdrantBankingStore:
         resolve_legacy = legacy_source_resolver(current_sources | preserved)
 
         def stale(payload):
+            """Return True when a payload is obsolete under active IDs, sources, and scope rules."""
             if active_index_keys is None and payload.get("chunk_id") in active:
                 return False
             if active_index_keys is not None and payload_index_key(payload) in active_index_keys:
@@ -913,6 +932,7 @@ class QdrantBankingStore:
             active[scope].update(self._policy_history_keys(scope, chunks))
 
         def remaining_owners(payload):
+            """Return updated scope owners after removing stale entries, or None if unchanged."""
             owners = _publication_owners(payload)
             key = payload_index_key(payload)
             removed = {scope for scope in owners if scope in active and key not in active[scope]}
@@ -965,7 +985,7 @@ class QdrantBankingStore:
     # -------------------------------------------------------------------------
     @staticmethod
     def _tokenize(text):
-        """Tách từ vựng chữ và số thuần túy kèm biến thể nối gạch ngang (0% Regex Law)."""
+        """Tokenize alphanumeric terms and hyphenated variants without regex."""
         if not text:
             return []
         raw_str = str(text)
@@ -1021,7 +1041,7 @@ class QdrantBankingStore:
 
     @staticmethod
     def _extract_table_text(table_data):
-        """Trích xuất dữ liệu bảng thành chuỗi văn bản sạch cho BM25F."""
+        """Flatten table data into clean searchable text for BM25F indexing."""
         if not table_data:
             return ""
         if isinstance(table_data, str):
@@ -1061,7 +1081,7 @@ class QdrantBankingStore:
 
     @staticmethod
     def _extract_images_text(images):
-        """Trích xuất chú thích và mô tả hình ảnh thành chuỗi văn bản cho BM25F."""
+        """Extract image captions and descriptions into searchable text for BM25F indexing."""
         if not images:
             return ""
         if isinstance(images, str):
@@ -1106,11 +1126,10 @@ class QdrantBankingStore:
 
     def _build_bm25_index(self, chunks, breadcrumb_boost=None):
         """
-        Xây dựng chỉ mục BM25F đa trường kèm cấu trúc Inverted Index tối ưu hóa.
-        Các trường và trọng số:
+        Build the multi-field BM25F index and inverted index with field weights:
         - content: 1.0
         - section_title: 2.0 (boost)
-        - breadcrumb: breadcrumb_boost (mặc định 1.5)
+        - breadcrumb: breadcrumb_boost (default 1.5)
         - table_data: 1.0
         - images: 1.0
         """
@@ -1258,8 +1277,8 @@ class QdrantBankingStore:
     @staticmethod
     def _get_nested_field(chunk, key):
         """
-        Truy xuất giá trị từ dictionary có hỗ trợ đường dẫn dấu chấm (dot-delimited).
-        Ví dụ: 'business_metadata.domain' -> chunk['business_metadata']['domain']
+        Retrieve a dictionary value by dot-delimited path.
+        Example: 'business_metadata.domain' -> chunk['business_metadata']['domain']
         """
         if not isinstance(chunk, dict):
             return None
@@ -1281,7 +1300,7 @@ class QdrantBankingStore:
 
     @staticmethod
     def _build_qdrant_filter(filter_dict=None):
-        """Chuyển đổi dictionary điều kiện sang Qdrant Filter, hỗ trợ giá trị đơn hoặc danh sách."""
+        """Convert a metadata filter dictionary into a Qdrant Filter for scalar or list values."""
         if not filter_dict:
             return None
         if not isinstance(filter_dict, dict):
@@ -1308,7 +1327,7 @@ class QdrantBankingStore:
     # -------------------------------------------------------------------------
     def search_vector(self, query_vector, top_k=None, filter_dict=None):
         """
-        Tìm kiếm Top-K chunks theo Cosine Similarity trên Qdrant HNSW Index kèm bộ lọc Metadata.
+        Run Top-K Cosine Similarity vector search over the Qdrant HNSW index with metadata filters.
         """
         if top_k is None:
             top_k = int(_VDB_CFG["default_top_k"])
@@ -1337,9 +1356,8 @@ class QdrantBankingStore:
     # -------------------------------------------------------------------------
     def search_bm25(self, query_text, top_k=None, filter_dict=None, breadcrumb_boost=None):
         """
-        Tìm kiếm từ khóa chính xác qua thuật toán Okapi BM25 đa trường (BM25F)
-        sử dụng Inverted Index và tiền tính toán tf để đạt độ trễ < 4ms.
-        Hỗ trợ lọc metadata đồng bộ bao gồm cả nested fields (business_metadata.domain).
+        Run exact keyword search using multi-field Okapi BM25F with an inverted index
+        and precomputed term frequencies, supporting nested metadata filters.
         """
         if top_k is None:
             top_k = int(_VDB_CFG["default_top_k"])
@@ -1495,10 +1513,10 @@ class QdrantBankingStore:
         breadcrumb_boost=None
     ):
         """
-        Tìm kiếm lai đồng thời:
-        1. Dense Vector (hiểu ngữ nghĩa sâu) qua Qdrant HNSW.
-        2. Sparse BM25F (bắt chính xác mã thẻ, số thông tư, lãi suất) qua Inverted Index.
-        3. Hợp nhất thứ hạng bằng Reciprocal Rank Fusion (RRF).
+        Run hybrid retrieval combining:
+        1. Dense vector semantic search via Qdrant HNSW.
+        2. Sparse BM25F keyword search via the inverted index.
+        3. Rank fusion via Reciprocal Rank Fusion (RRF).
         """
         if top_k is None:
             top_k = int(_VDB_CFG["default_top_k"])
@@ -1611,6 +1629,7 @@ class QdrantBankingStore:
         return by_scope[scope]
 
     def policy_catalog(self, scope, requested_date, today, graph_path):
+        """Build and cache a PolicyVersions catalog keyed by corpus, scope, date, and graph stat."""
         from agent_banking.retrieval.policy_versions import PolicyVersions
 
         graph_stamp = None
@@ -1649,7 +1668,3 @@ class QdrantBankingStore:
                 self.client.close()
             except Exception:
                 pass
-
-
-# Standardized Alias
-QdrantVectorStore = QdrantBankingStore

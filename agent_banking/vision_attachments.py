@@ -35,13 +35,14 @@ _COMBINED_QUERY_MIN_APPENDIX_CHARS = int(_API_CFG["combined_query_min_appendix_c
 _OCR_MAX_TOKENS = int(_API_CFG["attachment_ocr_max_tokens"])
 _OCR_TEMPERATURE = float(_API_CFG["attachment_ocr_temperature"])
 
-VISION_ERROR_MARKER = "[Không thể trích xuất chi tiết từ ảnh do lỗi kết nối Cloud Vision]"
-VISION_PRIVACY_MARKER = "[Ảnh chưa qua kiểm tra dữ liệu nhạy cảm nên chưa được gửi để phân tích]"
+VISION_ERROR_MARKER = "[Unable to extract image details due to a Cloud Vision connection error]"
+VISION_PRIVACY_MARKER = "[Image was not sent for analysis because it did not pass sensitive-data screening]"
 
-_INVALID_FORMAT_MSG = "Định dạng ảnh đính kèm không hợp lệ (chỉ hỗ trợ PNG, JPEG, WEBP, GIF)."
+_INVALID_FORMAT_MSG = "Invalid attached image format (supported: PNG, JPEG, WEBP, GIF)."
 
 
 def default_vision_client():
+    """Create and return a CloudVisionClient with thinking disabled."""
     from agent_banking.chunking.universal.models.vision_client import CloudVisionClient
 
     client = CloudVisionClient()
@@ -63,16 +64,16 @@ def decode_image_data_url(data_url: str) -> bytes:
     encoded = encoded.strip()
     max_encoded_length = 4 * ((_MAX_IMAGE_BYTES + 2) // 3)
     if len(encoded) > max_encoded_length:
-        raise HTTPException(status_code=400, detail="Mỗi ảnh đính kèm không được vượt quá 5 MB.")
+        raise HTTPException(status_code=400, detail="Each attached image must not exceed 5 MB.")
     try:
         raw = base64.b64decode(encoded, validate=True)
     except (binascii.Error, ValueError):
-        raise HTTPException(status_code=400, detail="Dữ liệu ảnh base64 không hợp lệ.") from None
+        raise HTTPException(status_code=400, detail="Invalid base64 image data.") from None
 
     if len(raw) == 0:
-        raise HTTPException(status_code=400, detail="Tệp ảnh đính kèm rỗng.")
+        raise HTTPException(status_code=400, detail="Attached image file is empty.")
     if len(raw) > _MAX_IMAGE_BYTES:
-        raise HTTPException(status_code=400, detail="Mỗi ảnh đính kèm không được vượt quá 5 MB.")
+        raise HTTPException(status_code=400, detail="Each attached image must not exceed 5 MB.")
 
     if mime_sub == "png":
         matches_mime = raw.startswith(b"\x89PNG\r\n\x1a\n")
@@ -94,7 +95,7 @@ def validate_and_decode_attachments(attachments) -> list[dict]:
     if not attachments:
         return []
     if len(attachments) > _MAX_IMAGE_ATTACHMENTS:
-        raise HTTPException(status_code=400, detail="Tối đa 3 ảnh đính kèm cho mỗi lượt gửi.")
+        raise HTTPException(status_code=400, detail="Maximum 3 attached images per message.")
     decoded = []
     for idx, item in enumerate(attachments):
         raw_bytes = decode_image_data_url(item.data_url)
@@ -106,6 +107,7 @@ def validate_and_decode_attachments(attachments) -> list[dict]:
 
 
 def _append_semicolon_clauses(text: str, target: list[str]) -> None:
+    """Split text on semicolons and append non-empty stripped clauses to target."""
     for semi_part in text.split(";"):
         semi_clean = semi_part.strip()
         if semi_clean:
@@ -121,6 +123,7 @@ def sanitize_vision_ocr_text(raw_text: str, agent=None) -> str:
     guardrails = getattr(runtime, "guardrails", None)
 
     def _segment_is_safe(segment_text: str) -> bool:
+        """Return True if a text segment passes artifact, injection, auth-leak, and indirect guardrails."""
         if not segment_text:
             return False
         if runtime is not None and hasattr(runtime, "guard_artifact"):
@@ -169,7 +172,7 @@ def sanitize_vision_ocr_text(raw_text: str, agent=None) -> str:
 
     cleaned = " | ".join(safe_parts)
     if not cleaned or not _segment_is_safe(cleaned):
-        return "[Nội dung văn bản trong ảnh đã bị chặn bởi bộ lọc an toàn]"
+        return "[Text extracted from the image was blocked by the safety filter]"
     return cleaned
 
 
@@ -213,7 +216,7 @@ def analyze_single_image_bytes(
                 )
                 cleaned = sanitize_vision_ocr_text(raw_text, agent=agent)
                 if not cleaned:
-                    cleaned = "[Không đọc được nội dung chữ rõ ràng từ ảnh]"
+                    cleaned = "[No clear readable text could be extracted from the image]"
                 if len(cleaned) > _MAX_VISION_SNIPPET_CHARS:
                     cleaned = cleaned[:_MAX_VISION_SNIPPET_CHARS - 3] + "..."
                 span_meta["extracted_chars"] = len(cleaned)
@@ -263,8 +266,9 @@ def process_one_attachment(
     prepare_image_fn=None,
     analyze_fn=None,
 ) -> dict:
+    """Screen one image attachment for privacy and run Cloud Vision OCR summarization."""
     runtime = getattr(agent, "runtime", None)
-    safe_name = f"Ảnh {idx + 1}"
+    safe_name = f"Image {idx + 1}"
     if configure_tesseract is None:
         configure_tesseract = _default_configure_tesseract
     if prepare_image_fn is None:
@@ -375,8 +379,8 @@ def prepare_query_with_attachments(
         prepare_image_fn=prepare_image_fn,
         analyze_fn=analyze_fn,
     )
-    parts = [f"Ảnh {item['index']} ({item['name']}): {item['summary']}" for item in analyses]
-    appendix = "[Thông tin trích xuất từ ảnh đính kèm của khách hàng: " + " | ".join(parts) + "]"
+    parts = [f"Image {item['index']} ({item['name']}): {item['summary']}" for item in analyses]
+    appendix = "[Extracted information from customer attached image: " + " | ".join(parts) + "]"
     max_total = _COMBINED_QUERY_MAX_CHARS
     if len(base_query) + len(appendix) + 2 > max_total:
         avail = max(_COMBINED_QUERY_MIN_APPENDIX_CHARS, max_total - len(base_query) - 3)

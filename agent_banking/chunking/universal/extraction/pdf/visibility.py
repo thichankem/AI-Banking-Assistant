@@ -2,6 +2,7 @@
 
 
 def _glyph_key(text, origin):
+    """Build a hashable key from glyph text and rounded origin coordinates."""
     return text, tuple(round(value, 3) for value in origin)
 
 

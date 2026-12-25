@@ -16,6 +16,7 @@ _IN_MEMORY_HASH_LEN = _SRC_RULES["in_memory_hash_len"]
 
 
 def document_source_name(value):
+    """Return the filename component of a path or source string."""
     return str(value).replace("\\", "/").rsplit("/", 1)[-1]
 
 
@@ -25,6 +26,7 @@ def source_key(value):
 
 
 def document_source_root(directory, canonical_root):
+    """Return canonical_root when directory lies inside it, otherwise the resolved directory."""
     directory = Path(directory).resolve()
     if canonical_root is not None:
         root = Path(canonical_root).resolve()
@@ -43,6 +45,7 @@ def legacy_source_resolver(current_sources):
             suffix_owners.setdefault("/".join(parts[index:]), set()).add(key)
 
     def resolve(source):
+        """Resolve a legacy source string to an exact or unique suffix-matched source key."""
         if not isinstance(source, str) or not source.strip():
             return None
         key = source_key(source)
@@ -62,6 +65,7 @@ def legacy_source_resolver(current_sources):
 
 
 def discover_documents(directory, extensions=None, *, reject_unsupported=False, excluded_paths=()):
+    """Recursively list supported documents, rejecting unsupported types and duplicate names."""
     directory = Path(directory)
     if extensions is None:
         extensions = SUPPORTED_EXTENSIONS
@@ -108,6 +112,7 @@ def discover_documents(directory, extensions=None, *, reject_unsupported=False, 
 
 
 def _relative_document_name(value):
+    """Validate and normalize a relative POSIX-style document path."""
     raw = str(value).replace("\\", "/")
     parts = raw.split("/")
     if ("\0" in raw or PureWindowsPath(raw).drive or PurePosixPath(raw).is_absolute()
@@ -117,6 +122,7 @@ def _relative_document_name(value):
 
 
 def _path_document_name(path, source_root):
+    """Return path relative to source_root when inside it, otherwise just the filename."""
     if source_root is not None:
         relative_path = path.parent.resolve() / path.name
         root = Path(source_root).resolve()
@@ -126,6 +132,7 @@ def _path_document_name(path, source_root):
 
 
 def resolve_document_source(source=None, source_bytes=None, source_name=None, expected_format=None, *, source_root=None):
+    """Validate a path or byte stream source and return (payload_or_path, name, format)."""
     if expected_format is not None and (not isinstance(expected_format, str)
                                         or "." + expected_format not in SUPPORTED_EXTENSIONS):
         raise ValueError("expected_format must be docx, pdf or xlsx")

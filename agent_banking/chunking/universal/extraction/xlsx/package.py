@@ -45,26 +45,31 @@ class InvalidWorkbook(ValueError):
 
 
 def local_name(node):
+    """Return an XML element's local tag name without namespace, or empty string."""
     if isinstance(node.tag, str):
         return node.tag.rsplit("}", 1)[-1]
     return ""
 
 
 def children(node, name):
+    """Yield direct child elements whose local tag name matches name."""
     return (child for child in node if local_name(child) == name)
 
 
 def child(node, name):
+    """Return the first direct child element matching name, or None."""
     return next(children(node, name), None)
 
 
 def attribute(node, name):
+    """Return an element attribute value matched by local name, or None."""
     if node is not None:
         return next((value for key, value in node.attrib.items() if key.rsplit("}", 1)[-1] == name), None)
     return None
 
 
 def text_runs(node):
+    """Concatenate non-phonetic descendant text runs with ST_Xstring decoding and NFC."""
     if node is None:
         return ""
     fragments = []
@@ -109,6 +114,7 @@ def _decode_excel_text(text):
 
 
 def address(value):
+    """Parse an Excel A1 cell reference into 1-based (row, column) integers."""
     label = str(value or "")
     if not label.isascii():
         raise ValueError("Invalid Excel cell address")
@@ -130,6 +136,7 @@ def address(value):
 
 
 def column_name(number):
+    """Convert a 1-based column index into uppercase Excel column letters."""
     letters = []
     while number:
         number, letter = divmod(number - 1, 26)
@@ -138,14 +145,17 @@ def column_name(number):
 
 
 def a1(row, column):
+    """Format 1-based (row, column) coordinates as an Excel A1 reference."""
     return f"{column_name(column)}{row}"
 
 
 class CellRange(namedtuple("_CellRange", "top left bottom right")):
+    """Immutable 1-based rectangular range of Excel worksheet coordinates."""
     __slots__ = ()
 
     @classmethod
     def parse(cls, value):
+        """Parse an A1 single cell or colon-separated range into a CellRange."""
         start, separator, end = str(value or "").partition(":")
         top, left = address(start)
         bottom, right = top, left
@@ -156,13 +166,16 @@ class CellRange(namedtuple("_CellRange", "top left bottom right")):
         return cls(top, left, bottom, right)
 
     def contains(self, row, column):
+        """Return whether the given 1-based (row, column) lies within this range."""
         return self.top <= row <= self.bottom and self.left <= column <= self.right
 
     def overlaps(self, other):
+        """Return whether this range shares at least one cell with other."""
         return (self.top <= other.bottom and other.top <= self.bottom
                 and self.left <= other.right and other.left <= self.right)
 
     def label(self):
+        """Format this range as A1 for a single cell or A1:B2 for a multi-cell range."""
         start = a1(self.top, self.left)
         end = a1(self.bottom, self.right)
         if start == end:
@@ -172,6 +185,7 @@ class CellRange(namedtuple("_CellRange", "top left bottom right")):
 
 @dataclass(frozen=True)
 class Cell:
+    """Typed value record representing a parsed worksheet cell."""
     text: str
     kind: str
     value: object = None
@@ -182,13 +196,17 @@ class Cell:
 
 @dataclass(frozen=True)
 class Relationship:
+    """Resolved OpenXML relationship entry describing kind, target, and externality."""
     kind: str
     target: str
     external: bool
 
 
 class Package:
+    """Context-managed XLSX ZIP reader with safe XML parsing and relationship resolution."""
+
     def __init__(self, stream):
+        """Open the XLSX archive, validate size and uniqueness, and locate the workbook part."""
         self.archive = ZipFile(stream)
         try:
             parts = self.archive.infolist()
@@ -207,12 +225,15 @@ class Package:
             raise
 
     def __enter__(self):
+        """Return the opened Package instance for use in a context manager."""
         return self
 
     def __exit__(self, *_):
+        """Close the underlying ZIP archive on context exit."""
         self.archive.close()
 
     def xml(self, name):
+        """Parse an archive XML part safely with DTDs and external entities disabled."""
         with self.archive.open(name) as stream:
             parser = etree.XMLParser(resolve_entities=False, load_dtd=False, no_network=True)
             root = etree.parse(stream, parser).getroot()
@@ -221,6 +242,7 @@ class Package:
         return root
 
     def sheet_events(self, name):
+        """Stream worksheet element events while freeing processed row nodes from memory."""
         tags = ("row", "mergeCell", "hyperlink", "drawing", "picture", "tablePart", "pivotTablePart",
                 "legacyDrawing", "legacyDrawingHF", "oleObject", "control")
         with self.archive.open(name) as stream:
@@ -240,6 +262,7 @@ class Package:
                         del parent[0]
 
     def relationships(self, part):
+        """Load and normalize target paths from the .rels file associated with part."""
         if part:
             path = PurePosixPath(part)
             rels_path = str(path.parent / "_rels" / (path.name + ".rels"))
@@ -266,6 +289,7 @@ class Package:
         return result
 
     def read(self, part, *, limit):
+        """Read raw bytes for an archive part after enforcing the byte size limit."""
         if self.parts[part].file_size > limit:
             raise ValueError("XLSX object exceeds the input size limit")
         return self.archive.read(part)
@@ -308,6 +332,7 @@ def row_cells(node, previous_row):
 
 @lru_cache(maxsize=512)
 def currency_unit(value):
+    """Detect a known currency code or symbol inside a number format or header string."""
     text = value or ""
     parts = text.split("[$")
     if len(parts) > 1:
@@ -337,6 +362,7 @@ def currency_unit(value):
 
 @lru_cache(maxsize=256)
 def _format_sections(number_format):
+    """Split an Excel number format string on unescaped top-level semicolons."""
     sections = []
     start = cursor = 0
     closer = ""
@@ -364,6 +390,7 @@ _FORMAT_COMPARISONS = ((">=", operator.ge), ("<=", operator.le), ("<>", operator
 
 @lru_cache(maxsize=256)
 def _format_condition(section):
+    """Extract a leading bracketed comparison condition from a format section, if any."""
     tail = section
     while tail.startswith("["):
         condition, end, tail = tail[1:].partition("]")
@@ -382,6 +409,7 @@ def _format_condition(section):
 
 
 def _number_section(number_format, number):
+    """Select the active Excel format section for a numeric value."""
     sections = _format_sections(number_format)[:3]
     conditions = [_format_condition(section) for section in sections]
     if any(conditions):
@@ -398,6 +426,7 @@ def _number_section(number_format, number):
 
 @lru_cache(maxsize=256)
 def _number_pattern(number_format):
+    """Strip literals and modifiers from a format section and detect elapsed time tokens."""
     pattern = []
     elapsed = False
     cursor = 0
@@ -424,6 +453,7 @@ def _number_pattern(number_format):
 
 
 def _decimal_text(value, places=None):
+    """Format a Decimal as a fixed-point string with optional HALF_UP rounding."""
     if places is not None:
         with localcontext() as context:
             context.rounding = ROUND_HALF_UP
@@ -432,6 +462,7 @@ def _decimal_text(value, places=None):
 
 
 def _percentage_text(number, pattern):
+    """Format a Decimal ratio as a percentage matching the pattern's precision."""
     places = required = 0
     for char in pattern.partition(".")[2]:
         if char not in "0#?":
@@ -448,6 +479,7 @@ def _percentage_text(number, pattern):
 
 
 def _temporal(number, pattern, date1904, elapsed):
+    """Convert an Excel serial number into a duration, datetime, date, or time Cell."""
     if elapsed:
         return Cell(_decimal_text(number * 86400) + " s", "duration", str(number * 86400), "s")
     is_time = "h" in pattern or "s" in pattern
@@ -475,6 +507,7 @@ def _temporal(number, pattern, date1904, elapsed):
 
 
 def parse_cell(node, shared, number_formats, date1904):
+    """Parse a worksheet XML cell element into a typed Cell using shared strings and styles."""
     style = int(node.get("s", "0"))
     if child(node, "f") is not None:
         return Cell("", "skipped", style=style)
@@ -545,6 +578,7 @@ def parse_cell(node, shared, number_formats, date1904):
 
 
 def read_styles(root):
+    """Extract per-xf number format codes and bold xf indices from styles.xml."""
     formats = dict(_BUILTIN_FORMATS)
     definitions = child(root, "numFmts")
     if definitions is not None:

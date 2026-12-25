@@ -407,8 +407,8 @@ chunking:
       - model_warning_count
       - reviewed_pages
     tracked_packages: [python-docx, tokenizers, PyMuPDF, Pillow]
-    code_snapshot_excluded_parts: [tests]
-    code_snapshot_excluded_files: [golden_suite.py]
+    code_snapshot_excluded_parts: []
+    code_snapshot_excluded_files: []
     default_llm_max_tokens: "65536"
     speed_min_elapsed: 0.001
   cache:
@@ -775,16 +775,6 @@ chunking:
       min_heading_level: 1
       max_heading_level: 9
       allowed_image_details: [null, auto, high, low]
-    preflight:
-      roles: [text, vision, vision_review, decision]
-      required_roles: [text, vision]
-      probe_timeout_cap: 30
-      probe_max_tokens: 4096
-      vision_probe_width: 256
-      vision_probe_height: 96
-      vision_probe_font_size: 42
-      vision_probe_pos: [32, 12]
-      canary_value: 42
   rules:
     schema:
       required_universal_schema_keys:
@@ -1225,65 +1215,6 @@ chunking:
       annotation_arrays: [heading_levels, relations, contexts, warnings, reading_order]
       relation_types: [continues, answer_to, note_of, exception_to, refers_to]
       transient_image_fields: [ocr_text, nodes, edges, uncertainties, visual_review_passes, draft_sha256, draft_model]
-  golden_suite:
-    source_revision: 1
-    table_facts: [Baseline-27, Final-48]
-    figure_label: Sensor channel R24
-    real_cases:
-      HDSD 05: [Khóa toàn bộ dịch vụ Ngân hàng số, Nhập mã xác nhận 6 số]
-      HDSD 36: [Đề nghị đóng và hủy hạn mức thấu chi, Hạn mức thấu chi đã đóng thành công]
-    source_cases:
-      legal:
-        -
-          - Notice period
-          - "Article 8: Appeals must be filed within 17 days."
-          - "Exception: official holidays are excluded."
-        - [Điều khoản chuyển tiếp, Điều 12 áp dụng từ ngày 01/04/2030., "Ngoại lệ: hồ sơ cũ áp dụng Điều 7."]
-        -
-          - Retention schedule
-          - "Section 9: Retain the archive for 27 months."
-          - "Exception: a preservation order suspends deletion."
-        - [Appeal rules, "Article 14: Submit the appeal within 21 days.", See Article 6 for the only exception.]
-      economics:
-        - [Price index, The reference year is 2020., All observations use the same reference year.]
-        - [Báo cáo giá song ngữ, "Mức thuế là 7,25%.", The tax does not apply to samples.]
-        - [Regional accounts, Amounts are shown in thousands of euros., Negative balances are carried forward.]
-        - [Capacity statistics, Survey coverage reached 82.4%., Percentages are weighted by output.]
-      internal:
-        - [Access requests, Approval requires two reviewers., Do not reuse expired access codes.]
-        - [Quy trình nội bộ, "Bước 2: Chọn Xác nhận.", Chỉ quản trị viên được đặt lại quyền.]
-        - [Incident runbook, Notify the on-call lead within 12 minutes., Use incident channel OPS-42.]
-        - [Warehouse instructions, Set the scanner to inventory mode., "Step 3: Select Confirm inventory."]
-      technical:
-        - [Calibration, Maximum deviation is 0.08 mm., Recalibrate after any mechanical adjustment.]
-        - [Electrical safety, Do not exceed 48 V DC., Disconnect power before opening the panel.]
-        - [Cooling specification, The inlet temperature must remain below 38 °C., Valve B must remain open.]
-        - [Pressure limits, Maintain at least 2.5 bar., Stop the pump if the relief valve opens.]
-      academic:
-        - [Sampling method, The study retained 312 observations., Appendix C explains the exclusion criteria.]
-        - [研究データ, 調査期間は30日です。, 対照群は20人です。]
-        - [Methods and results, The confidence level is 95%., The null hypothesis was retained.]
-        - [Laboratory report, The specimen mass is 8.25 g., Report mass in grams.]
-      banking:
-        - [Loan schedule, Interest accrues at 6.75% per annum., Fee waivers apply to the first payment only.]
-        - [Quy định phí, Phí xử lý là 35.000 đồng., Khoản phí áp dụng một lần cho mỗi yêu cầu.]
-        - [Transfer help, "The daily transfer limit is 250,000 VND.", Select Review transfer before confirming.]
-        - [Account controls, Choose Lock card for this device., Enter the six-digit confirmation code.]
-    render:
-      pdf_font: china-ss
-      pdf_dpi: 144
-      pdf_title_box: [42, 30, 553, 90]
-      pdf_title_fontsize: 22
-      pdf_default_fontsize: 15
-      pdf_caption_text: Figure 1. Instrument panel.
-      word_figure_width: 400
-      word_figure_height: 80
-      word_figure_fontsize: 22
-      word_figure_pos: [16, 45]
-      word_equation: x+y=17
-      word_table_header: Reported measurement
-      word_table_rows: [Initial, Final]
-      pdf_table_headers: [Period, Observed result]
   contextual_enrichment:
     cache_namespace: contextual_retrieval_v2
     max_tokens: 2200
@@ -1296,7 +1227,6 @@ embedding:
   embedding_dim: 1024
   batch_size: 32
   normalize_embeddings: true
-  device: cuda
   cache_enabled: true
   cache_db_path: agent_banking/vector_db/embedding_cache.db
   sqlite_timeout_sec: 30.0
@@ -1631,7 +1561,6 @@ guardrails:
   enable_semantic_guardrail: true
   semantic_similarity_threshold: 0.88
   enable_indirect_injection_scan: true
-  require_index_ready: true
   max_loan_amount_vnd: 50000000000
   max_loan_tenure_months: 360
   min_savings_amount_vnd: 1000000
@@ -1641,7 +1570,6 @@ guardrails:
     benign_min_score: 0.72
     benign_attack_margin: 0.02
     similarity_round_digits: 4
-    default_embedding_dim: 1024
     query_prefix: "query: "
   indirect_injection:
     nospace_min_length: 10

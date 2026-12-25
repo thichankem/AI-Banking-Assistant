@@ -46,6 +46,7 @@ _PARSER_RULES = settings.get("tools.query_rules.financial_param_parser", {})
 
 
 def _finite_number(value) -> bool:
+    """Return True if value is an int or float representing a finite number (excluding bool)."""
     if type(value) not in (int, float):
         return False
     try:
@@ -111,7 +112,7 @@ def calculate_savings_profit(amount_vnd: float, term_months: int) -> dict:
     if type(term_months) is not int or term_months <= 0 or not _finite_number(term_months):
         return {
             "status": "ERROR",
-            "message": "Kỳ hạn gửi phải là số tháng nguyên lớn hơn 0.",
+            "message": "Deposit term must be a positive integer number of months.",
         }
 
     sav_cfg = _DATA["savings_profit"]
@@ -124,7 +125,7 @@ def calculate_savings_profit(amount_vnd: float, term_months: int) -> dict:
     interest_earned = amount_vnd * (rate / 100.0) * (term_months / 12.0)
     total_received = amount_vnd + interest_earned
     if not _finite_number(interest_earned) or not _finite_number(total_received):
-        return {"status": "ERROR", "message": "Giá trị tính toán vượt phạm vi số được hỗ trợ."}
+        return {"status": "ERROR", "message": "Calculated value exceeds the supported numeric range."}
 
     return {
         "status": "SUCCESS",
@@ -164,7 +165,7 @@ def calculate_loan_amortization(
         }
 
     if not _finite_number(annual_rate_percent) or annual_rate_percent < 0:
-        return {"status": "ERROR", "message": "Lãi suất năm phải là số hữu hạn lớn hơn hoặc bằng 0."}
+        return {"status": "ERROR", "message": "Annual interest rate must be a finite number greater than or equal to 0."}
 
     preview_months = int(_DATA["loan_amortization"]["preview_leading_months"])
     monthly_principal = principal_vnd / float(term_months)
@@ -175,7 +176,7 @@ def calculate_loan_amortization(
     total_interest = principal_vnd * monthly_rate * ((term_months + 1) / 2)
     total_payable = principal_vnd + total_interest
     if not _finite_number(total_interest) or not _finite_number(total_payable):
-        return {"status": "ERROR", "message": "Giá trị tính toán vượt phạm vi số được hỗ trợ."}
+        return {"status": "ERROR", "message": "Calculated value exceeds the supported numeric range."}
     schedule_preview = []
     sample_months = list(range(1, min(preview_months, term_months) + 1))
     if term_months > preview_months:
@@ -283,7 +284,7 @@ def create_support_ticket(
         draft.update(issue_type=result["issue_type"], description=result["description"])
         return {
             **result, "status": "draft", "ticket_id": "", "created_at": "",
-            "message": "Đã chuẩn bị bản nháp. Mở phiếu hỗ trợ để kiểm tra nội dung và tự gửi.",
+            "message": "Draft prepared. Open the Support panel to review the details and submit it.",
         }
     ticket_id = f"{cfg['ticket_id_prefix']}{int(time.time())}"
     return {
@@ -294,10 +295,12 @@ def create_support_ticket(
 
 
 def _clean_token_number_str(token: str) -> str:
+    """Strip configured numeric punctuation and dots from a numeric token string."""
     return strip_numeric_punctuation(token, _PARSER_RULES["strip_punctuation"] + ".")
 
 
 def _parse_float_or_int(tok: str, *, prefer_decimal: bool = False) -> float | None:
+    """Parse a localized numeric token after stripping leading '+' and trailing '%'."""
     number = tok.strip().removeprefix("+").removesuffix("%")
     return parse_localized_number(number, prefer_decimal=prefer_decimal)
 
@@ -336,6 +339,7 @@ _IDENTIFIER_LABELS = (
 
 
 def _financial_words(text):
+    """Tokenize text into words, splitting numeric range dashes and attached units."""
     words = []
     range_units = {*_PARSER_RULES["month_tokens"], *_PARSER_RULES["year_tokens"], "%"}
     for token in numeric_words(text, _PARSER_RULES["strip_punctuation"] + ".", keep_slash=True):
@@ -371,6 +375,7 @@ def _financial_words(text):
 
 
 def _has_range_start(words, index, units):
+    """Return True when the token before index starts a numeric range separated by a marker."""
     if index < 2 or words[index - 1] not in _RANGE_MARKERS:
         return False
     start = index - 2

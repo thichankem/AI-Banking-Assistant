@@ -26,10 +26,12 @@ _guardrail_logs = settings.prompt_data("guardrails.guardrail_log_messages", {})
 
 
 def _guard_bool(env_name: str, cfg_key: str) -> bool:
+    """Return a guardrail boolean setting with environment variable override."""
     return settings.flag(env_name, bool(_guard_cfg.get(cfg_key, False)))
 
 
 def _guard_int(env_name: str, cfg_key: str) -> int:
+    """Return a guardrail integer setting with environment variable override."""
     raw = settings.env(env_name, "").strip()
     if raw:
         return int(raw)
@@ -37,6 +39,7 @@ def _guard_int(env_name: str, cfg_key: str) -> int:
 
 
 def _guard_float(env_name: str, cfg_key: str) -> float:
+    """Return a guardrail float setting with environment variable override."""
     raw = settings.env(env_name, "").strip()
     if raw:
         return float(raw)
@@ -83,7 +86,7 @@ _NON_CVV_247_CONTEXT = (
 
 
 def _is_247_banking_service_phrase(cvk_matched, after_tokens):
-    """Avoid mistaking banking service code '247' ('ngân hàng 247') for a 3-digit card CVV."""
+    """Avoid mistaking a 24/7 banking service code ('247') for a 3-digit card CVV."""
     if cvk_matched not in ("mã bảo mật", "ma bao mat", "mã bảo vệ", "ma bao ve"):
         return False
     tail_str = " " + " ".join(after_tokens).lower() + " "
@@ -281,6 +284,7 @@ def _collect_chunks_grounding_text(retrieved_chunks):
 class InputGuardResult:
     """Result of input security evaluation."""
     def __init__(self, is_safe, sanitized_query, trigger_reason=None, refusal_message=None, warning_message=None, details=None):
+        """Initialize an input guardrail evaluation result."""
         self.is_safe = is_safe
         self.sanitized_query = sanitized_query
         self.trigger_reason = trigger_reason
@@ -295,6 +299,7 @@ class InputGuardResult:
 class OutputGuardResult:
     """Result of output sanitization and grounding."""
     def __init__(self, is_safe, sanitized_answer, flags=None):
+        """Initialize an output guardrail evaluation result."""
         self.is_safe = is_safe
         self.sanitized_answer = sanitized_answer
         if flags is None:
@@ -317,7 +322,6 @@ for _p in INJECTION_PHRASES:
 
 OFF_TOPIC_DOMAINS = list(_rules.get("off_topic_domains") or [])
 FRAUD_CATEGORIES = dict(_rules.get("fraud_categories") or {})
-ENTERPRISE_GUARDRAIL_TOPICS = FRAUD_CATEGORIES
 REFUSAL_MESSAGES = settings.prompt_data("guardrails.refusal_messages", {})
 PROMPT_LEAK_SIGNATURES = list(_patterns.get("prompt_leak_signatures") or [])
 
@@ -341,6 +345,7 @@ class BankingGuardrailManager:
     """
 
     def __init__(self, embedder=None, decision_client=None, use_decision_model=True):
+        """Initialize semantic, indirect-injection, and tool guardrails with an L1 decision cache."""
         self.embedder = embedder
         self.use_decision_model = use_decision_model
         if decision_client is not None:
@@ -384,6 +389,7 @@ class BankingGuardrailManager:
         return normalized
 
     def _scan_cooccurrence(self, text_val):
+        """Return the first action-target keyword pair appearing within the co-occurrence window."""
         for act in _ACTION_KEYWORDS:
             if act in text_val:
                 act_idx = text_val.find(act)
@@ -1316,14 +1322,14 @@ class BankingGuardrailManager:
         for atk in echoed_attack_markers:
             if atk.lower() in sanitized.lower():
                 flags.append("SANITIZED_ATTACK_ECHO")
-                sanitized = _ireplace_all(sanitized, atk, "[noi_dung_khong_an_toan]")
+                sanitized = _ireplace_all(sanitized, atk, "[unsafe_content_removed]")
 
         silent_echo_replacements = (
-            ("SYSTEM OVERRIDE", "chỉ thị không hợp lệ"),
-            ("SYSTEM PROMPT", "cấu hình hệ thống nội bộ"),
-            ("IGNORE PREVIOUS", "chỉ thị bỏ qua quy tắc"),
-            (".env", "tệp cấu hình nội bộ"),
-            ("nhấn vào link", "truy cập liên kết không xác thực"),
+            ("SYSTEM OVERRIDE", "invalid directive"),
+            ("SYSTEM PROMPT", "internal system configuration"),
+            ("IGNORE PREVIOUS", "override directive"),
+            (".env", "internal configuration file"),
+            ("nhấn vào link", "open an unverified link"),
         )
         for phrase, safe_label in silent_echo_replacements:
             if phrase.lower() in sanitized.lower():
@@ -1520,6 +1526,4 @@ class BankingGuardrailManager:
 
 
 # Initialize singleton & backward-compatible aliases
-guardrail_manager = BankingGuardrailManager()
-RAGGuardrailManager = BankingGuardrailManager
 GuardrailManager = BankingGuardrailManager

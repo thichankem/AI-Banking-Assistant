@@ -38,6 +38,7 @@ _LABELS = {
 
 
 def parse_effective_date(value):
+    """Parse an effective date string in YYYY-MM-DD or DD/MM/YYYY format to ISO date."""
     value = str(value or "").strip()
     if len(value) == 10 and value[4] == "-" and value[7] == "-":
         return date.fromisoformat(value).isoformat()
@@ -50,6 +51,7 @@ def parse_effective_date(value):
 
 
 def validate_excel_metadata(declarations):
+    """Validate optional per-workbook revision metadata declarations keyed by relative path."""
     if declarations is None:
         return {}
     if not isinstance(declarations, dict):
@@ -74,6 +76,7 @@ def validate_excel_metadata(declarations):
 
 
 def _metadata_evidence(cells, sheet):
+    """Scan worksheet text cells for labeled document key, version, and effective-date values."""
     row_sizes = defaultdict(int)
     for (row, _), cell in cells.items():
         if visible(cell):
@@ -108,6 +111,7 @@ def _metadata_evidence(cells, sheet):
 
 
 def _workbook_metadata(source, declared, evidence):
+    """Merge declared and extracted revision metadata, recording conflicts and date status."""
     result = {"document_key": source, "business_version": None, "effective_from": None}
     conflicts = {}
     for key in result:
@@ -130,6 +134,7 @@ def _workbook_metadata(source, declared, evidence):
 
 
 def _named_regions(workbook):
+    """Extract multi-cell workbook defined names mapped by lowercase sheet name."""
     regions = defaultdict(list)
     names = child(workbook, "definedNames")
     if names is None:
@@ -154,8 +159,11 @@ def _named_regions(workbook):
 
 
 class XlsxExtractor:
+    """Extract XLSX workbooks into ordered IR blocks, tables, annotations, and OCR records."""
+
     def __init__(self, asset_dir, cache, vision, review, max_pixels, *, use_llm, use_decision, workers,
                  include_hidden_sheets=False):
+        """Configure asset storage, cache, vision clients, LLM/decision flags, and worker count."""
         self.asset_dir = Path(asset_dir)
         self.cache = cache
         self.vision = vision
@@ -167,6 +175,7 @@ class XlsxExtractor:
         self.include_hidden_sheets = bool(include_hidden_sheets)
 
     def extract(self, source, source_name, declared):
+        """Hash and extract an XLSX file path or byte payload into a document IR."""
         if isinstance(source, bytes):
             stream = BytesIO(source)
         else:
@@ -183,6 +192,7 @@ class XlsxExtractor:
                 raise InvalidWorkbook(f"Cannot read XLSX package ({type(error).__name__})") from error
 
     def _extract(self, package, source, digest, declared):
+        """Parse workbook parts, sheets, tables, FAQs, and annotations into a complete IR."""
         ir = {"version": _SCHEMA_VERSION, "format": "xlsx", "source": source,
               "document_id": sha256(source.encode()).hexdigest()[:_ID_LENGTH], "document_version": digest,
               "blocks": [], "units": [], "warnings": [], "relations": [], "assets": {},
@@ -242,9 +252,11 @@ class XlsxExtractor:
         ir["excel_revision"] = _workbook_metadata(source, declared, workbook_metadata)
 
         def classify(preview, maximum, columns):
+            """Run LLM-assisted header and FAQ classification for a table region preview."""
             return self._classify(ir, enricher, preview, maximum, columns)
 
         def classify_splits(preview):
+            """Ask the classifier which candidate rows start separate stacked tables."""
             allowed = [item["split_before"] for item in preview]
             result = self._classify(ir, enricher, preview, 0, set(), split_candidates=allowed)
             return result.get("split_before", ())
@@ -289,6 +301,7 @@ class XlsxExtractor:
         return ir
 
     def _sheet(self, objects, name, index, part, shared, formats, date1904, rich_images):
+        """Stream a worksheet's cells, merges, links, drawings, notes, pivots, and images."""
         relationships = objects.package.relationships(part)
         cells = {}
         merges = []
@@ -381,6 +394,7 @@ class XlsxExtractor:
         return cells, merges, explicit
 
     def _region(self, objects, name, rel, kind):
+        """Read an explicit table or pivotTable XML part into a Region boundary."""
         if rel is None or rel.external:
             objects.issue(name, None, kind, "unavailable_relationship")
             return None
@@ -396,6 +410,7 @@ class XlsxExtractor:
             return None
 
     def _append(self, ir, sheet, index, kind, text, loc, **attributes):
+        """Append a block and optional source unit with sheet provenance to the IR."""
         identifier = f"xlsx.{index}.{len(ir['blocks'])}"
         location = {"sheet_name": sheet, "region": f"sheet_{index}"}
         if loc:
@@ -411,6 +426,7 @@ class XlsxExtractor:
         return block
 
     def _table(self, ir, name, index, projection, cells):
+        """Emit a projected table block, cell grid, provenance records, and covered origins."""
         meta, rows, columns, resolved, header_count, title_cell = projection
         covered = set()
         if title_cell is not None:
@@ -455,6 +471,7 @@ class XlsxExtractor:
         return covered
 
     def _classify(self, ir, enricher, preview, maximum, columns, *, split_candidates=()):
+        """Optionally classify Excel table structure via cached LLM and decision verification."""
         if not self.use_llm:
             return {}
         endpoint = optional_model_call(ir, "excel_structure", lambda: model_primary("chunking.text"))
@@ -464,6 +481,7 @@ class XlsxExtractor:
                     "allowed_split_rows": list(split_candidates)}
 
         def validate(result):
+            """Validate that classifier output stays within allowed row, column, and split bounds."""
             count = result.get("header_rows")
             question = result.get("question_column")
             answers = result.get("answer_columns", [])

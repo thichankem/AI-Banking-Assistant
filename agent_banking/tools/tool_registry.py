@@ -26,6 +26,7 @@ _TOOL_RUNTIME_OVERRIDES = dict(_TOOLS_RUNTIME.get("tool_overrides") or {})
 
 
 def _tool_override(mapping: dict, name: str) -> dict:
+    """Return a shallow copy of the override dict for tool name, or an empty dict."""
     entry = mapping.get(name)
     if isinstance(entry, dict):
         return dict(entry)
@@ -35,6 +36,7 @@ _TYPE_CONVERTERS = {"float": float, "int": int, "str": str, "bool": bool}
 
 
 def _build_builtin_args(raw_map: dict) -> dict:
+    """Compile config-defined built-in argument specs into (default, converter[, alias]) tuples."""
     built = {}
     for tool_name, arg_specs in raw_map.items():
         tool_entry = {}
@@ -65,6 +67,7 @@ logger = logging.getLogger(__name__)
 
 
 def tool_input_schema(spec: dict) -> dict:
+    """Return the tool's JSON input schema, supporting legacy serialized 'parameters' specs."""
     if "inputSchema" in spec:
         return spec["inputSchema"]
     # Turns paused before the migration retain their serialized catalog.
@@ -72,20 +75,22 @@ def tool_input_schema(spec: dict) -> dict:
 
 
 def tool_contract(spec: dict) -> dict:
+    """Extract only public tool contract fields and inputSchema for external exposure."""
     contract = {key: spec[key] for key in PUBLIC_FIELDS if key in spec}
     contract["inputSchema"] = tool_input_schema(spec)
     return contract
 
 
 class ToolInputError(ValueError):
-    pass
+    """Raised when tool arguments fail schema validation or guardrail checks."""
 
 
 class ToolOutputError(ValueError):
-    pass
+    """Raised when a tool handler returns non-JSON, non-object, or schema-invalid output."""
 
 
 def _legacy_value(value, convert):
+    """Convert legacy batch tool arguments strictly to bool, int, float, or str types."""
     if convert is bool:
         if isinstance(value, str):
             value = value.strip().casefold()
@@ -106,20 +111,26 @@ def _legacy_value(value, convert):
 
 
 def is_extension(spec: dict) -> bool:
+    """Return True if the tool handler resides in the extensions module namespace."""
     return spec["handler"]["module"].startswith(EXTENSIONS_MODULE + ".")
 
 
 class BankingToolRegistry:
+    """Discover, validate, expose, guard, and execute built-in and extension banking tools."""
+
     def __init__(self, tools_dir=None, pipeline_instance=None):
+        """Initialize the registry with an optional tools directory and RAG pipeline instance."""
         self.tools_dir = _DEFAULT_TOOLS_DIR
         if tools_dir is not None:
             self.tools_dir = Path(tools_dir)
         self.pipeline_instance = pipeline_instance
 
     def _uses_default_dir(self) -> bool:
+        """Return True when the registry points at the built-in tools directory."""
         return self.tools_dir.resolve() == _DEFAULT_TOOLS_DIR
 
     def _extension_file(self, spec: dict) -> Path:
+        """Resolve and verify the non-symlink Python file implementing an extension tool."""
         handler = spec["handler"]
         stem = handler["module"].removeprefix(EXTENSIONS_MODULE + ".")
         if not public_name(stem) or not public_name(handler.get("function")):
@@ -131,6 +142,7 @@ class BankingToolRegistry:
         return path.resolve()
 
     def _validate(self, spec: dict) -> None:
+        """Validate tool schemas, annotations, local policy, and handler bindings."""
         check_parameters(spec.get("inputSchema"))
         if spec["inputSchema"].get("additionalProperties") is not False:
             raise ValueError("Tool input must reject undeclared arguments")
@@ -185,6 +197,7 @@ class BankingToolRegistry:
             raise ValueError("Extension handler needs a top-level function")
 
     def snapshot(self) -> dict:
+        """Load, apply built-in overrides, and validate all tool packages under tools_dir."""
         root = self.tools_dir.resolve()
         if not root.is_dir():
             return {}
@@ -220,6 +233,7 @@ class BankingToolRegistry:
         return tools
 
     def list_tools(self) -> list[dict]:
+        """Return summary metadata entries for all currently valid tools."""
         return [
             {
                 "name": name, "display_name": spec.get("title", name),
@@ -229,9 +243,11 @@ class BankingToolRegistry:
         ]
 
     def get_tool_definition(self, name: str) -> dict | None:
+        """Return the full validated specification dict for tool name, or None."""
         return self.snapshot().get(name)
 
     def get_tool_specs(self) -> list[dict]:
+        """Return OpenAI-style function-calling tool definitions for all valid tools."""
         return [
             {"type": "function", "function": {
                 "name": name, "description": spec.get("description", ""), "parameters": tool_input_schema(spec)
@@ -245,6 +261,7 @@ class BankingToolRegistry:
 
     @staticmethod
     def _prepare_arguments(spec: dict, params: dict, *, legacy_batch: bool) -> dict:
+        """Validate, optionally convert legacy args, and guardrail-sanitize tool input parameters."""
         if not isinstance(params, dict):
             raise ToolInputError("Tool arguments must be an object")
         name = spec["name"]
@@ -278,6 +295,7 @@ class BankingToolRegistry:
         return safe_params
 
     def _invoke(self, spec: dict, params: dict):
+        """Dispatch validated parameters to the RAG tool, built-in module, or verified extension function."""
         name = spec["name"]
         handler = spec["handler"]
         if handler == RAG_HANDLER:
@@ -304,6 +322,7 @@ class BankingToolRegistry:
         return function(**params)
 
     def execute_tool(self, name: str, params: dict, *, definition=None, legacy_batch=False) -> dict:
+        """Validate inputs, invoke the tool, verify JSON/schema output, and return a status envelope."""
         start = time.perf_counter()
         spec = definition
         if spec is None:

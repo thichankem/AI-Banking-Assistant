@@ -23,6 +23,7 @@ _MANIFEST_FILENAME = _PUBLICATION_ROOT_FILES[0]
 
 @contextmanager
 def publication_lock(output):
+    """Hold a non-blocking exclusive file lock on the publication output directory."""
     directory = Path(output)
     directory.mkdir(parents=True, exist_ok=True)
     descriptor = os.open(directory / _LOCK_FILENAME, os.O_CREAT | os.O_RDWR, 0o600)
@@ -63,6 +64,7 @@ def _publication_cleanup_candidates(output_dir):
         raise ValueError("Output cleanup requires a directory")
 
     def matches_hash_name(path, extension, widths):
+        """Return whether the filename matches the expected hex-segment layout and extension."""
         segments = path.stem.split("_")
         return path.suffix == extension and tuple(map(len, segments)) == widths and all(
             character in "0123456789abcdef" for segment in segments for character in segment
@@ -114,12 +116,14 @@ def _publication_cleanup_candidates(output_dir):
 
 
 def _is_indirection(info):
+    """Return whether stat metadata indicates a symlink or Windows reparse point."""
     return stat.S_ISLNK(info.st_mode) or bool(
         getattr(info, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
     )
 
 
 def _check_publication_file(root, path):
+    """Ensure a candidate publication path is a regular, non-redirected file under root."""
     info = path.lstat()
     if (_is_indirection(info) or not stat.S_ISREG(info.st_mode)
             or path.resolve(strict=True) != path or not path.is_relative_to(root)):
@@ -127,6 +131,7 @@ def _check_publication_file(root, path):
 
 
 def _remove_obsolete_publication_files(root, previous_files, active_files):
+    """Delete prior publication files that are no longer referenced by the active snapshot."""
     for path in sorted(previous_files - active_files):
         try:
             _check_publication_file(root, path)
@@ -138,6 +143,7 @@ def _remove_obsolete_publication_files(root, previous_files, active_files):
 
 
 def file_hash(path):
+    """Return the lowercase SHA-256 hex digest of a file read in blocks."""
     hasher = hashlib.sha256()
     with Path(path).open("rb") as stream:
         for block in iter(lambda: stream.read(_FILE_HASH_BLOCK_SIZE), b""):
@@ -146,10 +152,12 @@ def file_hash(path):
 
 
 def atomic_json(path, value):
+    """Atomically serialize a value as UTF-8 indented JSON."""
     atomic_bytes(path, json.dumps(value, ensure_ascii=False, indent=2).encode("utf-8"))
 
 
 def atomic_bytes(path, value):
+    """Write bytes to a sibling temporary file, fsync, and atomically replace path."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     descriptor, temporary = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=path.parent)
@@ -165,10 +173,12 @@ def atomic_bytes(path, value):
 
 
 def content_hash(value):
+    """Return the SHA-256 hex digest of a canonically sorted UTF-8 JSON value."""
     return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
 
 
 def read_verified_json(path, digest):
+    """Read a JSON file after confirming its raw bytes match the expected SHA-256 digest."""
     data = path.read_bytes()
     if hashlib.sha256(data).hexdigest() != digest:
         raise ValueError("Publication checksum mismatch: " + path.name)
@@ -176,6 +186,7 @@ def read_verified_json(path, digest):
 
 
 def report(message):
+    """Print a status message immediately, escaping characters unsupported by stdout."""
     try:
         print(message, flush=True)
     except UnicodeEncodeError:

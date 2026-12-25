@@ -15,7 +15,7 @@ parameters_schema:
       default: false
     has_cccd_chip_nfc:
       type: boolean
-      description: Customer has verified chip-embedded citizen identity card (CCCD gắn chip) via NFC
+      description: Customer has verified chip-embedded citizen identity card via NFC
       default: true
   required:
   - transaction_amount

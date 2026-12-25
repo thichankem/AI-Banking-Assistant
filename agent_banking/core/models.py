@@ -33,18 +33,23 @@ _DEEP_PROFILE = _MODELS_CFG["deep_profile"]
 
 
 def auto_routing_enabled():
+    """Return True when the configured auto-routing environment flag is truthy."""
     return settings.env(_AUTO_ROUTING_ENV, "").strip().lower() in _TRUTHY
 
 
 def model_configured(candidate):
+    """Return True when candidate has non-empty model name, URL, and API key."""
     return bool(candidate.model and candidate.url and candidate.api_key)
 
 
 def _profile(endpoint, prefix, profile, protocol):
+    """Build and validate a routed ModelEndpoint profile from prefixed environment variables."""
     def setting(name, default):
+        """Read a stripped environment setting under prefix with a string default."""
         return settings.env(prefix + "_" + name, str(default)).strip()
 
     def enabled(name, default):
+        """Parse a strict boolean environment setting under prefix."""
         value = setting(name, str(default).lower()).lower()
         if value in _TRUTHY:
             return True
@@ -108,6 +113,7 @@ def _profile(endpoint, prefix, profile, protocol):
 
 
 def _routed_chain(module, chain):
+    """Construct the standard and optional deep-profile endpoint chain for a routed module."""
     prefix, protocol = ROUTED_MODULES[module]
     base = ModelEndpoint(_DEFAULT_PROFILE, "", "", "", protocol=protocol)
     if chain:
@@ -137,6 +143,7 @@ def _routed_chain(module, chain):
 
 
 def _value(spec, name, default=""):
+    """Resolve a field from a model spec directly, via env var names, or via its default."""
     if name in spec:
         return spec[name]
     names = spec.get(name + "_env", ())
@@ -150,6 +157,7 @@ def _value(spec, name, default=""):
 
 
 def _chunking_specs(role_name: str) -> tuple[list[dict], dict]:
+    """Build endpoint specs and validation rules for a chunking model role."""
     chunk_models = settings.get("chunking.models", {})
     defaults = chunk_models["endpoint_defaults"]
     role_key = role_name.lower() + "_models"
@@ -178,6 +186,7 @@ def _chunking_specs(role_name: str) -> tuple[list[dict], dict]:
 
 
 def _chunking_endpoint_enabled(spec: dict, validation: dict) -> bool:
+    """Return True when a chunking endpoint's *_ENABLED env flag permits it."""
     variable = spec["prefix"] + "_ENABLED"
     allowed = tuple(validation["boolean_true"]) + tuple(validation["boolean_false"])
     value = settings.env(variable, "true").strip().lower()
@@ -187,14 +196,17 @@ def _chunking_endpoint_enabled(spec: dict, validation: dict) -> bool:
 
 
 def _chunking_endpoint_options(spec: dict, validation: dict) -> dict:
+    """Parse and validate runtime options for a chunking model endpoint from env vars."""
     prefix = spec["prefix"]
     bool_true = tuple(validation["boolean_true"])
     allowed_bools = bool_true + tuple(validation["boolean_false"])
 
     def option(suffix, default):
+        """Read a stripped environment option for the endpoint prefix."""
         return settings.env(prefix + "_" + suffix, str(default)).strip()
 
     def boolean(suffix, default):
+        """Parse a validated boolean option for the endpoint prefix."""
         value = option(suffix, str(default).lower()).lower()
         if value not in allowed_bools:
             raise ValueError(prefix + "_" + suffix + " must be true or false")
@@ -242,6 +254,7 @@ def _chunking_endpoint_options(spec: dict, validation: dict) -> dict:
 
 
 def get_model_chain(module, primary=None, *, routed=None):
+    """Resolve and validate the ordered list of ModelEndpoint candidates for module."""
     if routed is None:
         routed = auto_routing_enabled()
     config_module = module
@@ -365,6 +378,7 @@ def chain_fingerprint(module, primary=None, *, routed=None):
 
 
 def model_primary(module):
+    """Return the first configured candidate (or head candidate) for module, raising if empty."""
     chain = get_model_chain(module)
     if not chain:
         raise ModelFallbackError(module, [(_MESSAGES["empty_chain_source"], _MESSAGES["empty_chain_reason"])])

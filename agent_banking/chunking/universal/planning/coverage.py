@@ -5,6 +5,7 @@ from .table_rendering import table_fragment_data
 
 
 def validate_coverage(planner):
+    """Verify every non-excluded IR text unit, table row, and image occurrence is preserved."""
     validate_exact_locations(planner)
     ids = {chunk["chunk_id"] for chunk in planner.chunks}
     if len(ids) != len(planner.chunks):

@@ -1,6 +1,6 @@
 /**
  * A-Bank Debug & Tracing Inspector UI
- * Tuân thủ 100%: 0% Regex Law & Zero Ternary Law.
+ * Follows 0% Regex and Zero Ternary coding standards.
  */
 
 (function () {
@@ -336,15 +336,15 @@
             }
         }
 
-        let scopeLabel = "Phiên hiện tại";
+        let scopeLabel = "Current session";
         if (state.scope === "all") {
-            scopeLabel = "Toàn hệ thống";
+            scopeLabel = "All sessions";
         }
-        dom.sidebarMeta.textContent = scopeLabel + " · " + filtered.length + "/" + state.traces.length + " trace (Đang chạy: " + state.activeCount + ")";
+        dom.sidebarMeta.textContent = scopeLabel + " · " + filtered.length + "/" + state.traces.length + " trace(s) (Running: " + state.activeCount + ")";
 
         dom.traceList.replaceChildren();
         if (filtered.length === 0) {
-            const emptyNote = el("div", "debug-sidebar-empty", "Chưa có trace nào phù hợp bộ lọc.");
+            const emptyNote = el("div", "debug-sidebar-empty", "No traces match the current filter.");
             dom.traceList.appendChild(emptyNote);
             return;
         }
@@ -422,17 +422,17 @@
             statusText = "RUNNING";
         }
 
-        let modelsLabel = "Chưa gọi LLM";
+        let modelsLabel = "No LLM calls";
         if (Array.isArray(summary.models_used) && summary.models_used.length > 0) {
             modelsLabel = summary.models_used.join(", ");
         }
         const kpis = [
-            { label: "Tổng độ trễ", value: formatMs(detail.duration_ms), sub: "Entrypoint: " + (detail.entrypoint || "—") },
-            { label: "Tổng Spans", value: String(summary.span_count || 0), sub: "Graph nodes: " + (summary.graph_node_count || 0) },
+            { label: "Total latency", value: formatMs(detail.duration_ms), sub: "Entrypoint: " + (detail.entrypoint || "—") },
+            { label: "Total Spans", value: String(summary.span_count || 0), sub: "Graph nodes: " + (summary.graph_node_count || 0) },
             { label: "LLM Calls", value: String(summary.llm_call_count || 0), sub: modelsLabel },
             { label: "Tokens (In / Out)", value: String(totalTok), sub: inTok + " prompt / " + outTok + " completion" },
             { label: "Tools & RAG", value: (summary.tool_call_count || 0) + " / " + (summary.retriever_call_count || 0), sub: "Parsers: " + (summary.parser_call_count || 0) + " · Citations: " + (summary.citation_count || 0) },
-            { label: "Trạng thái / Lỗi", value: String(statusText), sub: "Span lỗi: " + (summary.error_count || 0) }
+            { label: "Status / Errors", value: String(statusText), sub: "Error spans: " + (summary.error_count || 0) }
         ];
 
         dom.kpiStrip.replaceChildren();
@@ -454,7 +454,7 @@
             { label: "Run ID", val: detail.run_id || "—", copyable: detail.run_id },
             { label: "Session Ref", val: detail.session_ref || "—" },
             { label: "Intent", val: summary.intent || "—" },
-            { label: "Thời điểm", val: detail.timestamp || "—" }
+            { label: "Timestamp", val: detail.timestamp || "—" }
         ];
 
         for (const item of idItems) {
@@ -477,7 +477,7 @@
     function renderSelectedSpanInspector(container, span, detail) {
         container.replaceChildren();
         if (!span) {
-            container.appendChild(el("div", "debug-inspector-empty", "Nhấn vào một span trong Waterfall ở trên để xem toàn bộ thông số, thuộc tính, inputs/outputs và thời gian thực thi."));
+            container.appendChild(el("div", "debug-inspector-empty", "Click any span in the Waterfall above to inspect parameters, attributes, inputs/outputs, and execution timing."));
             return;
         }
 
@@ -494,8 +494,8 @@
         expandAllBtn.type = "button";
         expandAllBtn.setAttribute("aria-expanded", "false");
         expandAllBtn.append(
-            el("span", "debug-expand-label", "Mở rộng tất cả"),
-            el("span", "debug-collapse-label", "Thu gọn tất cả")
+            el("span", "debug-expand-label", "Expand all"),
+            el("span", "debug-collapse-label", "Collapse all")
         );
         const copySpanBtn = el("button", "debug-mini-btn", "Copy Span JSON");
         copySpanBtn.type = "button";
@@ -530,7 +530,7 @@
         const accordionSection = el("div", "debug-accordion-group");
 
         if (attrKeys.length === 0) {
-            accordionSection.appendChild(el("div", "debug-muted-note", "Span này không có thuộc tính bổ sung."));
+            accordionSection.appendChild(el("div", "debug-muted-note", "This span has no additional attributes."));
         } else {
             const scalarRows = [];
             const nestedEntries = [];
@@ -546,7 +546,7 @@
             if (scalarRows.length > 0) {
                 accordionSection.appendChild(
                     buildAccordionItem(
-                        "Thuộc tính cơ bản (" + scalarRows.length + " trường)",
+                        "Scalar attributes (" + scalarRows.length + " fields)",
                         buildKeyValueTable(scalarRows),
                         true
                     )
@@ -558,9 +558,9 @@
                 const nestedVal = entry[1];
                 let countSuffix = "";
                 if (Array.isArray(nestedVal)) {
-                    countSuffix = " (" + nestedVal.length + " mục)";
+                    countSuffix = " (" + nestedVal.length + " items)";
                 } else {
-                    countSuffix = " (" + Object.keys(nestedVal).length + " khóa)";
+                    countSuffix = " (" + Object.keys(nestedVal).length + " keys)";
                 }
                 const pre = el("pre", "debug-code-pre", JSON.stringify(nestedVal, null, 2));
                 accordionSection.appendChild(
@@ -571,7 +571,7 @@
 
         accordionSection.appendChild(
             buildAccordionItem(
-                "Toàn bộ Raw Span JSON",
+                "Full Raw Span JSON",
                 el("pre", "debug-code-pre", JSON.stringify(span, null, 2)),
                 false
             )
@@ -605,7 +605,7 @@
             spans = detail.spans;
         }
         if (spans.length === 0) {
-            panel.appendChild(el("div", "debug-muted-note", "Trace này chưa ghi nhận span nào."));
+            panel.appendChild(el("div", "debug-muted-note", "This trace has not recorded any spans yet."));
             return;
         }
 
@@ -622,7 +622,7 @@
         const toolbar = el("div", "debug-waterfall-toolbar");
         const pillsWrap = el("div", "debug-filter-pills");
         const filterOptions = [
-            { id: "all", label: "Tất cả (" + spans.length + ")" },
+            { id: "all", label: "All (" + spans.length + ")" },
             { id: "chain", label: "chain" },
             { id: "llm", label: "llm" },
             { id: "tool", label: "tool" },
@@ -648,7 +648,7 @@
         const searchInput = document.createElement("input");
         searchInput.type = "search";
         searchInput.className = "debug-span-search";
-        searchInput.placeholder = "Lọc tên span hoặc thuộc tính...";
+        searchInput.placeholder = "Filter span name or attribute...";
         searchInput.value = state.spanSearchQuery;
         searchInput.addEventListener("input", () => {
             state.spanSearchQuery = searchInput.value;
@@ -709,7 +709,7 @@
         listWrap.appendChild(headerRow);
 
         if (visibleSpans.length === 0) {
-            listWrap.appendChild(el("div", "debug-muted-note", "Không có span nào khớp bộ lọc."));
+            listWrap.appendChild(el("div", "debug-muted-note", "No spans match the filter."));
         } else {
             let activeSpanStillVisible = false;
             for (const sp of visibleSpans) {
@@ -804,7 +804,7 @@
             calls = detail.llm_calls;
         }
         if (calls.length === 0) {
-            panel.appendChild(el("div", "debug-muted-note", "Chưa ghi nhận lần gọi model LLM nào trong trace này."));
+            panel.appendChild(el("div", "debug-muted-note", "No LLM calls were recorded in this trace."));
             return;
         }
 
@@ -822,9 +822,9 @@
 
         const summaryStrip = el("div", "debug-section-summary");
         summaryStrip.append(
-            el("span", "debug-summary-chip", "Tổng events: " + calls.length),
-            el("span", "debug-summary-chip status-ok", "Thành công: " + successCount),
-            el("span", "debug-summary-chip status-error", "Thất bại / Fallback: " + failCount),
+            el("span", "debug-summary-chip", "Total events: " + calls.length),
+            el("span", "debug-summary-chip status-ok", "Succeeded: " + successCount),
+            el("span", "debug-summary-chip status-error", "Failed / Fallback: " + failCount),
             el("span", "debug-summary-chip", "Tokens: " + (tok.input_tokens || 0) + " in / " + (tok.output_tokens || 0) + " out (" + (tok.total_tokens || 0) + " total)")
         );
         panel.appendChild(summaryStrip);
@@ -891,9 +891,9 @@
             if (c.context_window) {
                 ctxWinLabel = String(c.context_window);
             }
-            let repairLabel = "Không";
+            let repairLabel = "No";
             if (c.repair) {
-                repairLabel = "Có";
+                repairLabel = "Yes";
             }
 
             const cleanMetrics = [
@@ -934,7 +934,7 @@
             }
 
             if (c.error_type || c.http_status) {
-                let errText = "Lỗi: " + (c.error_type || "Error");
+                let errText = "Error: " + (c.error_type || "Error");
                 if (c.http_status) {
                     errText += " (HTTP " + c.http_status + ")";
                 }
@@ -943,7 +943,7 @@
 
             card.appendChild(
                 buildAccordionItem(
-                    "Chi tiết Attributes & Payload Metadata",
+                    "Attributes & Payload Metadata",
                     el("pre", "debug-code-pre", JSON.stringify(c.attributes || {}, null, 2)),
                     false
                 )
@@ -961,9 +961,9 @@
         const trHead = document.createElement("tr");
         let headers = [];
         if (mode === "rerank") {
-            headers = ["#", "Tài liệu / Mục", "Trang", "Rerank Score", "RRF Score", "Method"];
+            headers = ["#", "Document / Section", "Page", "Rerank Score", "RRF Score", "Method"];
         } else {
-            headers = ["#", "Tài liệu / Mục", "Loại", "RRF Score", "Dense (#)", "BM25 (#)"];
+            headers = ["#", "Document / Section", "Type", "RRF Score", "Dense (#)", "BM25 (#)"];
         }
         for (const h of headers) {
             trHead.appendChild(el("th", "", h));
@@ -991,10 +991,10 @@
             const chunkText = String(it.content || it.snippet || it.excerpt || it.excerpt_preview || "").trim();
             if (chunkText) {
                 const openFirstThree = i < 3;
-                const charLabel = String(it.char_count || chunkText.length) + " ký tự";
+                const charLabel = String(it.char_count || chunkText.length) + " chars";
                 docCell.appendChild(
                     buildAccordionItem(
-                        "Nội dung chunk (" + (it.chunk_id || "chunk") + " · " + charLabel + ")",
+                        "Chunk content (" + (it.chunk_id || "chunk") + " · " + charLabel + ")",
                         el("div", "debug-snippet-text", chunkText),
                         openFirstThree
                     )
@@ -1122,13 +1122,13 @@
 
         if (parsers.length === 0 && retrievals.length === 0 && rerankers.length === 0 && embeddings.length === 0 && finalChunks.length === 0) {
             const turnIntent = String(snap.intent || (detail.summary && detail.summary.intent) || "");
-            let emptyText = "Turn này không thực hiện bước truy xuất RAG nào";
+            let emptyText = "This turn did not perform RAG retrieval";
             if (turnIntent) {
                 emptyText = emptyText + " (Intent: " + turnIntent + ").";
             } else {
                 emptyText = emptyText + ".";
             }
-            emptyText = emptyText + " Hãy chọn một trace có trạng thái RAG_SEARCH ở danh sách bên trái để xem nội dung các chunk đã truy xuất.";
+            emptyText = emptyText + " Select a trace with status RAG_SEARCH on the left to inspect retrieved chunks.";
             panel.appendChild(el("div", "debug-muted-note", emptyText));
             return;
         }
@@ -1136,11 +1136,11 @@
         if (finalChunks.length > 0) {
             const evHeadingRow = el("div", "debug-section-header-row");
             evHeadingRow.appendChild(
-                el("h4", "debug-section-heading", "1. Nội dung Chunks trả về từ RAG (" + finalChunks.length + " chunks)")
+                el("h4", "debug-section-heading", "1. Retrieved RAG Chunks (" + finalChunks.length + " chunks)")
             );
             const acc = el("div", "debug-accordion-group");
             let allExpanded = false;
-            const toggleAllBtn = el("button", "debug-mini-btn", "Mở rộng tất cả");
+            const toggleAllBtn = el("button", "debug-mini-btn", "Expand all");
             toggleAllBtn.type = "button";
             toggleAllBtn.addEventListener("click", () => {
                 allExpanded = !allExpanded;
@@ -1148,9 +1148,9 @@
                     detItem.open = allExpanded;
                 }
                 if (allExpanded) {
-                    toggleAllBtn.textContent = "Thu gọn tất cả";
+                    toggleAllBtn.textContent = "Collapse all";
                 } else {
-                    toggleAllBtn.textContent = "Mở rộng tất cả";
+                    toggleAllBtn.textContent = "Expand all";
                 }
             });
             evHeadingRow.appendChild(toggleAllBtn);
@@ -1183,7 +1183,7 @@
                 }
                 const chunkContentText = String(ch.content || ch.snippet || ch.excerpt || ch.excerpt_preview || "").trim();
                 const charsLen = Number(ch.char_count || chunkContentText.length || 0);
-                metaBar.appendChild(el("span", "debug-mono-chip", charsLen + " ký tự"));
+                metaBar.appendChild(el("span", "debug-mono-chip", charsLen + " chars"));
                 body.appendChild(metaBar);
 
                 if (ch.source || ch.breadcrumb) {
@@ -1196,7 +1196,7 @@
                 if (chunkContentText) {
                     contentPre.textContent = chunkContentText;
                 } else {
-                    contentPre.textContent = "— Không có nội dung văn bản —";
+                    contentPre.textContent = "-- No text content --";
                 }
                 body.appendChild(contentPre);
                 acc.appendChild(buildAccordionItem(title, body, idx < 5));
@@ -1205,7 +1205,7 @@
         }
 
         if (parsers.length > 0) {
-            panel.appendChild(el("h4", "debug-section-heading", "2. Query Parser & Chuẩn hóa truy vấn (" + parsers.length + ")"));
+            panel.appendChild(el("h4", "debug-section-heading", "2. Query Parser & Normalization (" + parsers.length + ")"));
             for (const p of parsers) {
                 const a = p.attributes || {};
                 const card = el("div", "debug-detail-card");
@@ -1256,9 +1256,9 @@
                 );
                 card.appendChild(hdr);
 
-                let relaxedText = "Không";
+                let relaxedText = "No";
                 if (a.relaxed_filters) {
-                    relaxedText = "Có (Fallback unfiltered)";
+                    relaxedText = "Yes (unfiltered fallback)";
                 }
                 card.appendChild(buildKeyValueTable([
                     ["Filters", a.filters],
@@ -1309,85 +1309,85 @@
             id: "input_guardrail",
             label: "Input Guardrail",
             groupId: "init",
-            role: "Kiểm duyệt an toàn đầu vào",
-            desc: "Kiểm tra an toàn câu hỏi của người dùng, phát hiện prompt injection và từ khóa nhạy cảm."
+            role: "Input safety screening",
+            desc: "Screens incoming user queries for prompt injection and sensitive keywords."
         },
         {
             id: "context_prepare",
             label: "Context Prepare",
             groupId: "init",
-            role: "Chuẩn bị ngữ cảnh & bộ nhớ",
-            desc: "Nén lịch sử hội thoại, đồng bộ checkpoint và nạp bộ nhớ dài hạn của phiên."
+            role: "Context and memory preparation",
+            desc: "Compresses chat history, syncs checkpoints, and loads session memory."
         },
         {
             id: "deep_decide",
             label: "Deep Decide (Coordinator)",
             groupId: "coordinator",
-            role: "Điều phối suy luận & ra quyết định",
-            desc: "Bộ điều phối trung tâm: phân tích intent, chọn profile mô hình, lập kế hoạch ReAct và quyết định gọi tool hay trả lời."
+            role: "Reasoning & decision coordinator",
+            desc: "Central coordinator: analyzes intent, selects model profile, updates plan, and chooses tool calls or final responses."
         },
         {
             id: "react_action",
             label: "ReAct Action (Tools)",
             groupId: "actions",
-            role: "Thực thi công cụ nghiệp vụ",
-            desc: "Gọi các công cụ ngân hàng: tra cứu kiến thức RAG, tính lãi suất tiết kiệm, tra cứu biểu phí thẻ, web search."
+            role: "Banking tool execution",
+            desc: "Invokes banking tools: RAG search, savings/loan calculators, compliance checks, and legal web search."
         },
         {
             id: "skill_inspect",
             label: "Skill Inspect",
             groupId: "actions",
-            role: "Nạp kỹ năng chuyên sâu",
-            desc: "Nạp và kiểm tra hướng dẫn kỹ năng nghiệp vụ chuyên biệt cho các tình huống phức tạp."
+            role: "Skill guidance loader",
+            desc: "Loads and validates specialized banking skill instructions."
         },
         {
             id: "plan_update",
             label: "Plan Update",
             groupId: "actions",
-            role: "Cập nhật kế hoạch ReAct",
-            desc: "Cập nhật các bước giải quyết câu hỏi động khi thu thập thêm dữ kiện mới."
+            role: "ReAct plan updater",
+            desc: "Updates dynamic resolution steps as new evidence arrives."
         },
         {
             id: "subagent",
             label: "Subagent Delegation",
             groupId: "actions",
-            role: "Ủy quyền Subagent",
-            desc: "Ủy thác các nhiệm vụ con chuyên sâu cho subagent độc lập xử lý."
+            role: "Subagent delegation",
+            desc: "Delegates scoped research or calculation subtasks to isolated worker subagents."
         },
         {
             id: "memory_update",
             label: "Memory Update",
             groupId: "actions",
-            role: "Cập nhật bộ nhớ dài hạn",
-            desc: "Lưu trữ thông tin quan trọng vào bộ nhớ dài hạn để duy trì ngữ cảnh các lượt sau."
+            role: "Session memory updater",
+            desc: "Stores non-sensitive session facts and preferences across turns."
         },
         {
             id: "answer_review",
             label: "Answer Review (Audit)",
             groupId: "review",
-            role: "Kiểm toán ảo giác & căn cứ",
-            desc: "Kiểm toán câu trả lời dự thảo: nếu phát hiện ảo giác hoặc thiếu căn cứ tài liệu thì kích hoạt vòng RETRY về deep_decide."
+            role: "Grounding & review audit",
+            desc: "Audits draft answers for grounding and citations; triggers RETRY back to deep_decide when issues are found."
         },
         {
             id: "prepare_interaction",
             label: "Prepare Interaction",
             groupId: "review",
-            role: "Chuẩn bị tương tác người dùng",
-            desc: "Thiết lập trạng thái chờ người dùng xác nhận hoặc làm rõ câu hỏi khi thiếu thông tin."
+            role: "Interaction preparation",
+            desc: "Prepares a clarification or confirmation card when required information is missing."
         },
         {
             id: "await_interaction",
             label: "Await Interaction",
             groupId: "review",
-            role: "Chờ người dùng phản hồi",
-            desc: "Tạm dừng luồng LangGraph đợi người dùng gửi câu trả lời qua checkpoint persistent."
+            role: "Awaiting user reply",
+            desc: "Pauses the LangGraph execution on a persistent SQLite checkpoint until the user replies."
         },
         {
             id: "output_guardrail",
             label: "Output Guardrail",
             groupId: "exit",
-            role: "Kiểm duyệt đầu ra & Trích dẫn",
-            desc: "Kiểm duyệt an toàn câu trả lời cuối cùng, đối chiếu và định dạng trích dẫn nguồn tài liệu chuẩn."
+            role: "Output guardrail & citations",
+            desc: "Screens final output safety and formats validated source citations."
         }
     ];
 
@@ -1656,11 +1656,11 @@
 
             let stepIn = {};
             let stepOut = {};
-            let caption = cur.label + " thực thi hoàn tất (" + formatShortMs(cur.duration_ms) + ").";
+            let caption = cur.label + " completed (" + formatShortMs(cur.duration_ms) + ").";
 
             if (cur.nodeId === "input_guardrail") {
                 stepIn = {
-                    nguon_vao: "START (Người dùng gửi câu hỏi)",
+                    source: "START (User message)",
                     truy_van: queryText,
                     session_ref: detail.session_ref || ""
                 };
@@ -1670,9 +1670,9 @@
                     co_canh_bao: attrs.flags || []
                 };
                 if (attrs.is_safe === false) {
-                    caption = "Phát hiện nội dung cần chặn tại Input Guardrail → Chuyển thẳng tới Output Guardrail.";
+                    caption = "Blocked content detected at Input Guardrail -> routing straight to Output Guardrail.";
                 } else {
-                    caption = "Kiểm duyệt đầu vào an toàn (PASS) → Chuyển sang Context Prepare.";
+                    caption = "Input safety check passed -> routing to Context Prepare.";
                 }
             } else if (cur.nodeId === "context_prepare") {
                 stepIn = {
@@ -1689,18 +1689,18 @@
                 if (typeof attrs.history_count === "number") {
                     histCnt = attrs.history_count;
                 }
-                caption = "Nạp " + histCnt + " tin nhắn lịch sử & trạng thái bộ nhớ dài hạn → Chuyển tới Deep Decide.";
+                caption = "Loaded " + histCnt + " history message(s) and memory state -> routing to Deep Decide.";
             } else if (cur.nodeId === "deep_decide") {
-                let prevSummary = "Context Prepare (Ngữ cảnh phiên sẵn sàng)";
+                let prevSummary = "Context Prepare (session context ready)";
                 const prevPayload = {};
                 if (prev) {
-                    prevPayload.tu_node = prev.nodeId + " (Bước " + prev.step + ")";
+                    prevPayload.tu_node = prev.nodeId + " (Step " + prev.step + ")";
                     if (prev.nodeId === "react_action" && prev.attributes) {
-                        prevSummary = "Kết quả từ " + prev.label + " (Bước " + prev.step + ")";
+                        prevSummary = "Result from " + prev.label + " (Step " + prev.step + ")";
                         prevPayload.ket_qua_tool = prev.attributes.action_name || prev.attributes.action_kind || "";
                         prevPayload.so_bang_chung = prev.attributes.evidence_count;
                     } else if (prev.nodeId === "answer_review") {
-                        prevSummary = "Yêu cầu sửa lại từ Answer Review (RETRY)";
+                        prevSummary = "Revision requested by Answer Review (RETRY)";
                         prevPayload.trang_thai_kiem_toan = prev.status;
                     } else if (prev.nodeId === "context_prepare" && prev.attributes) {
                         prevPayload.so_tin_nhan_lich_su = prev.attributes.history_count;
@@ -1720,13 +1720,13 @@
                 };
                 const decSum = attrs.decision_summary || {};
                 if (attrs.decision_kind === "tool" && decSum.name) {
-                    caption = "Deep Decide phân tích xong → Yêu cầu gọi tool \"" + decSum.name + "\" tại " + (attrs.next_node || "react_action") + ".";
+                    caption = "Deep Decide finished -> calling tool \"" + decSum.name + "\" at " + (attrs.next_node || "react_action") + ".";
                 } else if (attrs.next_node === "answer_review") {
-                    caption = "Deep Decide đã đủ dữ kiện & soạn nháp câu trả lời → Gửi qua Answer Review kiểm toán.";
+                    caption = "Deep Decide gathered enough evidence and drafted an answer -> sending to Answer Review.";
                 } else if (attrs.next_node === "prepare_interaction") {
-                    caption = "Deep Decide thấy cần hỏi thêm khách hàng → Chuyển sang luồng HITL.";
+                    caption = "Deep Decide needs clarification -> routing to HITL flow.";
                 } else {
-                    caption = "Deep Decide quyết định hướng đi tiếp → " + (attrs.next_node || "bước kế tiếp") + ".";
+                    caption = "Deep Decide chose next step -> " + (attrs.next_node || "next step") + ".";
                 }
             } else if (cur.nodeId === "react_action" || cur.nodeId === "skill_inspect" || cur.nodeId === "plan_update" || cur.nodeId === "subagent" || cur.nodeId === "memory_update") {
                 let reqSummary = {};
@@ -1738,7 +1738,7 @@
                     }
                 }
                 stepIn = {
-                    tu_node: "deep_decide (Bước " + prevStepLabel + ")",
+                    from_node: "deep_decide (Step " + prevStepLabel + ")",
                     lenh_thuc_thi: reqSummary,
                     cong_cu_da_goi: toolsExecuted
                 };
@@ -1764,11 +1764,11 @@
                     tai_lieu_trich_dan: chunksSummary
                 };
                 let actTitle = attrs.action_name || cur.label;
-                caption = "Thực thi \"" + actTitle + "\" (" + (attrs.action_status || cur.status) + ") → Thu được " + Number(attrs.evidence_count || 0) + " bằng chứng, trả về Deep Decide.";
+                caption = "Executed \"" + actTitle + "\" (" + (attrs.action_status || cur.status) + ") -> collected " + Number(attrs.evidence_count || 0) + " evidence item(s), returning to Deep Decide.";
             } else if (cur.nodeId === "answer_review") {
                 let reviewSource = "deep_decide";
                 if (prev) {
-                    reviewSource = prev.nodeId + " (Bước " + prev.step + ")";
+                    reviewSource = prev.nodeId + " (Step " + prev.step + ")";
                 }
                 stepIn = {
                     tu_node: reviewSource,
@@ -1783,14 +1783,14 @@
                     tokens_su_dung: stepTokens
                 };
                 if (cur.status === "RETRY") {
-                    caption = "Answer Review phát hiện điểm cần bổ sung → Kích hoạt RETRY quay về Deep Decide.";
+                    caption = "Answer Review found issues -> triggering RETRY back to Deep Decide.";
                 } else {
-                    caption = "Answer Review xác nhận câu trả lời chuẩn xác (" + cur.status + ") → Chuyển sang Output Guardrail.";
+                    caption = "Answer Review approved draft (" + cur.status + ") -> routing to Output Guardrail.";
                 }
             } else if (cur.nodeId === "output_guardrail") {
                 let outSource = "answer_review";
                 if (prev) {
-                    outSource = prev.nodeId + " (Bước " + prev.step + ")";
+                    outSource = prev.nodeId + " (Step " + prev.step + ")";
                 }
                 let citeCount = Number(summary.citation_count || 0);
                 if (Array.isArray(attrs.citation_refs)) {
@@ -1805,11 +1805,11 @@
                     so_trich_dan: citeCount,
                     cau_tra_loi_cuoi: answerText
                 };
-                caption = "Output Guardrail duyệt an toàn & gắn trích dẫn hoàn tất → Trả kết quả cho người dùng (END).";
+                caption = "Output Guardrail verified safety and citations -> returning final response (END).";
             } else {
                 let genericSource = "graph";
                 if (prev) {
-                    genericSource = prev.nodeId + " (Bước " + prev.step + ")";
+                    genericSource = prev.nodeId + " (Step " + prev.step + ")";
                 }
                 stepIn = { tu_node: genericSource };
                 stepOut = attrs;
@@ -1907,20 +1907,20 @@
     }
 
     const LANGGRAPH_SVG_BOXES = {
-        START: { x: 16, y: 236, w: 66, h: 36, terminal: true, title: "START", sub: "Khởi tạo" },
-        input_guardrail: { x: 112, y: 218, w: 146, h: 72, title: "Input Guardrail", sub: "Kiểm duyệt vào" },
-        context_prepare: { x: 288, y: 218, w: 146, h: 72, title: "Context Prepare", sub: "Ngữ cảnh & Memory" },
+        START: { x: 16, y: 236, w: 66, h: 36, terminal: true, title: "START", sub: "Init" },
+        input_guardrail: { x: 112, y: 218, w: 146, h: 72, title: "Input Guardrail", sub: "Input check" },
+        context_prepare: { x: 288, y: 218, w: 146, h: 72, title: "Context Prepare", sub: "Context & Memory" },
         deep_decide: { x: 468, y: 212, w: 168, h: 84, title: "Deep Decide", sub: "Coordinator Hub" },
         react_action: { x: 244, y: 26, w: 152, h: 64, title: "ReAct Action", sub: "Tools & RAG" },
-        skill_inspect: { x: 414, y: 26, w: 152, h: 64, title: "Skill Inspect", sub: "Kỹ năng chuyên sâu" },
-        plan_update: { x: 584, y: 26, w: 152, h: 64, title: "Plan Update", sub: "Kế hoạch ReAct" },
-        subagent: { x: 754, y: 26, w: 152, h: 64, title: "Subagent", sub: "Ủy quyền nhánh" },
-        memory_update: { x: 924, y: 26, w: 152, h: 64, title: "Memory Update", sub: "Bộ nhớ dài hạn" },
-        answer_review: { x: 696, y: 218, w: 156, h: 72, title: "Answer Review", sub: "Kiểm toán & Audit" },
-        output_guardrail: { x: 912, y: 218, w: 156, h: 72, title: "Output Guardrail", sub: "Kiểm duyệt ra" },
-        END: { x: 1100, y: 236, w: 62, h: 36, terminal: true, title: "END", sub: "Hoàn tất" },
-        prepare_interaction: { x: 540, y: 386, w: 160, h: 64, title: "Prepare Interact", sub: "Tạo câu hỏi HITL" },
-        await_interaction: { x: 748, y: 386, w: 160, h: 64, title: "Await Interact", sub: "Đợi user trả lời" }
+        skill_inspect: { x: 414, y: 26, w: 152, h: 64, title: "Skill Inspect", sub: "Skill loader" },
+        plan_update: { x: 584, y: 26, w: 152, h: 64, title: "Plan Update", sub: "ReAct plan" },
+        subagent: { x: 754, y: 26, w: 152, h: 64, title: "Subagent", sub: "Subagent call" },
+        memory_update: { x: 924, y: 26, w: 152, h: 64, title: "Memory Update", sub: "Long-term memory" },
+        answer_review: { x: 696, y: 218, w: 156, h: 72, title: "Answer Review", sub: "Audit & grounding" },
+        output_guardrail: { x: 912, y: 218, w: 156, h: 72, title: "Output Guardrail", sub: "Output check" },
+        END: { x: 1100, y: 236, w: 62, h: 36, terminal: true, title: "END", sub: "Done" },
+        prepare_interaction: { x: 540, y: 386, w: 160, h: 64, title: "Prepare Interact", sub: "Build HITL card" },
+        await_interaction: { x: 748, y: 386, w: 160, h: 64, title: "Await Interact", sub: "Await reply" }
     };
 
     const LANGGRAPH_SVG_EDGES = [
@@ -2072,7 +2072,7 @@
             viewBox: "0 0 1180 512",
             class: "langgraph-svg-canvas",
             role: "img",
-            "aria-label": "Biểu đồ luồng đầy đủ LangGraph và đường chạy thực tế của bot"
+            "aria-label": "Complete LangGraph flow diagram and actual execution path"
         });
 
         const defs = svgEl("defs");
@@ -2117,7 +2117,7 @@
         }));
         zonesLayer.appendChild(svgEl("text", {
             x: "244", y: "20", fill: "#64748b", "font-size": "9.5", "font-weight": "700", "letter-spacing": "0.06em"
-        }, "VÒNG LẶP HÀNH ĐỘNG & CÔNG CỤ (ReAct ACTIONS LOOP ↔ DEEP DECIDE)"));
+        }, "REACT ACTIONS & TOOLS LOOP <-> DEEP DECIDE"));
 
         zonesLayer.appendChild(svgEl("rect", {
             x: "524", y: "366", width: "400", height: "96", rx: "10",
@@ -2125,7 +2125,7 @@
         }));
         zonesLayer.appendChild(svgEl("text", {
             x: "538", y: "380", fill: "#64748b", "font-size": "9.5", "font-weight": "700", "letter-spacing": "0.06em"
-        }, "TƯƠNG TÁC NGƯỜI DÙNG (HUMAN-IN-THE-LOOP / HITL)"));
+        }, "HUMAN-IN-THE-LOOP (HITL) INTERACTION"));
         svg.appendChild(zonesLayer);
 
         // Render edges: idle edges first, active edges on top
@@ -2296,11 +2296,11 @@
             let subCol = "#475569";
             let badgeBg = "rgba(51, 65, 85, 0.35)";
             let badgeTextCol = "#64748b";
-            let statusBadgeTxt = "— Chưa chạy";
+            let statusBadgeTxt = "-- Not run";
             let filterAttr = "";
 
             if (replayInfo && !nState.executed) {
-                statusBadgeTxt = "… Chờ tới";
+                statusBadgeTxt = "... Pending";
             }
 
             if (nState.executed) {
@@ -2534,33 +2534,33 @@
             const hdr = el("div", "dag-inspector-header");
             const titleGroup = el("div", "dag-inspector-title");
             let headerTitle = node.label;
-            let statusLabel = "CHƯA CHẠY";
+            let statusLabel = "NOT RUN";
             let latMs = Number(node.latency_ms || 0);
             let inputObj = node.input_summary || {};
             let outObj = { ...(node.output_summary || {}) };
-            let stepsTxt = "Không";
+            let stepsTxt = "None";
             let callsTxt = String(Number(node.call_count || 0));
 
             if (explicitStepItem) {
-                headerTitle = node.label + " · Bước #" + explicitStepItem.step + "/" + flow.trail.length;
+                headerTitle = node.label + " · Step #" + explicitStepItem.step + "/" + flow.trail.length;
                 statusLabel = String(explicitStepItem.status || "PASS");
                 latMs = Number(explicitStepItem.duration_ms || 0);
                 inputObj = explicitStepItem.stepInput || {};
                 outObj = { ...(explicitStepItem.stepOutput || explicitStepItem.attributes || {}) };
-                stepsTxt = "Bước " + explicitStepItem.step;
-                callsTxt = "Lượt tại frame này";
+                stepsTxt = "Step " + explicitStepItem.step;
+                callsTxt = "Frame invocation";
             } else {
                 if (node.executed) {
                     statusLabel = String(node.status || "PASS");
                 }
                 if (node.steps.length > 0) {
-                    stepsTxt = "Bước " + node.steps.join(", ");
+                    stepsTxt = "Step " + node.steps.join(", ");
                 }
                 if (Array.isArray(node.executions) && node.executions.length > 0) {
                     outObj.executions = node.executions;
                 }
                 if (!node.executed) {
-                    outObj.ghi_chu = "Node này thuộc sơ đồ chuẩn của LangGraph nhưng không phát sinh thực thi trong lượt trace này.";
+                    outObj.note = "This node belongs to the LangGraph schema but did not execute during this trace.";
                 }
             }
 
@@ -2571,9 +2571,9 @@
 
             let execChip = null;
             if (explicitStepItem || node.executed) {
-                execChip = el("span", "dag-node-profile is-standard", "✓ ĐÃ CHẠY");
+                execChip = el("span", "dag-node-profile is-standard", "✓ EXECUTED");
             } else {
-                execChip = el("span", "dag-node-profile is-rule", "— BỎ QUA");
+                execChip = el("span", "dag-node-profile is-rule", "-- SKIPPED");
             }
             titleGroup.appendChild(execChip);
 
@@ -2581,7 +2581,7 @@
             closeBtn.type = "button";
             closeBtn.className = "dag-inspector-close";
             closeBtn.textContent = "×";
-            closeBtn.setAttribute("aria-label", "Đóng chi tiết node");
+            closeBtn.setAttribute("aria-label", "Close node inspector");
             closeBtn.addEventListener("click", () => {
                 selectedState.id = null;
                 if (state.replayStepIndex >= 0) {
@@ -2619,10 +2619,10 @@
                 latTxt = formatShortMs(latMs);
             }
             stats.append(
-                el("span", "dag-inspector-stat", "Thời gian: " + latTxt),
-                el("span", "dag-inspector-stat", "Số lượt chạy: " + callsTxt),
-                el("span", "dag-inspector-stat", "Thứ tự: " + stepsTxt),
-                el("span", "dag-inspector-stat", "Nghiệp vụ: " + node.role)
+                el("span", "dag-inspector-stat", "Duration: " + latTxt),
+                el("span", "dag-inspector-stat", "Invocations: " + callsTxt),
+                el("span", "dag-inspector-stat", "Order: " + stepsTxt),
+                el("span", "dag-inspector-stat", "Role: " + node.role)
             );
             inspector.appendChild(stats);
 
@@ -2730,9 +2730,9 @@
                 const replayBar = el("div", "lg-replay-bar");
                 const btnGroup = el("div", "lg-replay-controls");
 
-                let playLabel = "▶ Phát lại luồng";
+                let playLabel = "▶ Replay flow";
                 if (state.replayPlaying) {
-                    playLabel = "⏸ Tạm dừng";
+                    playLabel = "⏸ Pause";
                 }
                 const playBtn = el("button", "lg-replay-btn is-primary", playLabel);
                 playBtn.type = "button";
@@ -2750,7 +2750,7 @@
 
                 const firstBtn = el("button", "lg-replay-btn", "⏮");
                 firstBtn.type = "button";
-                firstBtn.title = "Về Bước 1";
+                firstBtn.title = "Go to Step 1";
                 firstBtn.addEventListener("click", () => {
                     stopReplayPlayback();
                     jumpToReplayStep(0, true);
@@ -2758,7 +2758,7 @@
 
                 const prevBtn = el("button", "lg-replay-btn", "◀");
                 prevBtn.type = "button";
-                prevBtn.title = "Bước trước";
+                prevBtn.title = "Previous step";
                 prevBtn.addEventListener("click", () => {
                     stopReplayPlayback();
                     if (state.replayStepIndex <= 0) {
@@ -2770,7 +2770,7 @@
 
                 const nextBtn = el("button", "lg-replay-btn", "▶|");
                 nextBtn.type = "button";
-                nextBtn.title = "Bước tiếp theo";
+                nextBtn.title = "Next step";
                 nextBtn.addEventListener("click", () => {
                     stopReplayPlayback();
                     if (state.replayStepIndex < 0) {
@@ -2780,9 +2780,9 @@
                     }
                 });
 
-                const fullViewBtn = el("button", "lg-replay-btn", "⏹ Toàn cảnh");
+                const fullViewBtn = el("button", "lg-replay-btn", "⏹ Overview");
                 fullViewBtn.type = "button";
-                fullViewBtn.title = "Thoát chế độ phát lại, xem toàn bộ luồng";
+                fullViewBtn.title = "Exit replay mode and view full graph";
                 if (state.replayStepIndex < 0) {
                     fullViewBtn.classList.add("is-active");
                 }
@@ -2803,7 +2803,7 @@
                 } else {
                     scrubber.value = String(state.replayStepIndex + 1);
                 }
-                scrubber.setAttribute("aria-label", "Thanh tua các bước LangGraph");
+                scrubber.setAttribute("aria-label", "LangGraph step scrubber");
                 scrubber.addEventListener("input", () => {
                     stopReplayPlayback();
                     const val = Number(scrubber.value);
@@ -2814,9 +2814,9 @@
                     }
                 });
 
-                let stepStatusTxt = "Toàn cảnh · " + flow.trail.length + "b";
+                let stepStatusTxt = "Overview · " + flow.trail.length + "b";
                 if (replayInfo) {
-                    stepStatusTxt = "Bước " + (replayInfo.stepIndex + 1) + "/" + replayInfo.totalSteps;
+                    stepStatusTxt = "Step " + (replayInfo.stepIndex + 1) + "/" + replayInfo.totalSteps;
                 }
                 const framePill = el("span", "lg-replay-frame-pill", stepStatusTxt);
                 scrubberWrap.append(scrubber, framePill);
@@ -2930,7 +2930,7 @@
             steps = snap.execution_steps;
         }
         if (plan.length > 0 || steps.length > 0) {
-            panel.appendChild(el("h4", "debug-section-heading", "2. Kế hoạch Agent (Rev " + (snap.plan_revision || 0) + ") & Execution Steps"));
+            panel.appendChild(el("h4", "debug-section-heading", "2. Agent Plan (Rev " + (snap.plan_revision || 0) + ") & Execution Steps"));
             const planCard = el("div", "debug-detail-card");
             if (plan.length > 0) {
                 const ol = document.createElement("ol");
@@ -2948,7 +2948,7 @@
             if (steps.length > 0) {
                 planCard.appendChild(
                     buildAccordionItem(
-                        "Execution Steps (" + steps.length + " bước)",
+                        "Execution Steps (" + steps.length + " steps)",
                         el("pre", "debug-code-pre", steps.join("\n")),
                         true
                     )
@@ -3062,7 +3062,7 @@
         panel.replaceChildren();
 
         const cfg = detail.system_config || state.systemConfig || {};
-        panel.appendChild(el("h4", "debug-section-heading", "Cấu hình Hệ thống & Pipeline"));
+        panel.appendChild(el("h4", "debug-section-heading", "System & Pipeline Configuration"));
         const sysCard = el("div", "debug-detail-card");
         sysCard.appendChild(buildKeyValueTable([
             ["Agent LLM Model", cfg.default_model],
@@ -3080,7 +3080,7 @@
         ]));
         panel.appendChild(sysCard);
 
-        panel.appendChild(el("h4", "debug-section-heading", "Thông tin định danh Trace hiện tại"));
+        panel.appendChild(el("h4", "debug-section-heading", "Current Trace Identity"));
         const traceMetaCard = el("div", "debug-detail-card");
         traceMetaCard.appendChild(buildKeyValueTable([
             ["Schema Version", detail.schema_version],
@@ -3151,7 +3151,7 @@
         const filterInput = document.createElement("input");
         filterInput.type = "search";
         filterInput.className = "debug-span-search";
-        filterInput.placeholder = "Lọc các dòng chứa từ khóa trong JSON...";
+        filterInput.placeholder = "Filter JSON lines by keyword...";
         filterInput.value = state.jsonFilterQuery;
 
         const copyBtn = el("button", "debug-mini-btn", "Copy Full JSON");
@@ -3160,7 +3160,7 @@
             copyText(fullJson, copyBtn, "Copy Full JSON");
         });
 
-        const dlBtn = el("button", "debug-mini-btn", "Tải file .json");
+        const dlBtn = el("button", "debug-mini-btn", "Download .json");
         dlBtn.type = "button";
         dlBtn.addEventListener("click", () => {
             downloadTraceJson(detail);
@@ -3184,7 +3184,7 @@
                 }
             }
             if (matched.length === 0) {
-                pre.textContent = "// Không tìm thấy dòng nào khớp với: " + state.jsonFilterQuery;
+                pre.textContent = "// No lines matched: " + state.jsonFilterQuery;
             } else {
                 pre.textContent = matched.join("\n");
             }
@@ -3519,9 +3519,9 @@
                 const isFull = dom.dialog.classList.toggle("is-fullscreen");
                 dom.fullscreenBtn.setAttribute("aria-pressed", String(isFull));
                 if (isFull) {
-                    dom.fullscreenBtn.textContent = "⛶ Thu gọn";
+                    dom.fullscreenBtn.textContent = "Collapse";
                 } else {
-                    dom.fullscreenBtn.textContent = "⛶ Toàn màn hình";
+                    dom.fullscreenBtn.textContent = "Fullscreen";
                 }
             });
         }

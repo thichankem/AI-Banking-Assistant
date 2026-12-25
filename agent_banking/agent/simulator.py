@@ -47,6 +47,7 @@ _BINARY_OPERATIONS = ("subtract", "divide", "power")
 
 
 def _loan_period_count(principal: float, rate: float, periods: float) -> int:
+    """Validate loan parameters and return the rounded integer period count."""
     # Normalizing the tolerance also supports converting a year count to months.
     count = round(periods)
     if (
@@ -81,10 +82,12 @@ _OPERATIONS = {
 
 
 class _Fields(BaseModel):
+    """Base Pydantic model enforcing strict validation and forbidding extra keys."""
     model_config = ConfigDict(strict=True, extra="forbid")
 
 
 class SimulatorInput(_Fields):
+    """Adjustable input control specification for an interactive calculator."""
     id: Identifier
     label: Label
     unit: Unit = ""
@@ -97,6 +100,7 @@ class SimulatorInput(_Fields):
 
     @model_validator(mode="after")
     def check_range(self):
+        """Verify slider bounds, default value, floating-point resolution, and integer rules."""
         if not self.min <= self.value <= self.max or self.step > self.max - self.min:
             raise ValueError("Invalid slider range or default")
         if self.min + self.step == self.min or self.max - self.step == self.max:
@@ -112,6 +116,7 @@ class SimulatorInput(_Fields):
 
 
 class SimulatorCalculation(_Fields):
+    """Derived formula definition computed from simulator inputs or prior results."""
     model_config = ConfigDict(
         json_schema_extra={
             "if": {"properties": {"show": {"const": False}}, "required": ["show"]},
@@ -138,6 +143,7 @@ class SimulatorCalculation(_Fields):
 
 
 class SimulatorSelection(_Fields):
+    """Full interactive simulator specification with validated default computations."""
     engine: Literal["simulator"]
     title: Label = Field(
         description="Stable title without values from the adjustable controls"
@@ -155,6 +161,7 @@ class SimulatorSelection(_Fields):
 
     @model_validator(mode="after")
     def check_calculations(self):
+        """Validate layout, unique IDs, argument counts, units, and default evaluation."""
         self.check_layout()
         values = {item.id: item.value for item in self.inputs}
         units = {item.id: item.unit for item in self.inputs}
@@ -207,6 +214,7 @@ class SimulatorSelection(_Fields):
         return self
 
     def check_layout(self, guard=None):
+        """Validate the optional layout tree against declared inputs and visible results."""
         required = {("input", item.id) for item in self.inputs} | {
             ("result", item.id) for item in self.calculations if item.show
         }
@@ -215,6 +223,7 @@ class SimulatorSelection(_Fields):
 
 
 class SimulatorDefaultUpdate(_Fields):
+    """Incremental update overriding default input values on an existing simulator."""
     engine: Literal["simulator"]
     update_of: VisualId
     defaults: dict[Identifier, Number] = Field(min_length=1, max_length=8)
@@ -226,6 +235,7 @@ _VALIDATOR = Draft202012Validator(SIMULATOR_SCHEMA)
 
 
 def validate_selection(raw):
+    """Validate a raw simulator payload against the JSON schema and Pydantic model."""
     if not _VALIDATOR.is_valid(raw):
         raise ValueError("Invalid calculator specification")
     return _SELECTION.validate_python(raw)

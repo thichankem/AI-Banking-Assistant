@@ -1,41 +1,41 @@
 <!DOCTYPE html>
-<html lang="vi">
+<html lang="en">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Trợ lý AI A-Bank</title>
+    <title>A-Bank AI Assistant</title>
     <link rel="stylesheet" href="/static/style.css?v=vip75">
 </head>
 <body>
     <div class="chat-container is-empty" id="chatContainer">
         <!-- MULTI-SESSION SIDEBAR (SQLITE CHECKPOINTER) -->
-        <aside id="sessionSidebar" class="session-sidebar" aria-label="Lịch sử hội thoại">
+        <aside id="sessionSidebar" class="session-sidebar" aria-label="Conversation history">
             <div class="session-sidebar-header">
                 <div class="session-sidebar-title-wrap">
-                    <span class="session-sidebar-title">Lịch sử tư vấn</span>
+                    <span class="session-sidebar-title">Conversations</span>
                     <span id="sessionCountBadge" class="session-count-badge">0</span>
                 </div>
-                <button type="button" id="newSessionBtn" class="btn-new-session" title="Tạo cuộc hội thoại mới">
+                <button type="button" id="newSessionBtn" class="btn-new-session" title="Start a new conversation">
                     <svg class="session-btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                         <line x1="12" y1="5" x2="12" y2="19"></line>
                         <line x1="5" y1="12" x2="19" y2="12"></line>
                     </svg>
-                    <span>Mới</span>
+                    <span>New</span>
                 </button>
             </div>
 
             <search class="session-search-box">
-                <label for="sessionSearchInput" class="visually-hidden">Tìm kiếm lịch sử hội thoại</label>
+                <label for="sessionSearchInput" class="visually-hidden">Search conversation history</label>
                 <input
                     type="search"
                     id="sessionSearchInput"
                     class="session-search-input"
-                    placeholder="Tìm tiêu đề hoặc nội dung..."
-                    aria-label="Tìm kiếm lịch sử hội thoại"
+                    placeholder="Search title or content..."
+                    aria-label="Search conversation history"
                 >
             </search>
 
-            <div id="sessionList" class="session-list" role="list" aria-label="Danh sách các phiên hội thoại"></div>
+            <div id="sessionList" class="session-list" role="list" aria-label="Conversation sessions"></div>
         </aside>
 
         <!-- WORKSPACE -->
@@ -47,22 +47,22 @@
                         type="button"
                         id="sidebarToggleBtn"
                         class="btn-sidebar-toggle"
-                        aria-label="Đóng mở thanh lịch sử hội thoại"
+                        aria-label="Toggle conversation history sidebar"
                         aria-controls="sessionSidebar"
                         aria-expanded="true"
-                        title="Đóng/mở Lịch sử hội thoại"
+                        title="Toggle conversation history"
                     >
                         <svg class="composer-icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                             <rect x="3" y="3" width="18" height="18" rx="2"></rect>
                             <line x1="9" y1="3" x2="9" y2="21"></line>
                         </svg>
                     </button>
-                    <h2>Trợ lý AI A-Bank</h2>
+                    <h2>A-Bank AI Assistant</h2>
                 </div>
                 <div class="header-right">
-                    <button type="button" id="workspaceSupportBtn" class="btn-debug" hidden>Hỗ trợ</button>
-                    <button type="button" id="workspaceReviewBtn" class="btn-debug" hidden>Duyệt yêu cầu</button>
-                    <button type="button" id="debugTraceBtn" class="btn-debug" title="Mở bảng Debug &amp; Tracing chi tiết (Ctrl+Shift+D)">
+                    <button type="button" id="workspaceSupportBtn" class="btn-debug" hidden>Support</button>
+                    <button type="button" id="workspaceReviewBtn" class="btn-debug" hidden>Review Queue</button>
+                    <button type="button" id="debugTraceBtn" class="btn-debug" title="Open detailed Debug &amp; Tracing panel (Ctrl+Shift+D)">
                         <span class="debug-live-dot" id="debugLiveDot" hidden></span>
                         <span>Debug Trace</span>
                         <span class="debug-count-badge" id="debugTraceCount">0</span>
@@ -72,26 +72,26 @@
 
             <div class="stepper-container" id="nodeStepper" style="display: none;">
                 <div class="stepper-header">
-                    <span class="stepper-title">Trạng thái xử lý</span>
+                    <span class="stepper-title">Processing status</span>
                     <span class="stepper-current-desc" id="stepperDesc" role="status"></span>
                 </div>
-                <ol id="agentPlan" class="agent-plan" aria-label="Kế hoạch của agent"></ol>
-                <ul id="agentActions" class="agent-actions" aria-label="Hành động của agent"></ul>
+                <ol id="agentPlan" class="agent-plan" aria-label="Agent plan"></ol>
+                <ul id="agentActions" class="agent-actions" aria-label="Agent actions"></ul>
             </div>
 
             <!-- CHAT MESSAGES -->
             <main class="chat-messages" id="chatMessages"></main>
 
             <div class="welcome-hero" id="welcomeHero">
-                <h1 class="welcome-heading">Tôi có thể giúp gì cho Quý khách?</h1>
+                <h1 class="welcome-heading">How can I help you today?</h1>
             </div>
 
             <!-- CHAT INPUT -->
             <div class="chat-composer" id="chatComposer">
                 <div id="composerStatusBanner" class="composer-status-banner" role="status" aria-live="polite" hidden></div>
-                <div id="attachmentPreviewBar" class="attachment-preview-bar" aria-label="Ảnh đính kèm chờ gửi" hidden></div>
+                <div id="attachmentPreviewBar" class="attachment-preview-bar" aria-label="Pending image attachments" hidden></div>
                 <form class="chat-input-area" id="chatForm" novalidate>
-                    <label for="imageUploadInput" class="visually-hidden">Tải ảnh đính kèm</label>
+                    <label for="imageUploadInput" class="visually-hidden">Upload image attachment</label>
                     <input
                         type="file"
                         id="imageUploadInput"
@@ -104,8 +104,8 @@
                         type="button"
                         id="attachImageBtn"
                         class="btn-composer-icon"
-                        aria-label="Đính kèm hình ảnh"
-                        title="Đính kèm hình ảnh (tối đa 3 ảnh, hoặc dán Ctrl+V)"
+                        aria-label="Attach image"
+                        title="Attach image (up to 3 images, or paste with Ctrl+V)"
                     >
                         <svg class="composer-icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                             <rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect>
@@ -113,12 +113,12 @@
                             <polyline points="21 15 16 10 5 21"></polyline>
                         </svg>
                     </button>
-                    <label for="userInput" class="visually-hidden">Nội dung câu hỏi</label>
+                    <label for="userInput" class="visually-hidden">Question message</label>
                     <input
                         type="text"
                         id="userInput"
                         name="message"
-                        placeholder="Hỏi về biểu phí, mở thẻ, đính kèm ảnh lỗi hoặc nói bằng giọng nói..."
+                        placeholder="Ask about fees, cards, attach an error screenshot, or use voice input..."
                         autocomplete="off"
                         enterkeyhint="send"
                     >
@@ -126,9 +126,9 @@
                         type="button"
                         id="voiceInputBtn"
                         class="btn-composer-icon"
-                        aria-label="Nhập bằng giọng nói"
+                        aria-label="Voice input"
                         aria-pressed="false"
-                        title="Nhập bằng giọng nói tiếng Việt"
+                        title="Voice input"
                     >
                         <svg class="composer-icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                             <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"></path>
@@ -137,8 +137,8 @@
                             <line x1="8" y1="23" x2="16" y2="23"></line>
                         </svg>
                     </button>
-                    <button type="submit" id="sendBtn">Gửi</button>
-                    <button type="button" id="stopStreamBtn" class="btn-stop-stream" aria-label="Dừng tạo phản hồi" hidden>Dừng</button>
+                    <button type="submit" id="sendBtn">Send</button>
+                    <button type="button" id="stopStreamBtn" class="btn-stop-stream" aria-label="Stop generating response" hidden>Stop</button>
                 </form>
             </div>
         </div>
@@ -153,52 +153,52 @@
                     <span id="debugProjectBadge" class="debug-pill debug-pill-muted" hidden></span>
                 </div>
                 <div class="debug-dialog-actions">
-                    <div class="debug-scope-group" role="group" aria-label="Phạm vi trace">
-                        <button type="button" id="debugScopeSessionBtn" class="debug-scope-btn active" aria-pressed="true">Phiên hiện tại</button>
-                        <button type="button" id="debugScopeAllBtn" class="debug-scope-btn" aria-pressed="false">Tất cả</button>
+                    <div class="debug-scope-group" role="group" aria-label="Trace scope">
+                        <button type="button" id="debugScopeSessionBtn" class="debug-scope-btn active" aria-pressed="true">Current session</button>
+                        <button type="button" id="debugScopeAllBtn" class="debug-scope-btn" aria-pressed="false">All</button>
                     </div>
-                    <button type="button" id="debugRefreshBtn" class="debug-header-btn">Làm mới</button>
-                    <a id="debugLangSmithLink" class="debug-header-btn debug-header-link" target="_blank" rel="noopener noreferrer" hidden>Mở LangSmith ↗</a>
+                    <button type="button" id="debugRefreshBtn" class="debug-header-btn">Refresh</button>
+                    <a id="debugLangSmithLink" class="debug-header-btn debug-header-link" target="_blank" rel="noopener noreferrer" hidden>Open LangSmith &#8599;</a>
                     <button type="button" id="debugCopyJsonBtn" class="debug-header-btn" disabled>Copy Full JSON</button>
-                    <button type="button" id="debugExportJsonBtn" class="debug-header-btn" disabled>Tải JSON Full</button>
-                    <button type="button" id="debugClearBtn" class="debug-header-btn debug-header-danger">Xóa trace</button>
-                    <button type="button" id="debugFullscreenBtn" class="debug-header-btn" aria-pressed="true" title="Chuyển đổi Toàn màn hình / Cửa sổ">⛶ Thu gọn</button>
+                    <button type="button" id="debugExportJsonBtn" class="debug-header-btn" disabled>Export Full JSON</button>
+                    <button type="button" id="debugClearBtn" class="debug-header-btn debug-header-danger">Clear traces</button>
+                    <button type="button" id="debugFullscreenBtn" class="debug-header-btn" aria-pressed="true" title="Toggle Fullscreen / Window">Collapse</button>
                     <form method="dialog" class="debug-close-form">
-                        <button type="submit" value="close" class="debug-close-btn" aria-label="Đóng bảng Debug">×</button>
+                        <button type="submit" value="close" class="debug-close-btn" aria-label="Close Debug panel">&times;</button>
                     </form>
                 </div>
             </header>
 
             <div class="debug-workbench">
-                <aside class="debug-sidebar" aria-label="Danh sách trace">
+                <aside class="debug-sidebar" aria-label="Trace list">
                     <div class="debug-sidebar-controls">
                         <input
                             type="search"
                             id="debugTraceSearch"
                             class="debug-search-input"
-                            placeholder="Tìm trace ID, truy vấn, intent..."
-                            aria-label="Tìm kiếm trace"
+                            placeholder="Search trace ID, query, intent..."
+                            aria-label="Search traces"
                         >
-                        <div id="debugSidebarMeta" class="debug-sidebar-meta">Đang tải danh sách trace...</div>
+                        <div id="debugSidebarMeta" class="debug-sidebar-meta">Loading trace list...</div>
                     </div>
                     <div id="debugTraceList" class="debug-trace-list"></div>
                 </aside>
 
-                <section class="debug-main" aria-label="Chi tiết trace">
+                <section class="debug-main" aria-label="Trace details">
                     <div id="debugEmptyState" class="debug-empty-state">
-                        <p class="debug-empty-title">Chưa chọn trace nào</p>
-                        <p class="debug-empty-sub">Hãy gửi một câu hỏi hoặc chọn một trace ở danh sách bên trái để xem Waterfall, LLM Routing, RAG Retrieval, Guardrails và Raw JSON.</p>
+                        <p class="debug-empty-title">No trace selected</p>
+                        <p class="debug-empty-sub">Send a question or select a trace on the left to inspect Waterfall, LLM Routing, RAG Retrieval, Guardrails, and Raw JSON.</p>
                     </div>
 
                     <div id="debugTraceDetail" class="debug-trace-detail" hidden>
                         <div class="debug-live-dag-panel" id="debugLiveDagPanel">
-                            <div id="dagGraphTrack" class="dag-graph-track" role="toolbar" aria-label="Sơ đồ luồng LangGraph thời gian thực"></div>
+                            <div id="dagGraphTrack" class="dag-graph-track" role="toolbar" aria-label="Live LangGraph flow diagram"></div>
                             <div id="dagNodeInspector" class="dag-node-inspector" hidden></div>
                         </div>
                         <div id="debugKpiStrip" class="debug-kpi-strip"></div>
                         <div id="debugIdentityBar" class="debug-identity-bar"></div>
 
-                        <div class="debug-tablist" role="tablist" focusgroup="tablist nomemory" aria-label="Chi tiết tracing">
+                        <div class="debug-tablist" role="tablist" focusgroup="tablist nomemory" aria-label="Tracing details">
                             <button type="button" role="tab" id="debugTabWaterfall" class="debug-tab" aria-selected="true" focusgroupstart>Waterfall &amp; Spans</button>
                             <button type="button" role="tab" id="debugTabLlm" class="debug-tab" aria-selected="false">LLM &amp; Routing</button>
                             <button type="button" role="tab" id="debugTabRag" class="debug-tab" aria-selected="false">RAG &amp; Retrieval</button>
@@ -240,38 +240,38 @@
                     <span id="citationViewerBadge" class="citation-drawer-badge"></span>
                     <span id="citationViewerType" class="citation-drawer-type"></span>
                     <span id="citationViewerFileKind" class="citation-file-kind-pill" hidden></span>
-                    <h3 id="citationViewerTitle" class="citation-viewer-title">Chi tiết tài liệu trích dẫn</h3>
+                    <h3 id="citationViewerTitle" class="citation-viewer-title">Citation Document Details</h3>
                 </div>
                 <div class="citation-viewer-header-actions">
-                    <button type="button" id="citationToggleEvidenceBtn" class="citation-header-btn" aria-pressed="false" title="Mở rộng toàn khung đọc tài liệu">Mở rộng tài liệu</button>
-                    <button type="button" id="citationPrevBtn" class="citation-drawer-nav-btn" title="Nguồn trước">←</button>
-                    <button type="button" id="citationNextBtn" class="citation-drawer-nav-btn" title="Nguồn tiếp theo">→</button>
+                    <button type="button" id="citationToggleEvidenceBtn" class="citation-header-btn" aria-pressed="false" title="Expand document reader">Expand document</button>
+                    <button type="button" id="citationPrevBtn" class="citation-drawer-nav-btn" title="Previous source">&larr;</button>
+                    <button type="button" id="citationNextBtn" class="citation-drawer-nav-btn" title="Next source">&rarr;</button>
                     <form method="dialog" class="citation-close-form">
-                        <button type="submit" value="close" class="citation-drawer-close" aria-label="Đóng trình xem tài liệu">×</button>
+                        <button type="submit" value="close" class="citation-drawer-close" aria-label="Close document viewer">&times;</button>
                     </form>
                 </div>
             </header>
 
-            <div id="citationViewerTabs" class="citation-viewer-tabs" role="tablist" focusgroup="tablist nomemory" aria-label="Danh sách nguồn trích dẫn" hidden></div>
+            <div id="citationViewerTabs" class="citation-viewer-tabs" role="tablist" focusgroup="tablist nomemory" aria-label="Citation sources" hidden></div>
 
             <div id="citationViewerWorkspace" class="citation-viewer-workspace">
-                <aside id="citationEvidencePane" class="citation-evidence-pane" aria-label="Đoạn trích dẫn và bằng chứng">
+                <aside id="citationEvidencePane" class="citation-evidence-pane" aria-label="Cited excerpt and evidence">
                     <div id="citationMetaBox" class="citation-drawer-meta"></div>
                     <div id="citationBodyBox" class="citation-drawer-body">
                         <div class="citation-drawer-body-header">
-                            <span>Đoạn trong Chunk</span>
-                            <button type="button" id="citationCopyBtn" class="citation-copy-btn">Sao chép</button>
+                            <span>Chunk Excerpt</span>
+                            <button type="button" id="citationCopyBtn" class="citation-copy-btn">Copy</button>
                         </div>
                         <div id="citationExcerptEl" class="citation-drawer-excerpt"></div>
                     </div>
                     <div id="citationImagesBox" class="citation-drawer-images" hidden></div>
                 </aside>
 
-                <section id="citationDocPane" class="citation-doc-pane" aria-label="Trình đọc tài liệu gốc">
+                <section id="citationDocPane" class="citation-doc-pane" aria-label="Source document reader">
                     <div id="citationDocToolbar" class="citation-doc-toolbar"></div>
                     <div id="citationDocStatus" class="citation-doc-status" role="status" aria-live="polite" hidden></div>
                     <div class="citation-doc-body-split">
-                        <nav id="citationDocOutline" class="citation-doc-outline" aria-label="Mục lục tài liệu" hidden></nav>
+                        <nav id="citationDocOutline" class="citation-doc-outline" aria-label="Document outline" hidden></nav>
                         <div id="citationDocViewport" class="citation-doc-viewport" tabindex="0"></div>
                     </div>
                 </section>
@@ -281,60 +281,60 @@
 
     <dialog id="answerFeedbackDialog" class="workspace-dialog" aria-labelledby="answerFeedbackHeading">
         <form id="answerFeedbackForm">
-            <h2 id="answerFeedbackHeading">Báo sai câu trả lời</h2>
-            <label for="answerFeedbackReason">Nội dung cần kiểm tra</label>
+            <h2 id="answerFeedbackHeading">Report Answer Issue</h2>
+            <label for="answerFeedbackReason">What needs review</label>
             <select id="answerFeedbackReason" name="reason" required>
-                <option value="">Chọn lý do</option>
-                <option value="wrong_amount">Sai số tiền hoặc mức phí</option>
-                <option value="wrong_date">Sai ngày hiệu lực</option>
-                <option value="wrong_citation">Sai nguồn trích dẫn</option>
-                <option value="other">Lý do khác</option>
+                <option value="">Select a reason</option>
+                <option value="wrong_amount">Wrong amount or fee</option>
+                <option value="wrong_date">Wrong effective date</option>
+                <option value="wrong_citation">Wrong citation source</option>
+                <option value="other">Other reason</option>
             </select>
             <p id="answerFeedbackStatus" role="status"></p>
             <div class="workspace-dialog-actions">
-                <button type="submit">Gửi phản hồi</button>
-                <button type="button" data-workspace-close>Đóng</button>
+                <button type="submit">Submit feedback</button>
+                <button type="button" data-workspace-close>Close</button>
             </div>
         </form>
     </dialog>
 
     <dialog id="workspaceSupportDialog" class="workspace-dialog" aria-labelledby="workspaceSupportHeading">
-        <h2 id="workspaceSupportHeading">Phiếu hỗ trợ</h2>
+        <h2 id="workspaceSupportHeading">Support Ticket</h2>
         <form id="workspaceSupportForm">
-            <label for="workspaceIssueType">Loại sự cố</label>
+            <label for="workspaceIssueType">Issue type</label>
             <select id="workspaceIssueType" name="issue_type" required>
-                <option value="">Chọn loại sự cố</option>
-                <option value="nuot_the_atm">ATM giữ thẻ</option>
-                <option value="mat_the_khoa_the">Mất thẻ hoặc khóa thẻ</option>
-                <option value="tra_soat_giao_dich">Tra soát giao dịch</option>
-                <option value="gian_lan_lua_dao">Nghi ngờ gian lận</option>
-                <option value="khac">Khác</option>
+                <option value="">Select issue type</option>
+                <option value="nuot_the_atm">ATM retained card</option>
+                <option value="mat_the_khoa_the">Lost or locked card</option>
+                <option value="tra_soat_giao_dich">Transaction dispute</option>
+                <option value="gian_lan_lua_dao">Suspected fraud</option>
+                <option value="khac">Other</option>
             </select>
-            <label for="workspaceIssueDescription">Mô tả sự cố</label>
+            <label for="workspaceIssueDescription">Issue description</label>
             <textarea id="workspaceIssueDescription" name="description" rows="4" minlength="5" maxlength="1000" required
                       aria-describedby="workspaceSupportPrivacy"></textarea>
-            <small id="workspaceSupportPrivacy">Bỏ qua mật khẩu, mã OTP và số thẻ đầy đủ.</small>
+            <small id="workspaceSupportPrivacy">Do not include passwords, OTP codes, or full card numbers.</small>
             <div class="workspace-dialog-actions">
-                <button type="submit">Gửi phiếu</button>
-                <button type="button" id="workspaceRefreshTickets">Làm mới trạng thái</button>
-                <button type="button" data-workspace-close>Đóng</button>
+                <button type="submit">Submit ticket</button>
+                <button type="button" id="workspaceRefreshTickets">Refresh status</button>
+                <button type="button" data-workspace-close>Close</button>
             </div>
         </form>
         <p id="workspaceSupportStatus" role="status"></p>
-        <ul id="workspaceTicketList" class="workspace-queue" aria-label="Phiếu của bạn"></ul>
+        <ul id="workspaceTicketList" class="workspace-queue" aria-label="Your tickets"></ul>
     </dialog>
 
     <dialog id="workspaceReviewDialog" class="workspace-dialog" aria-labelledby="workspaceReviewHeading">
-        <h2 id="workspaceReviewHeading">Duyệt yêu cầu</h2>
+        <h2 id="workspaceReviewHeading">Operator Review Queue</h2>
         <div class="workspace-dialog-actions">
-            <button type="button" id="workspaceReloadReview">Làm mới</button>
-            <button type="button" id="workspaceExportFeedback">Tải ca đã xác minh</button>
-            <button type="button" data-workspace-close>Đóng</button>
+            <button type="button" id="workspaceReloadReview">Refresh</button>
+            <button type="button" id="workspaceExportFeedback">Export verified cases</button>
+            <button type="button" data-workspace-close>Close</button>
         </div>
         <p id="workspaceReviewStatus" role="status"></p>
-        <h3>Báo sai câu trả lời</h3>
+        <h3>Reported Answers</h3>
         <ul id="workspaceFeedbackQueue" class="workspace-queue"></ul>
-        <h3>Phiếu hỗ trợ nội bộ</h3>
+        <h3>Internal Support Tickets</h3>
         <ul id="workspaceInternalQueue" class="workspace-queue"></ul>
     </dialog>
 

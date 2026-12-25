@@ -34,6 +34,7 @@ def hidden_run_checker(document):
 
     @lru_cache(maxsize=None)
     def style_toggle(style_id):
+        """Compute the cumulative vanish toggle across a character or paragraph style chain."""
         toggle = False
         style = styles.get(style_id)
         seen = set()
@@ -46,10 +47,12 @@ def hidden_run_checker(document):
 
     @lru_cache(maxsize=_PARAGRAPH_CACHE_MAXSIZE)
     def paragraph_toggle(node):
+        """Return whether a paragraph's assigned style toggles hidden text."""
         style = Paragraph(node, document).style
         return style is not None and style_toggle(style.style_id)
 
     def hidden_run(node):
+        """Return whether a Word run node resolves to hidden text."""
         if node.tag != qn("w:r"):
             return False
         direct = node.find(VANISH_PATH)
@@ -68,10 +71,12 @@ def hidden_run_checker(document):
 
 
 def _vanish_on(node):
+    """Return whether a w:vanish element enables hidden text."""
     return node is not None and node.get(qn("w:val"), "true").casefold() not in ("0", "false", "off")
 
 
 def resolve_run_font_pt(run, paragraph):
+    """Resolve a run's effective font size in points via run, style, or default fallback."""
     if run.font is not None and run.font.size is not None:
         return round(run.font.size.pt, 1)
     run_style = getattr(run, "style", None)
@@ -94,6 +99,7 @@ def resolve_run_font_pt(run, paragraph):
 
 
 def build_typography_record(value, mode_font_pt, total_chars, size_chars, all_bold, all_italic, starts_bold_label, centered):
+    """Build a normalized typography feature dictionary for a paragraph text value."""
     clean_val = value.strip()
     letters = [ch for ch in clean_val if ch.isalpha()]
     is_upper = False
@@ -116,6 +122,7 @@ def build_typography_record(value, mode_font_pt, total_chars, size_chars, all_bo
 
 
 def extract_paragraph_typography(paragraph, value, hidden_run=None):
+    """Summarize font size, emphasis, alignment, and casing across a paragraph's visible runs."""
     runs = visible_text_runs(paragraph, hidden_run)
     if not runs:
         return None
@@ -153,6 +160,7 @@ def extract_paragraph_typography(paragraph, value, hidden_run=None):
 
 
 def visible_text_runs(paragraph, hidden_run=None):
+    """Return visible non-whitespace runs in a paragraph, excluding drawings and textboxes."""
     runs = (Run(node, paragraph) for node in content_nodes(
         paragraph._p, stop_at=("drawing", "pict", "txbxContent"), hidden_run=hidden_run
     ) if node.tag == qn("w:r"))
@@ -160,6 +168,7 @@ def visible_text_runs(paragraph, hidden_run=None):
 
 
 def heading_level(paragraph, text):
+    """Return the 1-based heading level from authored outlineLvl metadata, or 0."""
     if not text:
         return 0
     outline_path = "./" + qn("w:pPr") + "/" + qn("w:outlineLvl")
@@ -184,6 +193,7 @@ def heading_level(paragraph, text):
 
 
 def _authored_language(paragraph, hidden_run=None):
+    """Return the uniform lowercase language tag authored on a paragraph's text runs, or empty."""
     default = paragraph._p.find("./" + qn("w:pPr") + "/" + qn("w:rPr") + "/" + qn("w:lang"))
     if default is not None:
         default_tag = default.get(qn("w:val"), "")

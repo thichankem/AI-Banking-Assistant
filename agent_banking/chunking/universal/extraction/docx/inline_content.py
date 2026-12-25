@@ -59,17 +59,20 @@ def paragraph_parts(paragraph, part, script_styles, hidden_run, *, include_image
 
 
 def _links(fragments):
+    """Convert grouped hyperlink fragments into text-and-target dictionaries."""
     return [{"text": "".join(values), "target": target}
             for (_, target), values in fragments.items() if target and any(values)]
 
 
 def _target_with_anchor(target, anchor):
+    """Combine a link target URL or path with an optional fragment anchor."""
     if not anchor:
         return target
     return (target or "") + "#" + anchor
 
 
 def _field_link(instruction):
+    """Parse a Word HYPERLINK field instruction into a target string or None."""
     try:
         tokens = shlex.split(instruction, posix=False)
     except ValueError:
@@ -86,6 +89,7 @@ def _field_link(instruction):
 
 
 def _hyperlink_target(node, part):
+    """Resolve the target URI and anchor of a hyperlink or simple field node."""
     if node.tag == qn("w:fldSimple"):
         return _field_link(node.get(qn("w:instr"), ""))
     relation_id = node.get(qn("r:id"))
@@ -96,6 +100,7 @@ def _hyperlink_target(node, part):
 
 
 def _inline_events(node, part, script_styles, hidden_run, link=None, *, include_images=False):
+    """Yield ordered inline events for text, fields, visuals, and optional images."""
     for child in content_children(node):
         name = local_name(child)
         if name in NONCONTENT or name in EMBEDDED_CONTENT or child.tag == MC + "AlternateContent" or hidden_run(child):
@@ -129,6 +134,7 @@ def _inline_events(node, part, script_styles, hidden_run, link=None, *, include_
 
 
 def _script_events(events, script, link):
+    """Wrap contiguous text events in superscript or subscript tags when styled."""
     if not script:
         yield from events
         return

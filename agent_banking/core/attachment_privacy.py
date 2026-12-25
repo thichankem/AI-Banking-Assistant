@@ -73,6 +73,7 @@ def _group_ocr_lines(entries: list[dict]) -> list[list[dict]]:
 
 
 def _screen_with_tesseract(clean, guard_text):
+    """Run local Tesseract OCR (vie+eng) and black out words changed by guard_text."""
     data = pytesseract.image_to_data(clean, lang="vie+eng", output_type=pytesseract.Output.DICT, timeout=5)
     lines = defaultdict(list)
     for i, value in enumerate(data["text"]):
@@ -99,6 +100,7 @@ def _screen_with_tesseract(clean, guard_text):
 
 
 def _screen_with_rapidocr(clean, guard_text, engine):
+    """Run RapidOCR on the image and black out spans changed by guard_text per box and line."""
     import numpy as np
 
     result, _ = engine(np.array(clean))
@@ -173,6 +175,7 @@ def _screen_with_rapidocr(clean, guard_text, engine):
 
 
 def prepare_vision_image(image_bytes, guard_text, *, ocr_configure):
+    """Return privacy-screened PNG bytes using Tesseract when configured, otherwise RapidOCR."""
     with Image.open(BytesIO(image_bytes)) as image:
         if image.width * image.height > 16_000_000:
             raise ValueError("The attachment exceeds the privacy screen's image size limit")

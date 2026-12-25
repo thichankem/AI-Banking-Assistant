@@ -15,6 +15,7 @@ _THINKING_ENABLE_KEY = _ROUTING_CFG["thinking_enable_key"]
 
 
 def ordered_candidates(candidates, prefer_deep=False):
+    """Filter to configured candidates and sort so the preferred profile appears first."""
     if prefer_deep:
         priority = _DEEP_PROFILE
     else:
@@ -23,6 +24,7 @@ def ordered_candidates(candidates, prefer_deep=False):
 
 
 def apply_chat_options(payload, candidate, output_tokens, *, repair=False, sdk=False, concise=False, response_format=None):
+    """Apply candidate-specific token, temperature, JSON mode, reasoning, and thinking options to payload."""
     payload.pop("max_tokens", None)
     payload.pop("max_completion_tokens", None)
     payload[candidate.token_parameter] = output_tokens
@@ -54,6 +56,7 @@ def apply_chat_options(payload, candidate, output_tokens, *, repair=False, sdk=F
 
 
 def request_metadata(payload, candidate):
+    """Build non-secret tracing metadata describing the resolved candidate and request options."""
     if candidate.context_window:
         ctx_win = candidate.context_window
     else:
@@ -94,6 +97,7 @@ def request_metadata(payload, candidate):
 
 
 def usage_metadata(usage):
+    """Extract non-negative integer token usage counts from a dict or SDK usage object."""
     result = {}
     if usage is not None:
         for key in _USAGE_KEYS:

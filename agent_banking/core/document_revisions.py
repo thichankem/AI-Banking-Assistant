@@ -12,10 +12,12 @@ DOCUMENT_EXTENSIONS = frozenset({".pdf", ".docx", ".xlsx"})
 
 
 def is_document_version(value):
+    """Return True when value is a 64-character lowercase SHA-256 hex digest."""
     return isinstance(value, str) and len(value) == 64 and all(char in "0123456789abcdef" for char in value)
 
 
 def revision_path(root, source, version):
+    """Validate source extension and digest and return the confined archive path under root."""
     suffix = Path(source).suffix.lower()
     if suffix not in DOCUMENT_EXTENSIONS or not is_document_version(version):
         raise ValueError("Invalid source revision")
@@ -28,10 +30,12 @@ def revision_path(root, source, version):
 
 @lru_cache(maxsize=256)
 def _document_hash(path, modified, changed, size):
+    """Compute and LRU-cache a file's SHA-256 digest keyed by path and stat signature."""
     return file_hash(path)
 
 
 def document_matches_version(path, version):
+    """Return True when the file at path matches the expected SHA-256 version digest."""
     path = Path(path)
     stat = path.stat()
     return _document_hash(path, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size) == version

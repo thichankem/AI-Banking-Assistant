@@ -1,7 +1,7 @@
 name: parse_vietnamese_financial_params
 title: Extract Vietnamese Financial Parameters
-description: Extract financial amounts (triệu, tỷ, k, củ), loan/savings terms (tháng,
-  năm), and interest rates from natural Vietnamese text using 0% regex. Use detected_fields
+description: Extract financial amounts (Vietnamese units such as million/billion/k), loan/savings terms (months/years),
+  and interest rates from natural Vietnamese text using 0% regex. Use detected_fields
   to distinguish explicit zero from missing input and clarify fields in parameter_issues
   before calculating.
 inputSchema:

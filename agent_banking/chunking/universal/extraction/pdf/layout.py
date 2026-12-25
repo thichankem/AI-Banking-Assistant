@@ -14,10 +14,12 @@ _INLINE_MARKER_SYMBOLS = set(_PDF_RULES["inline_marker_symbols"])
 
 
 def compact(value):
+    """Normalize text to NFC and collapse consecutive whitespace into single spaces."""
     return " ".join(unicodedata.normalize("NFC", value).split())
 
 
 def normalized_box(box):
+    """Return whether box is a valid non-empty [x0, y0, x1, y1] within [0, 1]."""
     return (
         isinstance(box, list)
         and len(box) == 4
@@ -28,12 +30,14 @@ def normalized_box(box):
 
 
 def inside_box(inner, outer):
+    """Return whether inner lies within outer up to the configured tolerance."""
     tolerance = _LAYOUT_CFG["inside_tolerance"]
     return (outer[0] - tolerance <= inner[0] and outer[1] - tolerance <= inner[1]
             and inner[2] <= outer[2] + tolerance and inner[3] <= outer[3] + tolerance)
 
 
 def region_signature(element):
+    """Build a comparable structural signature for a table or text element."""
     if element["type"] == "table":
         table = element["table_data"]
         cells = sorted(
@@ -50,6 +54,7 @@ def region_signature(element):
 
 
 def region_overlap(first, second):
+    """Return overlap area divided by the smaller and larger element areas."""
     if first.get("bbox_granularity") == "page" or second.get("bbox_granularity") == "page":
         return 0.0, 0.0
     left, top, right, bottom = first["bbox"]
@@ -61,6 +66,7 @@ def region_overlap(first, second):
 
 
 def merge_region_observation(elements, incoming):
+    """Merge an incoming region element into elements, rejecting conflicting overlaps."""
     value = region_signature(incoming)
     if value is None:
         return
@@ -91,6 +97,7 @@ def merge_region_observation(elements, incoming):
 
 
 def _crossing_text_boxes(first, second):
+    """Return whether two cropped regions cross substantially along either axis."""
     if (not first.get("region_pixel_path") or not second.get("region_pixel_path")
             or first["region_pixel_path"] == second["region_pixel_path"]):
         return False
@@ -125,6 +132,7 @@ def reading_order(elements):
     band_broad_gap = _LAYOUT_CFG["band_broad_gap"]
 
     def whitespace_cuts(items, lower, upper, minimum):
+        """Find whitespace gaps wider than minimum along the chosen bounding-box axis."""
         ordered = sorted(items, key=lambda item: item["bbox"][lower])
         edge = ordered[0]["bbox"][upper]
         cuts = []
@@ -136,9 +144,11 @@ def reading_order(elements):
         return ordered, cuts
 
     def widest_cut(ordered, cuts):
+        """Choose the widest cut, breaking ties toward the center of the sequence."""
         return max(cuts, key=lambda cut: (cut[0], -abs(cut[1] * 2 - len(ordered))))[1]
 
     def column_split(items):
+        """Split items into left and right columns when a valid vertical gutter exists."""
         if len(items) < 2:
             return None
         ordered, cuts = whitespace_cuts(items, 0, 2, col_min_gap)
@@ -159,6 +169,7 @@ def reading_order(elements):
         return split
 
     def band_split(items):
+        """Split items horizontally when an outer band spans columns or a wide gap appears."""
         ordered, cuts = whitespace_cuts(items, 1, 3, band_min_gap)
         if cuts:
             # A title or footer that overlaps the column gutter can sit
@@ -201,6 +212,7 @@ def reading_order(elements):
 
 
 def layout_text(layout):
+    """Flatten layout elements and non-span table cells into newline-joined text."""
     values = []
     for element in layout["elements"]:
         if element["type"] == "table":
@@ -221,10 +233,12 @@ def layout_text(layout):
 
 
 def has_meaningful_layout(layout):
+    """Return whether a layout contains non-whitespace text after normalization."""
     return bool(compact(layout_text(layout)))
 
 
 def validate_scan_pixels(layout, pixels):
+    """Reject an empty visual extraction when the page image contains non-white pixels."""
     if has_meaningful_layout(layout) or layout["review"].get("non_text_only") is True:
         return
     from PIL import Image, ImageChops
@@ -250,6 +264,7 @@ def ordered_witnesses_present(text, witnesses):
 
 
 def validate_page(layout, native_lines, *, allow_ocr_additions=False):
+    """Validate layout schema, element geometry, tables, headings, and native text match."""
     if not isinstance(layout, dict) or not isinstance(layout.get("elements"), list):
         raise ValueError("PDF layout requires an elements array")
     if layout.get("uncertainties") != [] or not isinstance(layout.get("review"), dict) or layout["review"].get("verdict") != "accepted":
@@ -286,6 +301,7 @@ def validate_page(layout, native_lines, *, allow_ocr_additions=False):
 
 
 def is_inline_list_marker(element, page_elements):
+    """Return whether a short element sits adjacent to peer text like a list marker."""
     text = element.get("text", "")
     if not isinstance(text, str):
         return False
@@ -321,6 +337,7 @@ def is_inline_list_marker(element, page_elements):
 
 
 def normalize_visual_layout(layout):
+    """Reconcile headings, drop ignored visual types, and normalize element boxes."""
     if not isinstance(layout, dict) or not isinstance(layout.get("elements"), list):
         raise ValueError("PDF layout requires an elements array")
     for item in layout["elements"]:
@@ -395,6 +412,7 @@ def place_reported_headings(layout, *, allow_unlocated=False):
 
 
 def _same_heading_location(heading, element):
+    """Return whether a reported heading overlaps a matching element sufficiently."""
     if (not normalized_box(heading.get("bbox")) or not normalized_box(element.get("bbox"))
             or element.get("bbox_granularity") == "page"):
         return True

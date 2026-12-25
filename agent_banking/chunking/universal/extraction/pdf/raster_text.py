@@ -9,6 +9,7 @@ _RASTER_CFG = settings.get("chunking.extraction.pdf.raster_text")
 
 
 def _runs(values):
+    """Yield (start, end) index spans for contiguous truthy runs."""
     index = 0
     for occupied, group in groupby(values):
         end = index + sum(1 for _ in group)
@@ -18,6 +19,7 @@ def _runs(values):
 
 
 def _has_glyph_row(image):
+    """Return whether a binary image mask contains a row of glyph-like ink components."""
     width, height = image.size
     samples = image.tobytes()
     rows = [samples[y * width:(y + 1) * width] for y in range(height)]

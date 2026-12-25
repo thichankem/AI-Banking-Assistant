@@ -27,11 +27,14 @@ _PASSWORD_SLOTS = BoundedSemaphore(4)
 
 @dataclass(frozen=True)
 class Account:
+    """Authenticated workspace account carrying username and assigned role."""
+
     username: str
     role: str
 
     @property
     def session_prefix(self):
+        """Return the account-scoped prefix isolating this user's session identifiers."""
         return ACCOUNT_SESSION_PREFIX + sha256(self.username.encode()).hexdigest()[:32] + "_"
 
 
@@ -39,6 +42,7 @@ current_account = ContextVar("workspace_account", default=None)
 
 
 def parse_basic(credential):
+    """Decode an HTTP Basic credential string into lowercase (username, password) or empty strings."""
     if len(credential) > 1024:
         return "", ""
     try:
@@ -51,6 +55,7 @@ def parse_basic(credential):
 
 
 def _username(value):
+    """Normalize and validate an account username against length and character rules."""
     clean = value.strip().lower()
     if not 1 <= len(clean) <= 64 or any(char not in ascii_letters + digits + "._-" for char in clean):
         raise ValueError("Invalid account name")
@@ -58,11 +63,13 @@ def _username(value):
 
 
 def _password_digest(password, salt):
+    """Hash password with scrypt using the provided salt and return the hex digest."""
     return scrypt(password.encode("utf-8"), salt=salt, n=2**15, r=8, p=1, maxmem=64 * 1024**2).hex()
 
 
 @lru_cache(maxsize=4)
 def _load_accounts(path, revision):
+    """Read, validate, and cache the JSON accounts registry keyed by file revision."""
     records = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(records, dict):
         raise ValueError("Accounts file must contain an object")
@@ -78,6 +85,7 @@ def _load_accounts(path, revision):
 
 
 def _accounts(path):
+    """Return validated account records reloaded whenever the file's stat signature changes."""
     stat = path.stat()
     return _load_accounts(path, (stat.st_ino, stat.st_mtime_ns, stat.st_size))
 
@@ -114,6 +122,7 @@ def authenticate(path, username, password):
 
 
 def save_account(path, username, role, password):
+    """Create or update an account record with a fresh scrypt salt under the publication lock."""
     username = _username(username)
     if role not in ROLES:
         raise ValueError("Invalid role")
@@ -131,6 +140,7 @@ def save_account(path, username, role, password):
 
 
 def internal_session_id(session_id):
+    """Prefix session_id with the current account's isolation prefix when authenticated."""
     account = current_account.get()
     if account is None or session_id is None:
         return session_id
@@ -138,6 +148,7 @@ def internal_session_id(session_id):
 
 
 def public_session_id(session_id):
+    """Strip the current account's internal prefix from session_id when authenticated."""
     account = current_account.get()
     if account is not None:
         return session_id.removeprefix(account.session_prefix)
@@ -145,6 +156,7 @@ def public_session_id(session_id):
 
 
 def main():
+    """CLI entrypoint to create or reset a workspace account password."""
     parser = argparse.ArgumentParser(description="Create or reset a workspace account.")
     parser.add_argument("--file", type=Path, required=True)
     parser.add_argument("--username", required=True)

@@ -39,10 +39,10 @@ _TABLE_KEYWORDS = (
     "lịch trả nợ",
     "chỉ tiêu",
 )
-_VISUAL_FALLBACK_KEYWORDS = _FIGURE_KEYWORDS + _TABLE_KEYWORDS
 
 
 def _crop_and_save(pil_image, box, asset_dir, metadata):
+    """Crop a region from a PIL image, save it atomically as PNG, and return asset metadata."""
     left, top, right, bottom = box
     cropped = pil_image.crop((left, top, right, bottom))
     stream = io.BytesIO()
@@ -64,6 +64,7 @@ def _crop_and_save(pil_image, box, asset_dir, metadata):
 
 
 def _true_intervals(mask):
+    """Return [start, end] index intervals for contiguous True entries in mask."""
     spans = []
     in_span = False
     start_idx = 0
@@ -81,6 +82,7 @@ def _true_intervals(mask):
 
 
 def _merge_intervals(spans, max_gap):
+    """Merge intervals whose gap does not exceed max_gap."""
     merged = []
     for span in spans:
         if merged and span[0] - merged[-1][1] <= max_gap:
@@ -92,6 +94,7 @@ def _merge_intervals(spans, max_gap):
 
 
 def _is_dark_slide_page(arr):
+    """Return whether a landscape image has dark side margins typical of app guide slides."""
     h, w, _ = arr.shape
     if w <= h:
         return False
@@ -106,6 +109,7 @@ def _is_dark_slide_page(arr):
 
 
 def _extract_dark_slide_crops(pil_image, arr, page_index, page_sha256, asset_dir):
+    """Detect and save vertical app-step or full-slide visual crops from a dark slide page."""
     h, w, _ = arr.shape
     y_start = int(h * 0.095)
     y_end = int(h * 0.915)
@@ -186,6 +190,7 @@ def _extract_dark_slide_crops(pil_image, arr, page_index, page_sha256, asset_dir
 
 
 def _classify_a4_region(sub_lum, sub_sat, reg_hrule, reg_bg, height, width, internal_hrule_rows=0):
+    """Classify a light A4 visual region as table, visual_card, or figure."""
     top_slice_h = max(4, min(int(height * 0.22), sub_lum.shape[0]))
     top_lum = sub_lum[:top_slice_h]
     top_dark_rows = int(((top_lum < 115).mean(axis=1) >= 0.72).sum())
@@ -214,6 +219,7 @@ def _classify_a4_region(sub_lum, sub_sat, reg_hrule, reg_bg, height, width, inte
 
 
 def _extract_light_a4_crops(pil_image, arr, page_index, page_sha256, asset_dir):
+    """Detect, rank, and save table, figure, and card crops from a light A4 page body."""
     h, w, _ = arr.shape
     y_start = int(h * 0.072)
     y_end = int(h * 0.925)
@@ -362,7 +368,7 @@ def extract_page_visual_crops(pixels, page_index, page_sha256, asset_dir, source
 
 
 def extract_step_numbers_from_text(text):
-    """Extract ordered step integers following 'bước' or 'buoc' using string scanning only."""
+    """Extract ordered step integers following step labels using string scanning only."""
     if not text:
         return []
     folded = str(text).casefold()
@@ -413,6 +419,7 @@ def collect_page_step_numbers(blocks):
 
 
 def _build_cropped_entry(asset, doc_label, match_strength):
+    """Format a cropped-region asset record into a chunk image attachment dictionary."""
     sha = str(asset.get("sha256") or "")
     caption = str(asset.get("display_caption") or "").strip()
     if not caption:
@@ -439,6 +446,7 @@ def _build_cropped_entry(asset, doc_label, match_strength):
 
 
 def _match_page_crops(chunk, page_crops, page_steps, doc_label):
+    """Select cropped regions on a page that best match a chunk's step, type, or keywords."""
     if not page_crops:
         return []
     app_crops = [crop for crop in page_crops if crop.get("region_type") in ("app_step", "slide_visual")]

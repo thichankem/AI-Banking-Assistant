@@ -8,10 +8,12 @@ MARKUP_DELIMITERS = tuple(tuple(pair) for pair in _BOUNDARY_RULES["markup_delimi
 
 
 def _is_regional_indicator(code):
+    """Return whether code point is a Unicode regional indicator symbol."""
     return 0x1F1E6 <= code <= 0x1F1FF
 
 
 def _is_extend(char, code):
+    """Return whether char extends the preceding grapheme cluster."""
     if code in (0x200C, 0x200D) or 0xFE00 <= code <= 0xFE0F or 0xE0100 <= code <= 0xE01EF:
         return True
     if unicodedata.category(char) in ("Mn", "Me", "Mc"):
@@ -20,12 +22,14 @@ def _is_extend(char, code):
 
 
 def _is_control(char, code):
+    """Return whether char is a control or line/paragraph separator breaking grapheme clusters."""
     if code in (0x200C, 0x200D):
         return False
     return char in ("\r", "\n") or unicodedata.category(char) in ("Cc", "Zl", "Zp")
 
 
 def _is_pictographic(code):
+    """Return whether code point falls in an emoji/pictographic block."""
     return (
         0x1F000 <= code <= 0x1FAFF
         or 0x2600 <= code <= 0x27BF
@@ -36,6 +40,7 @@ def _is_pictographic(code):
 
 
 def _hangul_kind(code):
+    """Classify a Hangul code point as L, V, T, LV, LVT, or None."""
     if 0x1100 <= code <= 0x115F or 0xA960 <= code <= 0xA97C:
         return "L"
     if 0x1160 <= code <= 0x11A7 or 0xD7B0 <= code <= 0xD7C6:
@@ -108,6 +113,7 @@ def _grapheme_end_positions(text):
 
 
 def _escaped_at(text, position):
+    """Return whether position is preceded by an odd number of backslashes."""
     start = position
     while start > 0 and text[start - 1] == "\\":
         start -= 1
