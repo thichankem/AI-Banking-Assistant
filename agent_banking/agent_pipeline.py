@@ -19,7 +19,7 @@ if sys.platform == "win32":
 
 from agent_banking.agent.deep import BankingDeepAgent
 from agent_banking.agent.graph import build_banking_agent_graph
-from agent_banking.agent.react import FALLBACK_ANSWER
+from agent_banking.agent.react import FALLBACK_ANSWER, fallback_answer_for_query
 from agent_banking.config.settings import settings
 from agent_banking.pipeline import BankingRAGPipeline
 from agent_banking.session_store import SessionStore, _bound_text
@@ -505,7 +505,7 @@ class BankingAgentPipeline:
             run.details["error_type"] = type(e).__name__
             print(f"[LangGraph Execution Error]: {type(e).__name__}")
             latency_err = round((time.perf_counter() - start_time) * 1000.0, 2)
-            reply = self.runtime.guardrails.guard_output(FALLBACK_ANSWER)
+            reply = self.runtime.guardrails.guard_output(fallback_answer_for_query(query))
             err_state = {
                 "user_query": query, "persona": persona, "tone": tone, "format_type": format_type,
                 "intent": "ERROR", "audit_status": "ERROR", "error_category": type(e).__name__,
@@ -1066,7 +1066,7 @@ class BankingAgentPipeline:
             last_verdict = ""
             if reviews:
                 last_verdict = str(reviews[-1])
-            draft_text = state.get("final_answer") or state.get("draft_answer") or ""
+            draft_text = state.get("draft_answer") or state.get("final_answer") or ""
             return (
                 {"draft_preview": _bound_text(draft_text, 180), "citations_checked": len(state.get("citations") or []), "hallucination_retries": int(state.get("hallucination_retries") or 0)},
                 {"audit_status": str(state.get("audit_status") or "PASS"), "verdict": last_verdict, "verification": dict(state.get("verification") or {}), "audit_feedback": _bound_text(state.get("audit_feedback") or "", 180)},

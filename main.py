@@ -20,8 +20,10 @@ import json
 import base64
 import binascii
 import asyncio
+import hashlib
 import hmac
 import threading
+import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import aclosing
 from pathlib import Path
@@ -1149,7 +1151,64 @@ _SHARED_ASSETS_DIR = app_settings.path(
 ).resolve()
 _PUBLICATION_KNOWLEDGE_DIR = app_settings.path(_PATHS_CFG["chunking_output_relpath"]).resolve()
 _ASSET_INDEX_CACHE = {}
+_DOCX_ASSET_CACHE = {}
+_DOCX_ASSET_INDEXED = False
+_DOCX_ASSET_LOCK = threading.Lock()
 _HEX_CHARS = "0123456789abcdef"
+
+
+def _asset_media_type(member_name: str) -> str:
+    """Return HTTP media type for an embedded DOCX image member."""
+    low = member_name.lower()
+    if low.endswith(".png"):
+        return "image/png"
+    if low.endswith(".jpg") or low.endswith(".jpeg"):
+        return "image/jpeg"
+    if low.endswith(".webp"):
+        return "image/webp"
+    if low.endswith(".gif"):
+        return "image/gif"
+    return "application/octet-stream"
+
+
+def _find_docx_asset(asset_id: str):
+    """Return (bytes, media_type) for a sha256-matched embedded DOCX image when pre-extracted assets are absent."""
+    global _DOCX_ASSET_INDEXED
+    with _DOCX_ASSET_LOCK:
+        if not _DOCX_ASSET_INDEXED:
+            _DOCX_ASSET_INDEXED = True
+            seen_files = set()
+            for base_dir in _allowed_pdf_dirs():
+                if not base_dir.is_dir():
+                    continue
+                for docx_path in base_dir.rglob("*.docx"):
+                    resolved = docx_path.resolve()
+                    if not resolved.is_relative_to(base_dir) or resolved in seen_files:
+                        continue
+                    seen_files.add(resolved)
+                    try:
+                        with zipfile.ZipFile(resolved, "r") as archive:
+                            for member in archive.namelist():
+                                low = member.lower()
+                                if not low.startswith("word/media/"):
+                                    continue
+                                if not (low.endswith(".png") or low.endswith(".jpg") or low.endswith(".jpeg") or low.endswith(".webp") or low.endswith(".gif")):
+                                    continue
+                                raw = archive.read(member)
+                                digest = hashlib.sha256(raw).hexdigest()
+                                if digest not in _DOCX_ASSET_CACHE:
+                                    _DOCX_ASSET_CACHE[digest] = (resolved, member)
+                    except (OSError, zipfile.BadZipFile):
+                        continue
+        entry = _DOCX_ASSET_CACHE.get(asset_id)
+    if entry is None:
+        return None
+    docx_path, member = entry
+    try:
+        with zipfile.ZipFile(docx_path, "r") as archive:
+            return archive.read(member), _asset_media_type(member)
+    except (OSError, KeyError, zipfile.BadZipFile):
+        return None
 
 
 def _is_valid_asset_id(asset_id: str) -> bool:
@@ -1213,7 +1272,15 @@ def get_visual_asset(asset_id: str):
             raise HTTPException(status_code=404, detail="Visual asset not found in this knowledge scope")
     target = _find_asset_file(clean_id)
     if target is None:
-        raise HTTPException(status_code=404, detail="Visual asset not found")
+        embedded = _find_docx_asset(clean_id)
+        if embedded is None:
+            raise HTTPException(status_code=404, detail="Visual asset not found")
+        raw_bytes, media_type = embedded
+        return Response(
+            content=raw_bytes,
+            media_type=media_type,
+            headers={"Cache-Control": "private, max-age=86400"}
+        )
     return FileResponse(
         str(target),
         media_type="image/png",

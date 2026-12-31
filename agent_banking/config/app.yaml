@@ -229,9 +229,9 @@ agent:
   review_unlinked_evidence_limit: 6
   partial_recovery_max_sources: 6
   max_citation_number_digits: 3
-  review_feedback_max_chars: 640
+  review_feedback_max_chars: 1200
   review_issue_item_max_chars: 160
-  review_issue_problem_max_chars: 220
+  review_issue_problem_max_chars: 400
   recent_messages: 6
   max_history_messages: 12
   max_history_chars: 11000

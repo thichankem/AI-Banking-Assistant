@@ -671,6 +671,12 @@ class StructuredModel:
                                 else:
                                     path = msg_parts[1]
                         issues.append(str(error.validator) + ":" + path)
+                if not issues:
+                    raw_kind = result.get("kind")
+                    if isinstance(raw_kind, str) and raw_kind.strip():
+                        issues.append("unexpected_kind:" + raw_kind.strip()[:40])
+                    else:
+                        issues.append("missing_kind")
                 raise _non_retryable(ValueError("Model output does not match the response schema (" + ",".join(issues[:2]) + ")"))
             if len(json.dumps(result, ensure_ascii=False)) > _MAX_STRUCTURED_RESPONSE_CHARS:
                 raise _non_retryable(ValueError("Structured response is too large"))

@@ -31,15 +31,23 @@
         return subParts.join(" · ");
     }
 
-    function setEvidenceImageSource(image, item, onSource) {
+    function setEvidenceImageSource(image, item, onSource, onUnavailable) {
         const fallback = item.url;
         const preferred = item.detail_url || fallback;
         image.onerror = null;
         if (preferred !== fallback) {
             image.onerror = () => {
-                image.onerror = null;
+                image.onerror = () => {
+                    image.onerror = null;
+                    if (typeof onUnavailable === "function") { onUnavailable(); }
+                };
                 image.src = fallback;
                 if (typeof onSource === "function") { onSource(fallback); }
+            };
+        } else {
+            image.onerror = () => {
+                image.onerror = null;
+                if (typeof onUnavailable === "function") { onUnavailable(); }
             };
         }
         image.src = preferred;
@@ -333,7 +341,9 @@
             imgAlt = firstItem.caption;
         }
         imgEl.alt = imgAlt;
-        setEvidenceImageSource(imgEl, firstItem);
+        setEvidenceImageSource(imgEl, firstItem, null, () => {
+            thumbWrap.hidden = true;
+        });
         thumbWrap.appendChild(imgEl);
 
         if (total > 1) {

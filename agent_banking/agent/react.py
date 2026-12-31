@@ -24,6 +24,46 @@ _AGT_CFG = settings.section("agent")
 
 MAX_EVIDENCE = int(_AGT_CFG["max_evidence"])
 FALLBACK_ANSWER = settings.prompt("agent.messages.fallback_answer", "")
+FALLBACK_ANSWER_VI = settings.prompt("agent.messages.fallback_answer_vi", "") or FALLBACK_ANSWER
+
+_VI_DIACRITICS = set(
+    "ăâđêôơưáàảãạắằẳẵặấầẩẫậéèẻẽẹếềểễệíìỉĩịóòỏõọốồổỗộớờởỡợúùủũụứừửữựýỳỷỹỵ"
+)
+_VI_UNACCENTED_PHRASES = (
+    " cho toi ", " lam sao ", " the nao ", " tai khoan ", " tai khaon ",
+    " mo tai khoan ", " gui tiet kiem ", " lai suat ", " ngan hang ",
+    " bao nhieu ", " co duoc ", " o dau ", " khi nao ", " cach tao ",
+    " cach mo ", " tra cuu ", " kiem tra ", " the tin dung ", " bao hiem ",
+    " khoan vay ", " chuyen tien ", " quy trinh ", " bieu phi ",
+)
+
+
+def _looks_vietnamese(text: str) -> bool:
+    """Return True if text contains Vietnamese diacritics or common unaccented phrases."""
+    lowered = str(text or "").casefold()
+    if any(ch in _VI_DIACRITICS for ch in lowered):
+        return True
+    cleaned_chars = []
+    for ch in lowered:
+        if ch.isalnum() or ch.isspace():
+            cleaned_chars.append(ch)
+        else:
+            cleaned_chars.append(" ")
+    padded = " " + " ".join("".join(cleaned_chars).split()) + " "
+    return any(phrase in padded for phrase in _VI_UNACCENTED_PHRASES)
+
+
+def fallback_answer_for_query(query: str) -> str:
+    """Return the localized fallback answer matching the customer's query language."""
+    if _looks_vietnamese(query):
+        return FALLBACK_ANSWER_VI
+    return FALLBACK_ANSWER
+
+
+def is_fallback_answer(text: str) -> bool:
+    """Return True when text matches either the English or Vietnamese fallback answer."""
+    stripped = str(text or "").strip()
+    return stripped == FALLBACK_ANSWER or stripped == FALLBACK_ANSWER_VI
 SIMULATED_TOOLS = set(_AGT_CFG["simulated_tools"])
 FINANCIAL_OPERATIONS = {
     op_name: (str(spec["tool"]), dict(spec["arg_mapping"]))
@@ -375,6 +415,7 @@ class BankingReActNodes:
             "final_answer": "",
             "audit_status": "PENDING",
             "audit_feedback": "",
+            "review_feedback_history": [],
             "execution_steps": ["input_guardrail"],
             "react_turn": {"observations": [], "attempts": [], "evidence": [], "decision": {}}
         }

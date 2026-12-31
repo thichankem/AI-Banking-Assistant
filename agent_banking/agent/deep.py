@@ -50,6 +50,8 @@ from agent_banking.agent.react import (
     _normalize_citation_markers,
     _reference_numbers,
     _strip_invalid_citation_markers,
+    fallback_answer_for_query,
+    is_fallback_answer,
     legal_searches_remaining,
 )
 from agent_banking.core.fallback import ModelFallbackError, is_temporary_error
@@ -231,7 +233,7 @@ def _support_view(state: dict) -> dict:
                 attachment_segments.append(a_part)
         elif item["role"] == "assistant":
             a_text = str(item["content"]).strip()
-            if a_text and a_text != FALLBACK_ANSWER:
+            if a_text and not is_fallback_answer(a_text):
                 assistant_messages.append(a_text)
     cur_u, cur_a = _split_user_and_attachment(str(state["user_query"]))
     if cur_u:
@@ -712,8 +714,8 @@ class BankingDeepAgent(BankingReActNodes):
     def input_guardrail(self, state: dict) -> dict:
         """Extend base input screening with planning, memory, and interaction turn state."""
         guarded = super().input_guardrail(state)
-        guarded.update(plan=[], plan_revision=0, delegations=[], reviews=[], compactions_this_turn=0,
-                       active_skills={})
+        guarded.update(plan=[], plan_revision=0, delegations=[], reviews=[], review_feedback_history=[],
+                       compactions_this_turn=0, active_skills={})
         guarded.update(interaction=None, human_replies=[], accepted_interaction_id=None,
                        approved_scope=None, confirmation_required=False, follow_up_questions=[])
         guarded["session_memory"] = memory_view(guarded)
@@ -905,6 +907,9 @@ class BankingDeepAgent(BankingReActNodes):
             data["review_feedback"] = state["audit_feedback"]
             data["previous_draft"] = state.get("draft_answer", "")
             data["revision_attempt"] = int(state.get("hallucination_retries") or 0)
+            fb_history = list(state.get("review_feedback_history") or [])
+            if len(fb_history) > 1:
+                data["previous_review_feedback"] = fb_history[:-1][-3:]
             if _REVISION_INSTRUCTION:
                 system += "\n" + _REVISION_INSTRUCTION
             system += "\n" + settings.prompt("agent.directives.revision_discipline")
@@ -1075,7 +1080,7 @@ class BankingDeepAgent(BankingReActNodes):
                 decision = self.recover_decision(data, state["confirmation_required"])
                 if decision is None:
                     return {
-                        **state, "audit_status": "ERROR", "final_answer": FALLBACK_ANSWER,
+                        **state, "audit_status": "ERROR", "final_answer": fallback_answer_for_query(state.get("user_query", "")),
                         "error_category": category,
                         "execution_steps": state["execution_steps"] + ["deep_decide: model_error"]
                     }
@@ -1090,7 +1095,7 @@ class BankingDeepAgent(BankingReActNodes):
         ):
             decision = self.recover_decision(data, state["confirmation_required"], can_clarify="clarify" in allowed)
             if decision is None:
-                return {**state, "audit_status": "ERROR", "final_answer": FALLBACK_ANSWER}
+                return {**state, "audit_status": "ERROR", "final_answer": fallback_answer_for_query(state.get("user_query", ""))}
         prefers_sim = self._prefers_simulator(state["user_query"], recent)
         if (decision["kind"] == "final"
                 and "tool" in allowed
@@ -1171,7 +1176,7 @@ class BankingDeepAgent(BankingReActNodes):
                                 data, ["final"], max_tokens=_RECOVER_MAX_TOKENS,
                             )
                         except ModelFallbackError:
-                            decision = {"kind": "final", "answer": FALLBACK_ANSWER, "insufficient_evidence": True}
+                            decision = {"kind": "final", "answer": fallback_answer_for_query(state.get("user_query", "")), "insufficient_evidence": True}
         if state["confirmation_required"] and decision["kind"] == "final":
             return {
                 **state,
@@ -1841,14 +1846,18 @@ class BankingDeepAgent(BankingReActNodes):
     def _retry_review(self, state: dict, draft: str, feedback: str, outcome: str) -> dict:
         """Record a review outcome and return RETRY or FAIL based on MAX_REVISIONS."""
         retries = state["hallucination_retries"]
+        fb_history = list(state.get("review_feedback_history") or [])
+        if feedback:
+            fb_history.append(feedback)
         revised = {
             **state, "audit_feedback": feedback, "draft_answer": draft,
+            "review_feedback_history": fb_history[-4:],
             "reviews": state["reviews"] + [outcome],
             "execution_steps": state["execution_steps"] + ["review: " + outcome]
         }
         if retries < MAX_REVISIONS:
             return {**revised, "audit_status": "RETRY", "hallucination_retries": retries + 1}
-        return {**revised, "audit_status": "FAIL", "final_answer": FALLBACK_ANSWER}
+        return {**revised, "audit_status": "FAIL", "final_answer": fallback_answer_for_query(state.get("user_query", ""))}
 
     def _review_feedback(self, verdict, draft, evidence, *, has_visualization: bool = False):
         """Format sanitized review feedback, line-referenced issues, and visual notes."""
@@ -1990,7 +1999,7 @@ class BankingDeepAgent(BankingReActNodes):
         last_review = ""
         if limited.get("reviews"):
             last_review = str(limited["reviews"][-1] or "")
-        if last_review in ("claim_failed", "citation_failed") and limited.get("audit_feedback"):
+        if last_review in ("claim_failed", "citation_failed", "revise") and limited.get("audit_feedback"):
             prev_retry_draft = limited.get("draft_answer") or result["draft_answer"]
             retry_data = {
                 **data,
@@ -2087,7 +2096,7 @@ class BankingDeepAgent(BankingReActNodes):
         if (
             not partial
             and state["hallucination_retries"] < MAX_REVISIONS
-            and draft.strip() != FALLBACK_ANSWER
+            and not is_fallback_answer(draft)
         ):
             if draft.rstrip().endswith(":"):
                 return self._retry_review(
@@ -2329,6 +2338,9 @@ class BankingDeepAgent(BankingReActNodes):
         }
         if follow_up_questions:
             review_input["follow_up_questions"] = follow_up_questions
+        prior_review_feedback = list(state.get("review_feedback_history") or [])
+        if prior_review_feedback:
+            review_input["previous_review_feedback"] = prior_review_feedback[-3:]
         if cited:
             review_input["related_excerpts"] = [{**item, "text": item["text"][:750]} for item in alternatives]
         review_prompt = REVIEW_PROMPT
@@ -2362,7 +2374,8 @@ class BankingDeepAgent(BankingReActNodes):
                 review_input["previous_visualization"] = previous
             review_schema = ARTIFACT_REVIEW_SCHEMA
             review_prompt += "\n" + settings.prompt("agent.directives.visual_companion_review")
-        review_prompt = "\n\n".join((REVIEW_SCOPE, review_prompt, ANSWER_SCOPE))
+        if not partial:
+            review_prompt = "\n\n".join((REVIEW_SCOPE, review_prompt, ANSWER_SCOPE))
         try:
             verdict = self.model.request(review_prompt, review_input, [review_schema], max_tokens=review_tokens,
                                          concise=True, role="agent_review")
@@ -2467,7 +2480,7 @@ class BankingDeepAgent(BankingReActNodes):
                 and all(item["status"] == "limited" for item in verdict["coverage"])
                 and bool(decision.get("insufficient_evidence"))
                 and len(draft.strip()) >= 20
-                and draft.strip() != FALLBACK_ANSWER
+                and not is_fallback_answer(draft)
             )
             if not all_limited_ok:
                 return self._retry_review(state, draft, _DEEP_MESSAGES.get("review_partial_empty", ""), "revise")
@@ -2517,7 +2530,7 @@ class BankingDeepAgent(BankingReActNodes):
         answer = result.sanitized_answer
         status = state["audit_status"]
         if not result.is_safe or not answer or result.flags:
-            answer = self.guardrails.guard_output(FALLBACK_ANSWER).sanitized_answer
+            answer = self.guardrails.guard_output(fallback_answer_for_query(state.get("user_query", ""))).sanitized_answer
             status = "BLOCKED"
         history = state["history_at_start"]
         memory = state["memory_at_start"]
@@ -2592,4 +2605,5 @@ class BankingDeepAgent(BankingReActNodes):
         result_state.pop("prepared_visualization", None)
         result_state.pop("presentation_arguments_requested", None)
         result_state.pop("visual_revisions", None)
+        result_state.pop("review_feedback_history", None)
         return result_state
